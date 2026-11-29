@@ -258,7 +258,7 @@ func parserForEntry(format string) ebookparse.Parser {
 		return plain.NewParser()
 	case "rtf":
 		return rtf.NewParser()
-	case "docx":
+	case "docx", "docm", "dotx", "dotm":
 		return docx.NewParser()
 	default:
 		return nil

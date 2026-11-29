@@ -3,14 +3,67 @@ package doc
 import (
 	"encoding/binary"
 	"fmt"
+	"os"
 	"strings"
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/richardlehane/mscfb"
 	"golang.org/x/text/encoding/charmap"
 
+	"novelhub/pkg/constants"
 	"novelhub/pkg/ebookparse"
 )
+
+func readDocStreams(filePath string) (map[string][]byte, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("open doc: %w", err)
+	}
+	defer file.Close()
+
+	reader, err := mscfb.New(file)
+	if err != nil {
+		return nil, fmt.Errorf("open doc compound file: %w", err)
+	}
+	streams := make(map[string][]byte, len(reader.File))
+	for _, entry := range reader.File {
+		if entry.FileInfo().IsDir() || entry.Size <= 0 {
+			continue
+		}
+		data, err := ebookparse.ReadAllLimit(entry, constants.MaxArchiveAssetSize)
+		if err != nil {
+			continue
+		}
+		streams[entry.Name] = data
+	}
+	return streams, nil
+}
+
+func selectTableStream(streams map[string][]byte) ([]byte, []byte) {
+	word := streams["WordDocument"]
+	if len(word) == 0 {
+		return nil, nil
+	}
+	tableName := "0Table"
+	if len(word) > 0x0c && binary.LittleEndian.Uint16(word[0x0a:0x0c])&0x0200 != 0 {
+		tableName = "1Table"
+	}
+	table := streams[tableName]
+	if len(table) == 0 {
+		if tableName == "0Table" {
+			table = streams["1Table"]
+		} else {
+			table = streams["0Table"]
+		}
+	}
+	return word, table
+}
+
+type textPiece struct {
+	text    string
+	cpStart int
+}
 
 func extractPieceTable(word, table []byte) ([]textPiece, error) {
 	if len(word) < 0x01aa {

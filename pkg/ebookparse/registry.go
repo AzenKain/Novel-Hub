@@ -112,7 +112,7 @@ func IsAllowedBookFormat(filenameOrExt string) bool {
 		}
 	}
 	switch ext {
-	case ".epub", ".mobi", ".azw", ".azw3", ".amz", ".pdf", ".doc", ".docx", ".odt", ".txt", ".md", ".markdown", ".html", ".htm", ".rtf", ".fb2", ".fbz", ".zip", ".cbz", ".cbr", ".cbt", ".cb7", ".rar", ".7z", ".mp3", ".m4a", ".m4b", ".flac", ".ogg", ".wav", ".aac", ".csv", ".tsv", ".tex", ".latex", ".ltx", ".pptx", ".ppt", ".odp", ".xlsx", ".xls", ".ods":
+	case ".epub", ".mobi", ".azw", ".azw3", ".amz", ".pdf", ".doc", ".docx", ".docm", ".dotx", ".dotm", ".odt", ".ott", ".fodt", ".txt", ".md", ".markdown", ".html", ".htm", ".rtf", ".fb2", ".fbz", ".zip", ".cbz", ".cbr", ".cbt", ".cb7", ".rar", ".7z", ".mp3", ".m4a", ".m4b", ".flac", ".ogg", ".wav", ".aac", ".csv", ".tsv", ".tex", ".latex", ".ltx", ".pptx", ".ppt", ".odp", ".xlsx", ".xls", ".ods":
 		return true
 	default:
 		return false

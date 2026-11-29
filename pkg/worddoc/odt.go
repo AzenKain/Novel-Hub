@@ -1,0 +1,770 @@
+package worddoc
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"strconv"
+	"strings"
+)
+
+// OpenODT opens and parses an OpenDocument Text file (.odt, .ott, or Flat .fodt).
+func OpenODT(filePath string) (*Document, error) {
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("open odt %s: %w", filePath, err)
+	}
+	return ParseODTBytes(data)
+}
+
+// ParseODTBytes parses ODT/OTT ZIP bytes or Flat ODT (.fodt) XML bytes into a Document.
+func ParseODTBytes(data []byte) (*Document, error) {
+	if len(data) < 4 {
+		return nil, fmt.Errorf("odt data too small")
+	}
+	doc := NewDocument(FormatODT)
+	if data[0] == 'P' && data[1] == 'K' {
+		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			return nil, fmt.Errorf("open odt zip: %w", err)
+		}
+		pkg := newZipDocxPackage(zr)
+		if metaXML, ok := pkg.read("meta.xml"); ok {
+			parseODTMetaXML(&doc.Metadata, metaXML)
+		}
+		listIDMap := make(map[string]int)
+		fontFaces := make(map[string]string)
+		if stylesXML, ok := pkg.read("styles.xml"); ok {
+			parseODTStylesXML(doc, stylesXML, listIDMap, fontFaces)
+		}
+		contentXML, ok := pkg.read("content.xml")
+		if !ok {
+			return nil, fmt.Errorf("odt archive missing content.xml")
+		}
+		parseODTStylesXML(doc, contentXML, listIDMap, fontFaces)
+
+		for _, imgName := range pkg.listPrefix("Pictures/") {
+			if imgData, ok := pkg.read(imgName); ok && len(imgData) > 0 && hasWebImageExt(imgName) {
+				doc.AddImage(EmbeddedImage{
+					Path:      imgName,
+					MediaType: MediaTypeForExt(imgName),
+					Data:      imgData,
+				})
+			}
+		}
+
+		blocks, err := parseODTBodyXML(doc, contentXML, listIDMap)
+		if err != nil {
+			return nil, err
+		}
+		doc.Blocks = blocks
+		return doc, nil
+	}
+
+	// Flat OpenDocument XML (.fodt)
+	trimmed := bytes.TrimSpace(data)
+	if bytes.HasPrefix(trimmed, []byte("<")) {
+		parseODTMetaXML(&doc.Metadata, data)
+		listIDMap := make(map[string]int)
+		fontFaces := make(map[string]string)
+		parseODTStylesXML(doc, data, listIDMap, fontFaces)
+		blocks, err := parseODTBodyXML(doc, data, listIDMap)
+		if err != nil {
+			return nil, err
+		}
+		doc.Blocks = blocks
+		return doc, nil
+	}
+
+	return nil, fmt.Errorf("unsupported odt container")
+}
+
+func parseODTMetaXML(meta *Metadata, data []byte) {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var field string
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			field = t.Name.Local
+		case xml.CharData:
+			val := strings.TrimSpace(string(t))
+			if val == "" || field == "" {
+				continue
+			}
+			switch field {
+			case "title":
+				meta.Title = appendVal(meta.Title, val)
+			case "creator", "initial-creator":
+				if meta.Author == "" {
+					meta.Author = val
+				}
+			case "description":
+				meta.Description = appendVal(meta.Description, val)
+			case "language":
+				meta.Language = val
+			case "creation-date":
+				meta.Created = val
+			case "date":
+				meta.Modified = val
+			case "keyword":
+				meta.Keywords = append(meta.Keywords, val)
+			}
+		case xml.EndElement:
+			field = ""
+		}
+	}
+}
+
+func parseODTStylesXML(doc *Document, data []byte, listIDMap map[string]int, fontFaces map[string]string) {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var curStyle *Style
+	var isDefaultPara bool
+	var curListStyle *AbstractNum
+	pctSizes := make(map[string]float64)
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "font-face":
+				if fontFaces != nil {
+					name := attrVal(t.Attr, "name")
+					fam := strings.Trim(attrVal(t.Attr, "font-family"), `'" `)
+					if name != "" && fam != "" {
+						fontFaces[name] = fam
+					}
+				}
+			case "default-style":
+				fam := attrVal(t.Attr, "family")
+				if fam == "paragraph" || fam == "text" {
+					isDefaultPara = true
+					curStyle = &Style{ID: "__default_" + fam, Type: fam, IsDefault: true}
+				}
+			case "style":
+				fam := attrVal(t.Attr, "family")
+				name := attrVal(t.Attr, "name")
+				if name != "" {
+					curStyle = &Style{
+						ID:      name,
+						Name:    attrVal(t.Attr, "display-name"),
+						Type:    fam,
+						BasedOn: attrVal(t.Attr, "parent-style-name"),
+					}
+					if curStyle.Name == "" {
+						curStyle.Name = name
+					}
+					if olStr := attrVal(t.Attr, "default-outline-level"); olStr != "" {
+						if ol, err := strconv.Atoi(olStr); err == nil && ol >= 1 && ol <= 9 {
+							v := ol - 1
+							curStyle.Para.OutlineLevel = &v
+						}
+					}
+				}
+			case "paragraph-properties":
+				if curStyle != nil {
+					parseODTParaProps(t.Attr, &curStyle.Para)
+				}
+			case "text-properties":
+				if curStyle != nil {
+					parseODTCharProps(t.Attr, &curStyle.Char, fontFaces)
+					if szStr := strings.TrimSpace(attrVal(t.Attr, "font-size")); strings.HasSuffix(szStr, "%") {
+						if pct, err := strconv.ParseFloat(strings.TrimSuffix(szStr, "%"), 64); err == nil && pct > 0 {
+							pctSizes[curStyle.ID] = pct / 100.0
+						}
+					}
+				}
+			case "table-cell-properties":
+				if curStyle != nil {
+					if bg := normalizeHexColor(attrVal(t.Attr, "background-color")); bg != "" {
+						curStyle.Para.ShadingHex = bg
+					}
+				}
+			case "list-style":
+				name := attrVal(t.Attr, "name")
+				if name != "" && doc.Numbering != nil {
+					if _, ok := listIDMap[name]; !ok {
+						id := len(listIDMap) + 1
+						listIDMap[name] = id
+						curListStyle = &AbstractNum{ID: id, Levels: make(map[int]*NumLevel)}
+					}
+				}
+			case "list-level-style-bullet":
+				if curListStyle != nil {
+					lvl, _ := strconv.Atoi(attrVal(t.Attr, "level"))
+					lvlIdx := max0(lvl - 1)
+					ch := attrVal(t.Attr, "bullet-char")
+					if ch == "" {
+						ch = "•"
+					} else {
+						ch = NormalizeBulletString(ch)
+					}
+					curListStyle.Levels[lvlIdx] = &NumLevel{
+						Level:     lvlIdx,
+						Start:     1,
+						Format:    "bullet",
+						LevelText: ch,
+					}
+				}
+			case "list-level-style-number":
+				if curListStyle != nil {
+					lvl, _ := strconv.Atoi(attrVal(t.Attr, "level"))
+					lvlIdx := max0(lvl - 1)
+					start, _ := strconv.Atoi(attrVal(t.Attr, "start-value"))
+					if start <= 0 {
+						start = 1
+					}
+					fmtStr := odtNumFormat(attrVal(t.Attr, "num-format"))
+					curListStyle.Levels[lvlIdx] = &NumLevel{
+						Level:  lvlIdx,
+						Start:  start,
+						Format: fmtStr,
+					}
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "default-style":
+				if isDefaultPara && curStyle != nil {
+					doc.Defaults.Para = mergeParaProps(doc.Defaults.Para, curStyle.Para)
+					doc.Defaults.Char = mergeCharProps(doc.Defaults.Char, curStyle.Char)
+					if doc.Defaults.Char.FontSizePt != nil && *doc.Defaults.Char.FontSizePt > 0 {
+						doc.Defaults.BodyFontSizePt = *doc.Defaults.Char.FontSizePt
+					}
+				}
+				isDefaultPara = false
+				curStyle = nil
+			case "style":
+				if curStyle != nil {
+					doc.AddStyle(curStyle)
+					if strings.EqualFold(curStyle.ID, "Standard") {
+						doc.StyleAliases["normal"] = curStyle.ID
+					}
+					curStyle = nil
+				}
+			case "list-style":
+				if curListStyle != nil && doc.Numbering != nil {
+					doc.Numbering.Abstracts[curListStyle.ID] = curListStyle
+					doc.Numbering.Nums[curListStyle.ID] = &NumInstance{
+						NumID:          curListStyle.ID,
+						AbstractNumID:  curListStyle.ID,
+						StartOverrides: make(map[int]int),
+					}
+					curListStyle = nil
+				}
+			}
+		}
+	}
+
+	// Resolve percentage font sizes relative to parent or document body font size.
+	for id, mult := range pctSizes {
+		st := findStyle(doc, id)
+		if st == nil || st.Char.FontSizePt != nil {
+			continue
+		}
+		baseSz := EffectiveBodyFontSize(doc)
+		if st.BasedOn != "" {
+			_, parentChar := ResolveStyle(doc, st.BasedOn)
+			if parentChar.FontSizePt != nil && *parentChar.FontSizePt > 0 {
+				baseSz = *parentChar.FontSizePt
+			}
+		}
+		sz := baseSz * mult
+		st.Char.FontSizePt = &sz
+	}
+}
+
+func parseODTParaProps(attrs []xml.Attr, p *ParaProps) {
+	if ta := strings.ToLower(attrVal(attrs, "text-align")); ta != "" {
+		switch ta {
+		case "left", "start":
+			p.Align = AlignLeft
+		case "center":
+			p.Align = AlignCenter
+		case "right", "end":
+			p.Align = AlignRight
+		case "justify":
+			p.Align = AlignJustify
+		}
+	}
+	if v, ok := odtLenPt(attrVal(attrs, "margin-left")); ok {
+		p.IndentLeftPt = &v
+	}
+	if v, ok := odtLenPt(attrVal(attrs, "margin-right")); ok {
+		p.IndentRightPt = &v
+	}
+	if v, ok := odtLenPt(attrVal(attrs, "text-indent")); ok {
+		p.FirstLinePt = &v
+	}
+	if v, ok := odtLenPt(attrVal(attrs, "margin-top")); ok {
+		p.SpaceBeforePt = &v
+	}
+	if v, ok := odtLenPt(attrVal(attrs, "margin-bottom")); ok {
+		p.SpaceAfterPt = &v
+	}
+	if bg := normalizeHexColor(attrVal(attrs, "background-color")); bg != "" && !strings.EqualFold(bg, "transparent") {
+		p.ShadingHex = bg
+	}
+	if b := attrVal(attrs, "border-left"); b != "" && !strings.EqualFold(b, "none") {
+		p.HasLeftBorder = true
+	}
+	if strings.EqualFold(attrVal(attrs, "break-before"), "page") {
+		p.PageBreakBefore = TriTrue
+	}
+}
+
+func parseODTCharProps(attrs []xml.Attr, c *CharProps, fontFaces map[string]string) {
+	if fw := strings.ToLower(attrVal(attrs, "font-weight")); fw != "" {
+		if fw == "bold" || fw == "700" || fw == "800" || fw == "900" {
+			c.Bold = TriTrue
+		} else if fw == "normal" || fw == "400" {
+			c.Bold = TriFalse
+		}
+	}
+	if fs := strings.ToLower(attrVal(attrs, "font-style")); fs != "" {
+		if fs == "italic" || fs == "oblique" {
+			c.Italic = TriTrue
+		} else if fs == "normal" {
+			c.Italic = TriFalse
+		}
+	}
+	if us := strings.ToLower(attrVal(attrs, "text-underline-style")); us != "" {
+		if us == "none" {
+			c.Underline = "none"
+		} else {
+			c.Underline = "single"
+		}
+	}
+	if ls := strings.ToLower(attrVal(attrs, "text-line-through-style")); ls != "" {
+		if ls == "none" {
+			c.Strike = TriFalse
+		} else {
+			c.Strike = TriTrue
+		}
+	}
+	if fn := attrVal(attrs, "font-name"); fn != "" {
+		if fontFaces != nil && fontFaces[fn] != "" {
+			c.FontFamily = fontFaces[fn]
+		} else {
+			c.FontFamily = fn
+		}
+	} else if ff := attrVal(attrs, "font-family"); ff != "" {
+		c.FontFamily = strings.Trim(ff, `'"`)
+	}
+	if sz, ok := odtLenPt(attrVal(attrs, "font-size")); ok && sz > 0 {
+		c.FontSizePt = &sz
+	}
+	if col := normalizeHexColor(attrVal(attrs, "color")); col != "" {
+		c.ColorHex = col
+	}
+	if bg := normalizeHexColor(attrVal(attrs, "background-color")); bg != "" && !strings.EqualFold(bg, "transparent") {
+		c.HighlightHex = bg
+	}
+	if tp := strings.ToLower(attrVal(attrs, "text-position")); tp != "" {
+		if strings.HasPrefix(tp, "super") {
+			c.VertAlign = "superscript"
+		} else if strings.HasPrefix(tp, "sub") {
+			c.VertAlign = "subscript"
+		}
+	}
+	if strings.EqualFold(attrVal(attrs, "text-transform"), "uppercase") {
+		c.Caps = TriTrue
+	}
+	if strings.EqualFold(attrVal(attrs, "font-variant"), "small-caps") {
+		c.SmallCaps = TriTrue
+	}
+	if strings.EqualFold(attrVal(attrs, "display"), "none") {
+		c.Hidden = TriTrue
+	}
+}
+
+type odtBodyParser struct {
+	doc       *Document
+	dec       *xml.Decoder
+	listIDMap map[string]int
+	listStack []int // stack of list numIDs matching nesting level
+	inTOC     bool
+}
+
+func parseODTBodyXML(doc *Document, data []byte, listIDMap map[string]int) ([]Block, error) {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, fmt.Errorf("decode odt content: %w", err)
+		}
+		se, ok := tok.(xml.StartElement)
+		if ok && se.Name.Local == "text" {
+			op := &odtBodyParser{
+				doc:       doc,
+				dec:       dec,
+				listIDMap: listIDMap,
+			}
+			return op.readBlocks("text", 0), nil
+		}
+	}
+	return nil, nil
+}
+
+func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
+	var blocks []Block
+	for len(blocks) < MaxBlocks {
+		tok, err := op.dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "tracked-changes":
+				skipElement(op.dec)
+			case "table-of-content":
+				prevTOC := op.inTOC
+				op.inTOC = true
+				tocBlks := op.readBlocks("table-of-content", tableDepth)
+				blocks = append(blocks, tocBlks...)
+				op.inTOC = prevTOC
+			case "list":
+				numID := op.resolveListNumID(attrVal(t.Attr, "style-name"))
+				op.listStack = append(op.listStack, numID)
+				listBlks := op.readBlocks("list", tableDepth)
+				if len(op.listStack) > 0 {
+					op.listStack = op.listStack[:len(op.listStack)-1]
+				}
+				blocks = append(blocks, listBlks...)
+			case "list-header":
+				hdrBlks := op.readBlocks("list-header", tableDepth)
+				for _, hb := range hdrBlks {
+					if hb.Kind == BlockParagraph && hb.Paragraph != nil {
+						hb.Paragraph.Props.SuppressNum = true
+					}
+					blocks = append(blocks, hb)
+				}
+			case "h", "p":
+				p := op.readParagraph(t)
+				if p != nil {
+					blocks = append(blocks, NewParaBlock(p))
+				}
+			case "table":
+				if tableDepth < MaxTableDepth {
+					tbl := op.readTable(tableDepth + 1)
+					if tbl != nil && len(tbl.Rows) > 0 {
+						blocks = append(blocks, NewTableBlock(tbl))
+					}
+				} else {
+					skipElement(op.dec)
+				}
+			}
+		case xml.EndElement:
+			if t.Name.Local == endLocal {
+				return blocks
+			}
+		}
+	}
+	return blocks
+}
+
+func (op *odtBodyParser) resolveListNumID(styleName string) int {
+	if styleName == "" && len(op.listStack) > 0 {
+		return op.listStack[len(op.listStack)-1]
+	}
+	if id, ok := op.listIDMap[styleName]; ok {
+		return id
+	}
+	// Fallback synthetic bullet list
+	if op.doc != nil && op.doc.Numbering != nil {
+		id := 9999
+		if _, ok := op.doc.Numbering.Nums[id]; !ok {
+			abs := &AbstractNum{ID: id, Levels: map[int]*NumLevel{
+				0: {Level: 0, Start: 1, Format: "bullet", LevelText: "•"},
+			}}
+			op.doc.Numbering.Abstracts[id] = abs
+			op.doc.Numbering.Nums[id] = &NumInstance{NumID: id, AbstractNumID: id, StartOverrides: map[int]int{}}
+		}
+		return id
+	}
+	return 0
+}
+
+func (op *odtBodyParser) readParagraph(start xml.StartElement) *Paragraph {
+	p := &Paragraph{InTOC: op.inTOC}
+	p.Props.StyleID = attrVal(start.Attr, "style-name")
+	if start.Name.Local == "h" {
+		olStr := attrVal(start.Attr, "outline-level")
+		ol := 1
+		if v, err := strconv.Atoi(olStr); err == nil && v >= 1 && v <= 9 {
+			ol = v
+		}
+		v := ol - 1
+		p.Props.OutlineLevel = &v
+	} else if len(op.listStack) > 0 {
+		nid := op.listStack[len(op.listStack)-1]
+		lvl := len(op.listStack) - 1
+		if lvl > 8 {
+			lvl = 8
+		}
+		p.Props.NumID = &nid
+		p.Props.NumLevel = &lvl
+	}
+
+	op.readInlineNodes(start.Name.Local, "", &p.Runs, CharProps{})
+	return p
+}
+
+func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *[]Run, curProps CharProps) {
+	for {
+		tok, err := op.dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "span":
+				nextProps := curProps
+				if stName := attrVal(t.Attr, "style-name"); stName != "" {
+					cDiff := explicitCharStyleDiff(op.doc, stName, CharProps{})
+					nextProps = mergeCharProps(curProps, cDiff)
+					nextProps.StyleID = ""
+				}
+				op.readInlineNodes("span", curLink, runs, nextProps)
+			case "a":
+				href := attrVal(t.Attr, "href")
+				if href == "" {
+					href = curLink
+				}
+				nextProps := curProps
+				if stName := attrVal(t.Attr, "style-name"); stName != "" {
+					cDiff := explicitCharStyleDiff(op.doc, stName, CharProps{})
+					nextProps = mergeCharProps(curProps, cDiff)
+					nextProps.StyleID = ""
+				}
+				op.readInlineNodes("a", href, runs, nextProps)
+			case "s":
+				c := 1
+				if nStr := attrVal(t.Attr, "c"); nStr != "" {
+					if v, err := strconv.Atoi(nStr); err == nil && v > 0 && v <= 1024 {
+						c = v
+					}
+				}
+				*runs = append(*runs, Run{
+					Props:     curProps,
+					Text:      strings.Repeat(" ", c),
+					Hyperlink: curLink,
+				})
+				skipElement(op.dec)
+			case "tab":
+				*runs = append(*runs, Run{Props: curProps, IsTab: true, Hyperlink: curLink})
+				skipElement(op.dec)
+			case "line-break":
+				*runs = append(*runs, Run{Props: curProps, IsLineBreak: true})
+				skipElement(op.dec)
+			case "image":
+				href := strings.TrimLeft(path.Clean(strings.ReplaceAll(attrVal(t.Attr, "href"), "\\", "/")), "/")
+				if href != "" && hasWebImageExt(href) {
+					*runs = append(*runs, Run{Props: curProps, ImagePath: href, Hyperlink: curLink})
+				}
+				skipElement(op.dec)
+			case "note":
+				noteClass := strings.ToLower(attrVal(t.Attr, "note-class"))
+				id := attrVal(t.Attr, "id")
+				if id == "" {
+					id = fmt.Sprintf("%d", len(op.doc.Footnotes)+len(op.doc.Endnotes)+1)
+				}
+				blks := op.readNoteBody("note")
+				if len(blks) > 0 {
+					if noteClass == "endnote" {
+						op.doc.Endnotes[id] = blks
+						*runs = append(*runs, Run{Props: curProps, EndnoteID: id})
+					} else {
+						op.doc.Footnotes[id] = blks
+						*runs = append(*runs, Run{Props: curProps, FootnoteID: id})
+					}
+				}
+			}
+		case xml.CharData:
+			txt := string(t)
+			if txt != "" {
+				*runs = append(*runs, Run{
+					Props:     curProps,
+					Text:      txt,
+					Hyperlink: curLink,
+				})
+			}
+		case xml.EndElement:
+			if t.Name.Local == endLocal {
+				return
+			}
+		}
+	}
+}
+
+func (op *odtBodyParser) readNoteBody(endLocal string) []Block {
+	var blks []Block
+	for {
+		tok, err := op.dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local == "note-body" {
+				blks = op.readBlocks("note-body", 0)
+			}
+		case xml.EndElement:
+			if t.Name.Local == endLocal {
+				return blks
+			}
+		}
+	}
+	return blks
+}
+
+func (op *odtBodyParser) readTable(tableDepth int) *Table {
+	tbl := &Table{}
+	inHeaderRows := false
+
+	for {
+		tok, err := op.dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "table-header-rows":
+				inHeaderRows = true
+			case "table-row":
+				row := op.readTableRow(inHeaderRows, tableDepth)
+				if len(row.Cells) > 0 {
+					tbl.Rows = append(tbl.Rows, row)
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "table-header-rows":
+				inHeaderRows = false
+			case "table":
+				return tbl
+			}
+		}
+	}
+	return tbl
+}
+
+func (op *odtBodyParser) readTableRow(isHeader bool, tableDepth int) TableRow {
+	row := TableRow{IsHeader: isHeader}
+	for {
+		tok, err := op.dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "covered-table-cell":
+				skipElement(op.dec)
+			case "table-cell":
+				if len(row.Cells) < MaxTableCols {
+					cell := TableCell{ColSpan: 1}
+					if cs, err := strconv.Atoi(attrVal(t.Attr, "number-columns-spanned")); err == nil && cs > 1 {
+						cell.ColSpan = cs
+					}
+					if rs, err := strconv.Atoi(attrVal(t.Attr, "number-rows-spanned")); err == nil && rs > 1 {
+						cell.RowSpan = rs
+					}
+					if stName := attrVal(t.Attr, "style-name"); stName != "" {
+						if st := findStyle(op.doc, stName); st != nil && st.Para.ShadingHex != "" {
+							cell.ShadingHex = st.Para.ShadingHex
+						}
+					}
+					cell.Blocks = op.readBlocks("table-cell", tableDepth)
+					row.Cells = append(row.Cells, cell)
+					if rep, err := strconv.Atoi(attrVal(t.Attr, "number-columns-repeated")); err == nil && rep > 1 && len(cell.Blocks) > 0 {
+						for k := 1; k < rep && len(row.Cells) < MaxTableCols; k++ {
+							row.Cells = append(row.Cells, cell)
+						}
+					}
+				} else {
+					skipElement(op.dec)
+				}
+			}
+		case xml.EndElement:
+			if t.Name.Local == "table-row" {
+				return row
+			}
+		}
+	}
+	return row
+}
+
+func odtLenPt(raw string) (float64, bool) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return 0, false
+	}
+	switch {
+	case strings.HasSuffix(s, "pt"):
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "pt"), 64)
+		return v, err == nil
+	case strings.HasSuffix(s, "cm"):
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "cm"), 64)
+		return v * 28.3465, err == nil
+	case strings.HasSuffix(s, "mm"):
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "mm"), 64)
+		return v * 2.83465, err == nil
+	case strings.HasSuffix(s, "in"):
+		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "in"), 64)
+		return v * 72.0, err == nil
+	}
+	return 0, false
+}
+
+func odtNumFormat(f string) string {
+	switch strings.TrimSpace(f) {
+	case "a":
+		return "lowerLetter"
+	case "A":
+		return "upperLetter"
+	case "i":
+		return "lowerRoman"
+	case "I":
+		return "upperRoman"
+	case "":
+		return "bullet"
+	default:
+		return "decimal"
+	}
+}
+
+func hasWebImageExt(p string) bool {
+	lower := strings.ToLower(p)
+	return strings.HasSuffix(lower, ".png") ||
+		strings.HasSuffix(lower, ".jpg") ||
+		strings.HasSuffix(lower, ".jpeg") ||
+		strings.HasSuffix(lower, ".gif") ||
+		strings.HasSuffix(lower, ".webp") ||
+		strings.HasSuffix(lower, ".bmp") ||
+		strings.HasSuffix(lower, ".svg")
+}
+
+func max0(v int) int {
+	if v < 0 {
+		return 0
+	}
+	return v
+}

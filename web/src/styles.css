@@ -1099,8 +1099,8 @@ body:has(.drawer-toggle:checked) .tooltip > .tooltip-content {
 
 /* Continuous Scroll Mode & General Reader image styling */
 .reader-content .reader-image-page,
-.reader-content figure:has(> img),
-.reader-content p:has(> img:only-child) {
+.reader-content figure:not(.worddoc-content *):has(> img),
+.reader-content p:not(.worddoc-content *):has(> img:only-child) {
   display: block;
   width: 100%;
   height: auto;
@@ -1124,12 +1124,12 @@ body:has(.drawer-toggle:checked) .tooltip > .tooltip-content {
 /* Multi-column reader illustrations (Single & Double page modes): each image occupies its own dedicated column/page */
 .reader-mode-single .reader-image-page,
 .reader-mode-double .reader-image-page,
-.reader-mode-single :is(p, figure, div, section):has(> img:only-child),
-.reader-mode-double :is(p, figure, div, section):has(> img:only-child),
+.reader-mode-single :is(p, figure, div, section):not(.worddoc-content *):has(> img:only-child),
+.reader-mode-double :is(p, figure, div, section):not(.worddoc-content *):has(> img:only-child),
 .reader-mode-single
-  :is(p, figure, div, section):has(> a:only-child > img:only-child),
+  :is(p, figure, div, section):not(.worddoc-content *):has(> a:only-child > img:only-child),
 .reader-mode-double
-  :is(p, figure, div, section):has(> a:only-child > img:only-child) {
+  :is(p, figure, div, section):not(.worddoc-content *):has(> a:only-child > img:only-child) {
   display: flex !important;
   flex-direction: column !important;
   align-items: center !important;
@@ -1200,16 +1200,16 @@ body:has(.drawer-toggle:checked) .tooltip > .tooltip-content {
 
 /* Headings and title containers immediately followed by illustration break cleanly to next column */
 .reader-mode-single
-  .title-top:has(+ :is(.reader-image-page, p:has(> img:only-child))),
+  .title-top:has(+ :is(.reader-image-page, p:not(.worddoc-content *):has(> img:only-child))),
 .reader-mode-double
-  .title-top:has(+ :is(.reader-image-page, p:has(> img:only-child))),
+  .title-top:has(+ :is(.reader-image-page, p:not(.worddoc-content *):has(> img:only-child))),
 .reader-mode-single
-  :is(.title-top, .chapter-title, h1, h2, h3, h4, h5, h6, p.title):has(
-    + :is(.reader-image-page, p:has(> img:only-child))
+  :is(.title-top, .chapter-title, h1, h2, h3, h4, h5, h6, p.title):not(.worddoc-content *):has(
+    + :is(.reader-image-page, p:not(.worddoc-content *):has(> img:only-child))
   ),
 .reader-mode-double
-  :is(.title-top, .chapter-title, h1, h2, h3, h4, h5, h6, p.title):has(
-    + :is(.reader-image-page, p:has(> img:only-child))
+  :is(.title-top, .chapter-title, h1, h2, h3, h4, h5, h6, p.title):not(.worddoc-content *):has(
+    + :is(.reader-image-page, p:not(.worddoc-content *):has(> img:only-child))
   ),
 .reader-mode-single
   :is(.title-top, .chapter-title, h1, h2, h3, h4, h5, h6, p.title):has(
@@ -1228,13 +1228,13 @@ body:has(.drawer-toggle:checked) .tooltip > .tooltip-content {
 /* Images & SVG in multi-column reader: maximized to full page frame without any clipping */
 .reader-mode-single .reader-image-page img,
 .reader-mode-double .reader-image-page img,
-.reader-mode-single :is(p, figure, div, section):has(> img:only-child) > img,
-.reader-mode-double :is(p, figure, div, section):has(> img:only-child) > img,
+.reader-mode-single :is(p, figure, div, section):not(.worddoc-content *):has(> img:only-child) > img,
+.reader-mode-double :is(p, figure, div, section):not(.worddoc-content *):has(> img:only-child) > img,
 .reader-mode-single
-  :is(p, figure, div, section):has(> a:only-child > img:only-child)
+  :is(p, figure, div, section):not(.worddoc-content *):has(> a:only-child > img:only-child)
   img,
 .reader-mode-double
-  :is(p, figure, div, section):has(> a:only-child > img:only-child)
+  :is(p, figure, div, section):not(.worddoc-content *):has(> a:only-child > img:only-child)
   img {
   display: block !important;
   width: auto !important;
@@ -1388,6 +1388,9 @@ body:has(.drawer-toggle:checked) .tooltip > .tooltip-content {
 .reader-content [align="left"] {
   text-align: left;
 }
+.reader-content [align="justify"] {
+  text-align: justify;
+}
 .reader-content .uppercase {
   text-transform: uppercase;
 }
@@ -1395,7 +1398,7 @@ body:has(.drawer-toggle:checked) .tooltip > .tooltip-content {
   font-variant: small-caps;
 }
 
-.reader-content p {
+.reader-content p:not(.worddoc-content p) {
   margin: 0 !important;
 }
 
@@ -1497,57 +1500,57 @@ body:has(.drawer-toggle:checked) .tooltip > .tooltip-content {
   margin: 0 auto;
 }
 
-.reader-content p:not(.reader-image-page) + p:not(.reader-image-page) {
+.reader-content p:not(.reader-image-page):not(.worddoc-content p) + p:not(.reader-image-page):not(.worddoc-content p) {
   margin-top: 1.05em !important;
 }
 
-.reader-content :is(ul, ol) + p,
-.reader-content p + :is(ul, ol),
-.reader-content p + blockquote,
-.reader-content blockquote + p,
-.reader-content hr + p,
-.reader-content p + hr {
+.reader-content :is(ul, ol):not(.worddoc-content *) + p:not(.worddoc-content *),
+.reader-content p:not(.worddoc-content *) + :is(ul, ol):not(.worddoc-content *),
+.reader-content p:not(.worddoc-content *) + blockquote:not(.worddoc-content *),
+.reader-content blockquote:not(.worddoc-content *) + p:not(.worddoc-content *),
+.reader-content hr:not(.worddoc-content *) + p:not(.worddoc-content *),
+.reader-content p:not(.worddoc-content *) + hr:not(.worddoc-content *) {
   margin-top: 1.3em !important;
 }
 
-.reader-content p[align="center"] {
+.reader-content p[align="center"]:not(.worddoc-content p) {
   margin: 0 auto 0.6em !important;
   text-align: center !important;
   line-height: 1.4 !important;
 }
 
-.reader-content :is(article, .novelhub-mobi) > p:first-child[align="center"] {
+.reader-content :is(article:not(.worddoc-content), .novelhub-mobi) > p:first-child[align="center"] {
   margin-top: 0.3rem !important;
   margin-bottom: 1rem !important;
 }
 
-.reader-content p[align="center"] b,
-.reader-content p[align="center"] strong {
+.reader-content p[align="center"]:not(.worddoc-content p) b,
+.reader-content p[align="center"]:not(.worddoc-content p) strong {
   display: inline !important;
   font-weight: 700 !important;
   line-height: 1.3 !important;
 }
 
-.reader-content p[align="center"] + p:not([align]) {
+.reader-content p[align="center"]:not(.worddoc-content p) + p:not([align]):not(.worddoc-content p) {
   margin-top: 1em !important;
 }
 
 .reader-content nav[id="toc"] ol,
-.reader-content ol {
+.reader-content ol:not(.worddoc-content ol) {
   list-style-type: decimal !important;
   padding-left: 2rem !important;
   padding-right: 2rem !important;
 }
 
 .reader-content nav[id="toc"] ul,
-.reader-content ul {
+.reader-content ul:not(.worddoc-content ul) {
   list-style-type: disc !important;
   padding-left: 2rem !important;
   padding-right: 2rem !important;
 }
 
 .reader-content nav[id="toc"] li,
-.reader-content li {
+.reader-content li:not(.worddoc-content li) {
   display: list-item !important;
   margin-bottom: 0.5rem !important;
 }
@@ -1609,6 +1612,152 @@ body:has(.drawer-toggle:checked) .tooltip > .tooltip-content {
   margin-top: 0.6rem;
   margin-bottom: 0.5rem;
   text-align: center;
+}
+
+/* Word document (.worddoc-content) semantic typography, layout, lists, tables, images & footnotes */
+.reader-content .worddoc-content :is(h1, h2, h3, h4, h5, h6) {
+  text-align: left;
+  max-width: none;
+  margin-inline: 0;
+  letter-spacing: normal;
+  break-after: avoid;
+}
+.reader-content .worddoc-content h1 {
+  font-size: 1.65em;
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 1.1em 0 0.55em 0;
+}
+.reader-content .worddoc-content h2 {
+  font-size: 1.4em;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 1em 0 0.5em 0;
+}
+.reader-content .worddoc-content h3 {
+  font-size: 1.2em;
+  font-weight: 600;
+  line-height: 1.4;
+  margin: 0.9em 0 0.45em 0;
+}
+.reader-content .worddoc-content :is(h4, h5, h6) {
+  font-size: 1.05em;
+  font-weight: 600;
+  line-height: 1.4;
+  margin: 0.8em 0 0.4em 0;
+}
+.reader-content .worddoc-content :is(h1, h2, h3, h4, h5, h6)[align="center"] {
+  text-align: center;
+}
+.reader-content .worddoc-content :is(h1, h2, h3, h4, h5, h6)[align="right"] {
+  text-align: right;
+}
+.reader-content .worddoc-content :is(h1, h2, h3, h4, h5, h6)[align="left"] {
+  text-align: left;
+}
+.reader-content .worddoc-content :is(h1, h2, h3, h4, h5, h6)[align="justify"] {
+  text-align: justify;
+}
+.reader-content .worddoc-content p {
+  margin: 0 0 0.65em 0;
+}
+.reader-content .worddoc-content .worddoc-blockquote {
+  border-left: 3px solid currentColor;
+  padding-left: 1em;
+  margin: 0.75em 0;
+  opacity: 0.9;
+}
+.reader-content .worddoc-content .worddoc-toc {
+  margin: 0 0 0.25em 0;
+}
+.reader-content .worddoc-content ul,
+.reader-content .worddoc-content ol {
+  margin: 0.45em 0 0.7em 0;
+  padding-left: 1.75em;
+  padding-right: 0;
+}
+.reader-content .worddoc-content ul {
+  list-style-type: disc;
+}
+.reader-content .worddoc-content ul ul {
+  list-style-type: circle;
+}
+.reader-content .worddoc-content ul ul ul {
+  list-style-type: square;
+}
+.reader-content .worddoc-content ol {
+  list-style-type: decimal;
+}
+.reader-content .worddoc-content ol[type="a"] {
+  list-style-type: lower-alpha;
+}
+.reader-content .worddoc-content ol[type="A"] {
+  list-style-type: upper-alpha;
+}
+.reader-content .worddoc-content ol[type="i"] {
+  list-style-type: lower-roman;
+}
+.reader-content .worddoc-content ol[type="I"] {
+  list-style-type: upper-roman;
+}
+.reader-content .worddoc-content li {
+  display: list-item;
+  margin-bottom: 0.28em;
+}
+.reader-content .worddoc-content .novelhub-table-wrapper {
+  break-inside: avoid;
+}
+.reader-content .worddoc-content .novelhub-table :is(td, th) {
+  vertical-align: top;
+}
+.reader-content .worddoc-content .novelhub-table :is(td, th) p {
+  margin: 0 0 0.35em 0;
+  line-height: 1.45 !important;
+}
+.reader-content .worddoc-content .novelhub-table :is(td, th) p:last-child {
+  margin-bottom: 0;
+}
+.reader-content .worddoc-content img:not([src="#"]):not([src=""]) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  max-height: 75vh;
+  margin: 0.75em auto;
+  object-fit: contain;
+  break-inside: avoid;
+}
+.reader-content .worddoc-content p[align="left"] img {
+  margin-left: 0;
+}
+.reader-content .worddoc-content p[align="right"] img {
+  margin-right: 0;
+}
+.reader-content .worddoc-content .worddoc-fn-ref {
+  text-decoration: none !important;
+  font-size: 0.78em;
+  vertical-align: super;
+  line-height: 0;
+  padding-inline: 0.12em;
+  opacity: 0.85;
+}
+.reader-content .worddoc-content .worddoc-fn-ref:hover {
+  opacity: 1;
+  text-decoration: underline !important;
+}
+.reader-content .worddoc-content .worddoc-footnotes {
+  margin-top: 1.8em;
+  font-size: 0.88em;
+  opacity: 0.88;
+}
+.reader-content .worddoc-content .worddoc-footnotes li:target {
+  background: color-mix(in oklab, var(--reader-link-color, #3b82f6) 14%, transparent);
+  border-radius: 4px;
+  padding-inline: 0.3em;
+}
+.reader-content .worddoc-content hr {
+  border: 0;
+  border-top: 1px solid color-mix(in oklab, currentColor 20%, transparent);
+  margin: 1.2em 0;
 }
 
 .reader-content [hidden],

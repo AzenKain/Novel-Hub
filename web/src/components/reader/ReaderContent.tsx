@@ -59,39 +59,41 @@ export const ReaderContent: React.FC<ReaderContentProps> = React.memo(
           return;
         }
 
-        let highestOnlyChild: HTMLElement | null = null;
-        let current = img.parentElement;
-        while (
-          current &&
-          current !== el &&
-          !current.classList.contains("reader-content")
-        ) {
-          const text = (current.textContent || "").trim();
-          const imgCount = current.querySelectorAll("img").length;
-          if (imgCount === 1 && text === "") {
-            highestOnlyChild = current;
+        if (!img.closest(".worddoc-content")) {
+          let highestOnlyChild: HTMLElement | null = null;
+          let current = img.parentElement;
+          while (
+            current &&
+            current !== el &&
+            !current.classList.contains("reader-content")
+          ) {
+            const text = (current.textContent || "").trim();
+            const imgCount = current.querySelectorAll("img").length;
+            if (imgCount === 1 && text === "") {
+              highestOnlyChild = current;
+            }
+            current = current.parentElement;
           }
-          current = current.parentElement;
-        }
 
-        if (highestOnlyChild) {
-          let node: HTMLElement | null = img.parentElement;
-          while (node && node !== highestOnlyChild.parentElement) {
-            node.classList.add("reader-image-page");
-            Array.from(node.childNodes).forEach((child) => {
-              if (
-                child.nodeType === Node.TEXT_NODE &&
-                (child.textContent || "").trim() === ""
-              ) {
-                child.remove();
-              } else if (
-                child.nodeType === Node.ELEMENT_NODE &&
-                (child as HTMLElement).tagName.toLowerCase() === "br"
-              ) {
-                child.remove();
-              }
-            });
-            node = node.parentElement;
+          if (highestOnlyChild) {
+            let node: HTMLElement | null = img.parentElement;
+            while (node && node !== highestOnlyChild.parentElement) {
+              node.classList.add("reader-image-page");
+              Array.from(node.childNodes).forEach((child) => {
+                if (
+                  child.nodeType === Node.TEXT_NODE &&
+                  (child.textContent || "").trim() === ""
+                ) {
+                  child.remove();
+                } else if (
+                  child.nodeType === Node.ELEMENT_NODE &&
+                  (child as HTMLElement).tagName.toLowerCase() === "br"
+                ) {
+                  child.remove();
+                }
+              });
+              node = node.parentElement;
+            }
           }
         }
 

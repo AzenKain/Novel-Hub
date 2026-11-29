@@ -34,6 +34,7 @@ export const sanitizeReaderHtml = (html: string) => {
     ],
     ADD_ATTR: [
       "target",
+      "rel",
       "xlink:href",
       "href",
       "src",
@@ -43,10 +44,15 @@ export const sanitizeReaderHtml = (html: string) => {
       "height",
       "class",
       "align",
+      "colspan",
+      "rowspan",
+      "start",
+      "type",
+      "id",
+      "dir",
       "controls",
       "preload",
       "poster",
-      "type",
       "muted",
       "loop",
       "playsinline",
@@ -88,6 +94,9 @@ export const sanitizeReaderHtml = (html: string) => {
     doc
       .querySelectorAll('[align="justify" i], [style*="justify" i]')
       .forEach((el) => {
+        if (el.closest(".worddoc-content")) {
+          return;
+        }
         el.setAttribute("align", "left");
         const style = el.getAttribute("style");
         if (style) {
@@ -102,6 +111,9 @@ export const sanitizeReaderHtml = (html: string) => {
 
     const imgs = doc.querySelectorAll("img");
     imgs.forEach((img) => {
+      if (img.closest(".worddoc-content")) {
+        return;
+      }
       let highestOnlyChild: HTMLElement | null = null;
       let current = img.parentElement;
       while (

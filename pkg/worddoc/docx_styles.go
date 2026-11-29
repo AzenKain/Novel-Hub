@@ -1,0 +1,836 @@
+package worddoc
+
+import (
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"math"
+	"strconv"
+	"strings"
+)
+
+type docxTheme struct {
+	MajorLatin string
+	MinorLatin string
+	MajorEA    string
+	MinorEA    string
+	MajorCS    string
+	MinorCS    string
+	Colors     map[string]string // normalized OOXML scheme names ("dk1","lt1","accent1"...) -> "RRGGBB"
+}
+
+func newDocxTheme() *docxTheme {
+	return &docxTheme{
+		Colors: make(map[string]string),
+	}
+}
+
+func parseDocxThemeXML(data []byte) *docxTheme {
+	theme := newDocxTheme()
+	if len(data) == 0 {
+		return theme
+	}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var stack []string
+	var curClrSlot string
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			name := t.Name.Local
+			stack = append(stack, name)
+			switch name {
+			case "latin":
+				tf := attrVal(t.Attr, "typeface")
+				if tf != "" {
+					if inStack(stack, "majorFont") && theme.MajorLatin == "" {
+						theme.MajorLatin = tf
+					} else if inStack(stack, "minorFont") && theme.MinorLatin == "" {
+						theme.MinorLatin = tf
+					}
+				}
+			case "ea":
+				tf := attrVal(t.Attr, "typeface")
+				if tf != "" {
+					if inStack(stack, "majorFont") && theme.MajorEA == "" {
+						theme.MajorEA = tf
+					} else if inStack(stack, "minorFont") && theme.MinorEA == "" {
+						theme.MinorEA = tf
+					}
+				}
+			case "cs":
+				tf := attrVal(t.Attr, "typeface")
+				if tf != "" {
+					if inStack(stack, "majorFont") && theme.MajorCS == "" {
+						theme.MajorCS = tf
+					} else if inStack(stack, "minorFont") && theme.MinorCS == "" {
+						theme.MinorCS = tf
+					}
+				}
+			case "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink":
+				if inStack(stack, "clrScheme") {
+					curClrSlot = name
+				}
+			case "srgbClr":
+				if curClrSlot != "" {
+					if v := normalizeHexColor(attrVal(t.Attr, "val")); v != "" {
+						theme.Colors[curClrSlot] = v
+					}
+				}
+			case "sysClr":
+				if curClrSlot != "" {
+					if v := normalizeHexColor(attrVal(t.Attr, "lastClr")); v != "" {
+						theme.Colors[curClrSlot] = v
+					} else if strings.EqualFold(attrVal(t.Attr, "val"), "windowText") {
+						theme.Colors[curClrSlot] = "000000"
+					} else if strings.EqualFold(attrVal(t.Attr, "val"), "window") {
+						theme.Colors[curClrSlot] = "FFFFFF"
+					}
+				}
+			}
+		case xml.EndElement:
+			name := t.Name.Local
+			if name == curClrSlot {
+				curClrSlot = ""
+			}
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+	// Map OOXML themeColor aliases (text1->dk1, background1->lt1, etc.).
+	if v, ok := theme.Colors["dk1"]; ok {
+		theme.Colors["text1"] = v
+	}
+	if v, ok := theme.Colors["lt1"]; ok {
+		theme.Colors["background1"] = v
+	}
+	if v, ok := theme.Colors["dk2"]; ok {
+		theme.Colors["text2"] = v
+	}
+	if v, ok := theme.Colors["lt2"]; ok {
+		theme.Colors["background2"] = v
+	}
+	if v, ok := theme.Colors["hlink"]; ok {
+		theme.Colors["hyperlink"] = v
+	}
+	if v, ok := theme.Colors["folHlink"]; ok {
+		theme.Colors["followedHyperlink"] = v
+	}
+	return theme
+}
+
+func (th *docxTheme) resolveThemeFont(slot string) string {
+	if th == nil || slot == "" {
+		return ""
+	}
+	switch slot {
+	case "majorHAnsi", "majorAscii":
+		return th.MajorLatin
+	case "minorHAnsi", "minorAscii":
+		return th.MinorLatin
+	case "majorEastAsia":
+		if th.MajorEA != "" {
+			return th.MajorEA
+		}
+		return th.MajorLatin
+	case "minorEastAsia":
+		if th.MinorEA != "" {
+			return th.MinorEA
+		}
+		return th.MinorLatin
+	case "majorBidi":
+		if th.MajorCS != "" {
+			return th.MajorCS
+		}
+		return "Times New Roman"
+	case "minorBidi":
+		if th.MinorCS != "" {
+			return th.MinorCS
+		}
+		return "Times New Roman"
+	default:
+		return ""
+	}
+}
+
+func (th *docxTheme) resolveThemeColor(name, tintHex, shadeHex string) string {
+	if name == "" {
+		return ""
+	}
+	base := ""
+	if th != nil {
+		base = th.Colors[name]
+	}
+	if base == "" {
+		// Standard Office fallback palette.
+		switch name {
+		case "dk1", "text1":
+			base = "000000"
+		case "lt1", "background1":
+			base = "FFFFFF"
+		case "dk2", "text2":
+			base = "44546A"
+		case "lt2", "background2":
+			base = "E7E6E6"
+		case "accent1":
+			base = "4472C4"
+		case "accent2":
+			base = "ED7D31"
+		case "accent3":
+			base = "A5A5A5"
+		case "accent4":
+			base = "FFC000"
+		case "accent5":
+			base = "5B9BD5"
+		case "accent6":
+			base = "70AD47"
+		case "hlink", "hyperlink":
+			base = "0563C1"
+		case "folHlink", "followedHyperlink":
+			base = "954F72"
+		default:
+			return ""
+		}
+	}
+	if tintHex != "" {
+		if factor, err := strconv.ParseInt(tintHex, 16, 32); err == nil && factor >= 0 && factor <= 255 {
+			return applyLuminance(base, float64(factor)/255.0, true)
+		}
+	}
+	if shadeHex != "" {
+		if factor, err := strconv.ParseInt(shadeHex, 16, 32); err == nil && factor >= 0 && factor <= 255 {
+			return applyLuminance(base, float64(factor)/255.0, false)
+		}
+	}
+	return base
+}
+
+func applyLuminance(hexRGB string, factor float64, tint bool) string {
+	if len(hexRGB) != 6 {
+		return hexRGB
+	}
+	parseCh := func(s string) float64 {
+		v, _ := strconv.ParseUint(s, 16, 8)
+		return float64(v) / 255.0
+	}
+	srgbToLin := func(c float64) float64 {
+		if c <= 0.04045 {
+			return c / 12.92
+		}
+		return math.Pow((c+0.055)/1.055, 2.4)
+	}
+	linToSrgb := func(l float64) uint8 {
+		if l <= 0 {
+			return 0
+		}
+		if l >= 1 {
+			return 255
+		}
+		var s float64
+		if l <= 0.0031308 {
+			s = l * 12.92
+		} else {
+			s = 1.055*math.Pow(l, 1.0/2.4) - 0.055
+		}
+		return uint8(math.Round(s * 255.0))
+	}
+	r := srgbToLin(parseCh(hexRGB[0:2]))
+	g := srgbToLin(parseCh(hexRGB[2:4]))
+	b := srgbToLin(parseCh(hexRGB[4:6]))
+	adjust := func(c float64) uint8 {
+		var out float64
+		if tint {
+			out = c*factor + 1.0*(1.0-factor)
+		} else {
+			out = c * factor
+		}
+		return linToSrgb(out)
+	}
+	return fmt.Sprintf("%02X%02X%02X", adjust(r), adjust(g), adjust(b))
+}
+
+func applyDocxSettingsClrMap(theme *docxTheme, data []byte) {
+	if theme == nil || len(data) == 0 {
+		return
+	}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != "clrSchemeMapping" {
+			continue
+		}
+		pairs := [][2]string{
+			{"bg1", "background1"},
+			{"tx1", "text1"},
+			{"bg2", "background2"},
+			{"tx2", "text2"},
+			{"accent1", "accent1"},
+			{"accent2", "accent2"},
+			{"accent3", "accent3"},
+			{"accent4", "accent4"},
+			{"accent5", "accent5"},
+			{"accent6", "accent6"},
+			{"hyperlink", "hyperlink"},
+			{"followedHyperlink", "followedHyperlink"},
+		}
+		for _, p := range pairs {
+			if slot := attrVal(se.Attr, p[0]); slot != "" {
+				if slot == "light1" {
+					slot = "lt1"
+				} else if slot == "dark1" {
+					slot = "dk1"
+				} else if slot == "light2" {
+					slot = "lt2"
+				} else if slot == "dark2" {
+					slot = "dk2"
+				}
+				if col, exists := theme.Colors[slot]; exists {
+					theme.Colors[p[1]] = col
+				}
+			}
+		}
+	}
+}
+
+func parseDocxStylesXML(doc *Document, theme *docxTheme, data []byte) {
+	if doc == nil || len(data) == 0 {
+		return
+	}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var inDefaults bool
+	var curStyle *Style
+	var defaultParaID string
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "docDefaults":
+				inDefaults = true
+			case "rPrDefault":
+				if inDefaults {
+					parseDocxRPrInto(dec, theme, &doc.Defaults.Char)
+				}
+			case "pPrDefault":
+				if inDefaults {
+					parseDocxPPrInto(dec, theme, &doc.Defaults.Para)
+				}
+			case "style":
+				stType := attrVal(t.Attr, "type")
+				stID := attrVal(t.Attr, "styleId")
+				isDef := attrVal(t.Attr, "default") == "1" || strings.EqualFold(attrVal(t.Attr, "default"), "true")
+				curStyle = &Style{
+					ID:        stID,
+					Type:      stType,
+					IsDefault: isDef,
+				}
+			case "name":
+				if curStyle != nil {
+					curStyle.Name = attrVal(t.Attr, "val")
+				}
+			case "basedOn":
+				if curStyle != nil {
+					curStyle.BasedOn = attrVal(t.Attr, "val")
+				}
+			case "pPr":
+				if curStyle != nil {
+					parseDocxPPrInto(dec, theme, &curStyle.Para)
+				}
+			case "rPr":
+				if curStyle != nil {
+					parseDocxRPrInto(dec, theme, &curStyle.Char)
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "docDefaults":
+				inDefaults = false
+			case "style":
+				if curStyle != nil {
+					if curStyle.Type == "paragraph" && curStyle.IsDefault && defaultParaID == "" {
+						defaultParaID = curStyle.ID
+					}
+					doc.AddStyle(curStyle)
+					curStyle = nil
+				}
+			}
+		}
+	}
+
+	// Alias localized default paragraph style to "Normal" per craft-libs/docx/src/read/styles.rs.
+	if defaultParaID != "" && findStyle(doc, "Normal") == nil {
+		doc.StyleAliases["normal"] = defaultParaID
+	}
+	if doc.Defaults.Char.FontSizePt != nil && *doc.Defaults.Char.FontSizePt > 0 {
+		doc.Defaults.BodyFontSizePt = *doc.Defaults.Char.FontSizePt
+	} else {
+		doc.Defaults.BodyFontSizePt = 10.0 // OOXML fallback when docDefaults omits w:sz
+	}
+}
+
+func parseDocxNumberingXML(doc *Document, theme *docxTheme, data []byte) {
+	if doc == nil || len(data) == 0 {
+		return
+	}
+	if doc.Numbering == nil {
+		doc.Numbering = NewNumbering()
+	}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var curAbs *AbstractNum
+	var curLvl *NumLevel
+	var curNum *NumInstance
+	var overrideLvl *int
+	numStyleLinks := make(map[int]string) // abstractNumId -> styleId
+	styleLinks := make(map[string]int)    // styleId -> abstractNumId
+	lvlParaStyles := make(map[string][2]int) // styleId -> [abstractId, ilvl]
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "abstractNum":
+				if len(doc.Numbering.Abstracts) < MaxLists {
+					id, err := strconv.Atoi(attrVal(t.Attr, "abstractNumId"))
+					if err == nil {
+						curAbs = &AbstractNum{ID: id, Levels: make(map[int]*NumLevel)}
+					}
+				}
+			case "numStyleLink":
+				if curAbs != nil {
+					if stID := attrVal(t.Attr, "val"); stID != "" {
+						numStyleLinks[curAbs.ID] = stID
+					}
+				}
+			case "styleLink":
+				if curAbs != nil {
+					if stID := attrVal(t.Attr, "val"); stID != "" {
+						styleLinks[stID] = curAbs.ID
+					}
+				}
+			case "lvl":
+				if curAbs != nil {
+					lvlIdx, err := strconv.Atoi(attrVal(t.Attr, "ilvl"))
+					if err == nil && lvlIdx >= 0 && lvlIdx <= 8 {
+						curLvl = &NumLevel{Level: lvlIdx, Start: 1, Format: "decimal"}
+					}
+				}
+			case "pStyle":
+				if curLvl != nil && curAbs != nil {
+					if stID := attrVal(t.Attr, "val"); stID != "" {
+						lvlParaStyles[stID] = [2]int{curAbs.ID, curLvl.Level}
+					}
+				}
+			case "start":
+				if curLvl != nil {
+					if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
+						curLvl.Start = v
+					}
+				}
+			case "numFmt":
+				if curLvl != nil {
+					if v := attrVal(t.Attr, "val"); v != "" {
+						curLvl.Format = v
+					}
+				}
+			case "lvlText":
+				if curLvl != nil {
+					curLvl.LevelText = attrVal(t.Attr, "val")
+				}
+			case "suff":
+				if curLvl != nil {
+					curLvl.Suffix = attrVal(t.Attr, "val")
+				}
+			case "pPr":
+				if curLvl != nil {
+					parseDocxPPrInto(dec, theme, &curLvl.Para)
+				}
+			case "rPr":
+				if curLvl != nil {
+					parseDocxRPrInto(dec, theme, &curLvl.Char)
+				}
+			case "num":
+				if len(doc.Numbering.Nums) < MaxLists {
+					id, err := strconv.Atoi(attrVal(t.Attr, "numId"))
+					if err == nil {
+						curNum = &NumInstance{NumID: id, StartOverrides: make(map[int]int)}
+					}
+				}
+			case "abstractNumId":
+				if curNum != nil {
+					if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
+						curNum.AbstractNumID = v
+					}
+				}
+			case "lvlOverride":
+				if curNum != nil {
+					if v, err := strconv.Atoi(attrVal(t.Attr, "ilvl")); err == nil {
+						overrideLvl = &v
+					}
+				}
+			case "startOverride":
+				if curNum != nil && overrideLvl != nil {
+					if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
+						curNum.StartOverrides[*overrideLvl] = v
+					}
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "lvl":
+				if curAbs != nil && curLvl != nil {
+					curAbs.Levels[curLvl.Level] = curLvl
+					curLvl = nil
+				}
+			case "abstractNum":
+				if curAbs != nil {
+					doc.Numbering.Abstracts[curAbs.ID] = curAbs
+					curAbs = nil
+				}
+			case "lvlOverride":
+				overrideLvl = nil
+			case "num":
+				if curNum != nil {
+					doc.Numbering.Nums[curNum.NumID] = curNum
+					curNum = nil
+				}
+			}
+		}
+	}
+
+	// Resolve w:numStyleLink -> linked abstractNum levels & w:lvl/w:pStyle back-links.
+	for absID, stID := range numStyleLinks {
+		if targetAbsID, ok := styleLinks[stID]; ok {
+			if abs := doc.Numbering.Abstracts[absID]; abs != nil {
+				if targetAbs := doc.Numbering.Abstracts[targetAbsID]; targetAbs != nil && len(abs.Levels) == 0 {
+					for lk, lv := range targetAbs.Levels {
+						abs.Levels[lk] = lv
+					}
+				}
+			}
+		}
+	}
+	absToNum := make(map[int]int)
+	for nID, inst := range doc.Numbering.Nums {
+		if _, exists := absToNum[inst.AbstractNumID]; !exists {
+			absToNum[inst.AbstractNumID] = nID
+		}
+	}
+	for stID, pair := range lvlParaStyles {
+		if st := findStyle(doc, stID); st != nil && st.Para.NumID == nil {
+			if nID, ok := absToNum[pair[0]]; ok {
+				st.Para.NumID = intPtr(nID)
+				st.Para.NumLevel = intPtr(pair[1])
+			}
+		}
+	}
+}
+
+// parseDocxPPrInto consumes tokens inside an already-opened <w:pPr> element until </w:pPr>.
+func parseDocxPPrInto(dec *xml.Decoder, theme *docxTheme, out *ParaProps) {
+	depth := 1
+	inNumPr := false
+	inPBdr := false
+
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			switch t.Name.Local {
+			case "pStyle":
+				out.StyleID = attrVal(t.Attr, "val")
+			case "jc":
+				switch strings.ToLower(attrVal(t.Attr, "val")) {
+				case "left", "start":
+					out.Align = AlignLeft
+				case "center":
+					out.Align = AlignCenter
+				case "right", "end":
+					out.Align = AlignRight
+				case "both", "distribute":
+					out.Align = AlignJustify
+				}
+			case "outlineLvl":
+				if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
+					out.OutlineLevel = intPtr(v)
+				}
+			case "ind":
+				if v, ok := twipsAttr(t.Attr, "left", "start"); ok {
+					out.IndentLeftPt = floatPtr(v)
+				}
+				if v, ok := twipsAttr(t.Attr, "right", "end"); ok {
+					out.IndentRightPt = floatPtr(v)
+				}
+				if v, ok := twipsAttr(t.Attr, "firstLine"); ok {
+					out.FirstLinePt = floatPtr(v)
+				} else if v, ok := twipsAttr(t.Attr, "hanging"); ok {
+					out.FirstLinePt = floatPtr(-v)
+				}
+			case "spacing":
+				if v, ok := twipsAttr(t.Attr, "before"); ok {
+					out.SpaceBeforePt = floatPtr(v)
+				}
+				if v, ok := twipsAttr(t.Attr, "after"); ok {
+					out.SpaceAfterPt = floatPtr(v)
+				}
+				if vStr := attrVal(t.Attr, "line"); vStr != "" {
+					if v, err := strconv.ParseFloat(vStr, 64); err == nil {
+						rule := strings.ToLower(attrVal(t.Attr, "lineRule"))
+						if rule == "exact" || rule == "atleast" {
+							out.LineSpacingPt = floatPtr(v / 20.0)
+						} else if v > 0 {
+							out.LineSpacingMult = floatPtr(v / 240.0)
+						}
+					}
+				}
+			case "shd":
+				if !inPBdr {
+					fill := attrVal(t.Attr, "fill")
+					if tc := attrVal(t.Attr, "themeFill"); tc != "" {
+						resolved := theme.resolveThemeColor(tc, attrVal(t.Attr, "themeFillTint"), attrVal(t.Attr, "themeFillShade"))
+						if resolved != "" {
+							fill = resolved
+						}
+					}
+					if norm := normalizeHexColor(fill); norm != "" && !strings.EqualFold(norm, "auto") {
+						out.ShadingHex = norm
+					}
+				}
+			case "pBdr":
+				inPBdr = true
+			case "left":
+				if inPBdr {
+					val := strings.ToLower(attrVal(t.Attr, "val"))
+					if val != "" && val != "none" && val != "nil" {
+						out.HasLeftBorder = true
+					}
+				}
+			case "keepNext":
+				out.KeepNext = parseOOXMLBool(t.Attr)
+			case "pageBreakBefore":
+				out.PageBreakBefore = parseOOXMLBool(t.Attr)
+			case "suppressAutoHyphens":
+				// ignore
+			case "numPr":
+				inNumPr = true
+			case "numId":
+				if inNumPr {
+					if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
+						out.NumID = intPtr(v)
+					}
+				}
+			case "ilvl":
+				if inNumPr {
+					if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
+						out.NumLevel = intPtr(v)
+					}
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "numPr":
+				inNumPr = false
+			case "pBdr":
+				inPBdr = false
+			}
+			depth--
+		}
+	}
+}
+
+// parseDocxRPrInto consumes tokens inside an already-opened <w:rPr> element until </w:rPr>.
+func parseDocxRPrInto(dec *xml.Decoder, theme *docxTheme, out *CharProps) {
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			switch t.Name.Local {
+			case "rStyle":
+				out.StyleID = attrVal(t.Attr, "val")
+			case "rFonts":
+				font := attrVal(t.Attr, "ascii")
+				if font == "" {
+					font = attrVal(t.Attr, "hAnsi")
+				}
+				if font == "" {
+					font = attrVal(t.Attr, "cs")
+				}
+				if font == "" {
+					if thSlot := attrVal(t.Attr, "asciiTheme"); thSlot != "" {
+						font = theme.resolveThemeFont(thSlot)
+					} else if thSlot := attrVal(t.Attr, "hAnsiTheme"); thSlot != "" {
+						font = theme.resolveThemeFont(thSlot)
+					}
+				}
+				if font != "" {
+					out.FontFamily = font
+				}
+			case "sz", "szCs":
+				// Prefer w:sz over w:szCs when w:sz already present.
+				if t.Name.Local == "szCs" && out.FontSizePt != nil {
+					break
+				}
+				if v, err := strconv.ParseFloat(attrVal(t.Attr, "val"), 64); err == nil && v > 0 {
+					out.FontSizePt = floatPtr(v / 2.0)
+				}
+			case "b":
+				out.Bold = parseOOXMLBool(t.Attr)
+			case "i":
+				out.Italic = parseOOXMLBool(t.Attr)
+			case "strike", "dstrike":
+				out.Strike = parseOOXMLBool(t.Attr)
+			case "caps":
+				out.Caps = parseOOXMLBool(t.Attr)
+			case "smallCaps":
+				out.SmallCaps = parseOOXMLBool(t.Attr)
+			case "vanish", "webHidden":
+				out.Hidden = parseOOXMLBool(t.Attr)
+			case "u":
+				val := strings.ToLower(attrVal(t.Attr, "val"))
+				if val == "" {
+					val = "single"
+				}
+				out.Underline = val
+			case "color":
+				col := attrVal(t.Attr, "val")
+				if tc := attrVal(t.Attr, "themeColor"); tc != "" {
+					if resolved := theme.resolveThemeColor(tc, attrVal(t.Attr, "themeTint"), attrVal(t.Attr, "themeShade")); resolved != "" {
+						col = resolved
+					}
+				}
+				if col != "" {
+					out.ColorHex = col
+				}
+			case "highlight":
+				if h := ooxmlHighlightHex(attrVal(t.Attr, "val")); h != "" {
+					out.HighlightHex = h
+				}
+			case "shd":
+				if out.HighlightHex == "" {
+					fill := normalizeHexColor(attrVal(t.Attr, "fill"))
+					if fill != "" && !strings.EqualFold(fill, "auto") && !strings.EqualFold(fill, "FFFFFF") {
+						out.HighlightHex = fill
+					}
+				}
+			case "vertAlign":
+				va := strings.ToLower(attrVal(t.Attr, "val"))
+				if va == "superscript" || va == "subscript" || va == "baseline" {
+					out.VertAlign = va
+				}
+			}
+		case xml.EndElement:
+			depth--
+		}
+	}
+}
+
+func parseOOXMLBool(attrs []xml.Attr) TriBool {
+	val := strings.TrimSpace(strings.ToLower(attrVal(attrs, "val")))
+	switch val {
+	case "", "1", "true", "on":
+		return TriTrue
+	case "0", "false", "off":
+		return TriFalse
+	default:
+		return TriUnset
+	}
+}
+
+func ooxmlHighlightHex(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "yellow":
+		return "FFFF00"
+	case "green":
+		return "00FF00"
+	case "cyan":
+		return "00FFFF"
+	case "magenta":
+		return "FF00FF"
+	case "blue":
+		return "0000FF"
+	case "red":
+		return "FF0000"
+	case "darkblue":
+		return "000080"
+	case "darkcyan":
+		return "008080"
+	case "darkgreen":
+		return "008000"
+	case "darkmagenta":
+		return "800080"
+	case "darkred":
+		return "800000"
+	case "darkyellow":
+		return "808000"
+	case "darkgray":
+		return "808080"
+	case "lightgray":
+		return "C0C0C0"
+	case "black":
+		return "000000"
+	case "white":
+		return "FFFFFF"
+	case "none":
+		return "none"
+	default:
+		return ""
+	}
+}
+
+func attrVal(attrs []xml.Attr, local string) string {
+	for _, a := range attrs {
+		if a.Name.Local == local {
+			return a.Value
+		}
+	}
+	return ""
+}
+
+func twipsAttr(attrs []xml.Attr, keys ...string) (float64, bool) {
+	for _, k := range keys {
+		if s := attrVal(attrs, k); s != "" {
+			if v, err := strconv.ParseFloat(s, 64); err == nil {
+				return v / 20.0, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func inStack(stack []string, target string) bool {
+	for _, s := range stack {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}

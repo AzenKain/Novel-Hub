@@ -1,0 +1,1027 @@
+package worddoc
+
+import (
+	"fmt"
+	"html"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// RenderOptions controls HTML and section rendering behavior.
+type RenderOptions struct {
+	ImagePrefix      string // e.g. "" for relative "media/image1.png", or "images/" etc.
+	StripImageDir    string // optional prefix trimmed from ImagePath before prepending ImagePrefix
+	IncludeFootnotes bool
+}
+
+// Section represents a semantic chapter/section of a Document.
+type Section struct {
+	Title     string
+	Level     int
+	HTML      string
+	PlainText string
+	Blocks    []Block
+}
+
+type resolvedBlock struct {
+	block Block
+	para  ResolvedParagraph
+}
+
+// ResolveAll resolves every top-level block in document order while preserving
+// stateful list counters across headings and lists.
+func (d *Document) resolveTopBlocks() []resolvedBlock {
+	if d == nil {
+		return nil
+	}
+	tracker := newListTracker(d)
+	out := make([]resolvedBlock, 0, len(d.Blocks))
+	for _, blk := range d.Blocks {
+		if blk.Kind == BlockParagraph && blk.Paragraph != nil {
+			rp := ResolveParagraph(d, blk.Paragraph)
+			if rp.ListNumID != nil && *rp.ListNumID > 0 {
+				rp.ListMarker = tracker.nextMarker(*rp.ListNumID, rp.ListLevel)
+			}
+			cleanParagraphArtifactRuns(blk.Paragraph)
+			out = append(out, resolvedBlock{block: blk, para: rp})
+		} else {
+			out = append(out, resolvedBlock{block: blk})
+		}
+	}
+	return out
+}
+
+// ExtractSections splits the Document into logical chapters/sections based on
+// resolved Heading 1 (or Heading 2 for deep flat-H1 documents), never splitting
+// on TOC items or empty headings.
+func (d *Document) ExtractSections(opts RenderOptions) []Section {
+	resolved := d.resolveTopBlocks()
+	if len(resolved) == 0 {
+		title := d.Metadata.Title
+		if title == "" {
+			title = "Document"
+		}
+		return []Section{{
+			Title: title,
+			HTML:  `<article class="worddoc-content"><p>No readable content found.</p></article>`,
+		}}
+	}
+
+	splitLevel := chooseSplitLevel(resolved)
+	if splitLevel == 0 {
+		return []Section{{
+			Title:     fallbackSectionTitle(d, resolved),
+			Level:     1,
+			HTML:      renderResolvedBlocksHTML(d, resolved, opts),
+			PlainText: renderResolvedBlocksText(d, resolved),
+			Blocks:    d.Blocks,
+		}}
+	}
+
+	var sections []Section
+	start := 0
+	currentTitle := ""
+	currentLevel := 1
+
+	flush := func(end int) {
+		if end <= start {
+			return
+		}
+		slice := resolved[start:end]
+		if !hasVisibleContent(slice) {
+			return
+		}
+		title := strings.TrimSpace(currentTitle)
+		if title == "" {
+			title = fallbackSectionTitle(d, slice)
+		}
+		rawBlocks := make([]Block, 0, len(slice))
+		for _, rb := range slice {
+			rawBlocks = append(rawBlocks, rb.block)
+		}
+		sections = append(sections, Section{
+			Title:     title,
+			Level:     currentLevel,
+			HTML:      renderResolvedBlocksHTML(d, slice, opts),
+			PlainText: renderResolvedBlocksText(d, slice),
+			Blocks:    rawBlocks,
+		})
+	}
+
+	for i, rb := range resolved {
+		if rb.block.Kind != BlockParagraph || rb.block.Paragraph == nil {
+			continue
+		}
+		if rb.para.HeadingLevel == splitLevel && !rb.para.IsTitle {
+			headingText := strings.TrimSpace(paragraphTextWithMarker(rb.block.Paragraph, rb.para))
+			if headingText == "" {
+				continue
+			}
+			if i > start {
+				flush(i)
+			}
+			start = i
+			currentTitle = headingText
+			currentLevel = rb.para.HeadingLevel
+		}
+	}
+	flush(len(resolved))
+
+	if len(sections) == 0 {
+		return []Section{{
+			Title:     fallbackSectionTitle(d, resolved),
+			Level:     1,
+			HTML:      renderResolvedBlocksHTML(d, resolved, opts),
+			PlainText: renderResolvedBlocksText(d, resolved),
+			Blocks:    d.Blocks,
+		}}
+	}
+	return sections
+}
+
+func chooseSplitLevel(resolved []resolvedBlock) int {
+	h1Count := 0
+	h2Count := 0
+	firstH1Idx := -1
+	for i, rb := range resolved {
+		if rb.block.Kind != BlockParagraph || rb.block.Paragraph == nil {
+			continue
+		}
+		if rb.para.HeadingLevel == 1 && !rb.para.IsTitle && strings.TrimSpace(paragraphPlainText(rb.block.Paragraph)) != "" {
+			h1Count++
+			if firstH1Idx < 0 {
+				firstH1Idx = i
+			}
+		} else if rb.para.HeadingLevel == 2 && strings.TrimSpace(paragraphPlainText(rb.block.Paragraph)) != "" {
+			h2Count++
+		}
+	}
+	if h1Count >= 2 {
+		return 1
+	}
+	// If single Heading1 appears after substantial front matter, allow 2 sections (Front matter + H1).
+	if h1Count == 1 && firstH1Idx > 5 && len(resolved)-firstH1Idx > 3 {
+		return 1
+	}
+	if len(resolved) > 30 && h2Count >= 2 {
+		return 2
+	}
+	return 0
+}
+
+func hasVisibleContent(slice []resolvedBlock) bool {
+	for _, rb := range slice {
+		if rb.block.Kind == BlockTable && rb.block.Table != nil && len(rb.block.Table.Rows) > 0 {
+			return true
+		}
+		if rb.block.Kind == BlockParagraph && rb.block.Paragraph != nil {
+			if strings.TrimSpace(paragraphPlainText(rb.block.Paragraph)) != "" {
+				return true
+			}
+			for _, r := range rb.block.Paragraph.Runs {
+				if r.ImagePath != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func fallbackSectionTitle(doc *Document, slice []resolvedBlock) string {
+	for _, rb := range slice {
+		if rb.block.Kind == BlockParagraph && rb.block.Paragraph != nil {
+			if rb.para.IsTitle || rb.para.HeadingLevel > 0 {
+				t := strings.TrimSpace(paragraphTextWithMarker(rb.block.Paragraph, rb.para))
+				if t != "" {
+					return t
+				}
+			}
+		}
+	}
+	if doc != nil && strings.TrimSpace(doc.Metadata.Title) != "" {
+		return strings.TrimSpace(doc.Metadata.Title)
+	}
+	for _, rb := range slice {
+		if rb.block.Kind == BlockParagraph && rb.block.Paragraph != nil {
+			t := strings.TrimSpace(paragraphPlainText(rb.block.Paragraph))
+			if t != "" {
+				if len([]rune(t)) > 80 {
+					runes := []rune(t)
+					return string(runes[:80]) + "..."
+				}
+				return t
+			}
+		}
+	}
+	return "Document"
+}
+
+// RenderHTML renders the full Document into clean semantic HTML wrapped in <article class="worddoc-content">.
+func (d *Document) RenderHTML(opts RenderOptions) string {
+	resolved := d.resolveTopBlocks()
+	return renderResolvedBlocksHTML(d, resolved, opts)
+}
+
+// PlainText returns reflowed plain text across the full document.
+func (d *Document) PlainText() string {
+	resolved := d.resolveTopBlocks()
+	return renderResolvedBlocksText(d, resolved)
+}
+
+func renderResolvedBlocksText(doc *Document, blocks []resolvedBlock) string {
+	var out strings.Builder
+	for _, rb := range blocks {
+		if rb.block.Kind == BlockParagraph && rb.block.Paragraph != nil {
+			p := rb.block.Paragraph
+			txt := paragraphTextWithMarker(p, rb.para)
+			if txt == "" {
+				continue
+			}
+			out.WriteString(txt)
+			out.WriteString("\n\n")
+		} else if rb.block.Kind == BlockTable && rb.block.Table != nil {
+			for _, row := range rb.block.Table.Rows {
+				var rowCells []string
+				for _, cell := range row.Cells {
+					if cell.VMerge == "continue" {
+						continue
+					}
+					rowCells = append(rowCells, strings.TrimSpace(cellPlainText(doc, &cell)))
+				}
+				line := strings.Join(rowCells, "\t")
+				if strings.TrimSpace(line) != "" {
+					out.WriteString(line)
+					out.WriteByte('\n')
+				}
+			}
+			out.WriteByte('\n')
+		}
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func cellPlainText(doc *Document, cell *TableCell) string {
+	var parts []string
+	for _, b := range cell.Blocks {
+		if b.Kind == BlockParagraph && b.Paragraph != nil {
+			rp := ResolveParagraph(doc, b.Paragraph)
+			t := strings.TrimSpace(paragraphTextWithMarker(b.Paragraph, rp))
+			if t != "" {
+				parts = append(parts, t)
+			}
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+type listFrame struct {
+	tag       string // "ul" or "ol"
+	level     int
+	numID     int
+	hasOpenLI bool
+}
+
+type renderContext struct {
+	doc          *Document
+	opts         RenderOptions
+	bodySizePt   float64
+	bodyFamily   string
+	footnoteRefs []string
+	endnoteRefs  []string
+	seenFN       map[string]bool
+	seenEN       map[string]bool
+}
+
+func renderResolvedBlocksHTML(doc *Document, blocks []resolvedBlock, opts RenderOptions) string {
+	rc := &renderContext{
+		doc:        doc,
+		opts:       opts,
+		bodySizePt: EffectiveBodyFontSize(doc),
+		bodyFamily: EffectiveBodyFontFamily(doc),
+		seenFN:     make(map[string]bool),
+		seenEN:     make(map[string]bool),
+	}
+
+	var out strings.Builder
+	out.WriteString(`<article class="worddoc-content">`)
+	rc.writeResolvedBlocks(&out, blocks, false)
+
+	if opts.IncludeFootnotes && doc != nil {
+		rc.writeNotesSection(&out)
+	}
+	out.WriteString(`</article>`)
+	return out.String()
+}
+
+func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []resolvedBlock, inTableCell bool) {
+	var listStack []listFrame
+
+	closeListsToLevel := func(targetLevel int) {
+		for len(listStack) > 0 && listStack[len(listStack)-1].level >= targetLevel {
+			top := listStack[len(listStack)-1]
+			listStack = listStack[:len(listStack)-1]
+			if top.hasOpenLI {
+				out.WriteString("</li>")
+			}
+			out.WriteString("</")
+			out.WriteString(top.tag)
+			out.WriteString(">")
+		}
+	}
+	closeAllLists := func() {
+		closeListsToLevel(-1)
+	}
+
+	for _, rb := range blocks {
+		if rb.block.Kind == BlockTable && rb.block.Table != nil {
+			closeAllLists()
+			rc.writeTable(out, rb.block.Table)
+			continue
+		}
+		if rb.block.Kind != BlockParagraph || rb.block.Paragraph == nil {
+			continue
+		}
+		p := rb.block.Paragraph
+		rp := rb.para
+
+		innerHTML := rc.renderRunsHTML(p, rp)
+		hasPageBreak := p.PageBreakBefore || rp.Para.PageBreakBefore.IsTrue()
+		if !hasPageBreak {
+			for _, r := range p.Runs {
+				if r.IsPageBreak {
+					hasPageBreak = true
+					break
+				}
+			}
+		}
+
+		// Non-heading list items get grouped into <ul>/<ol>.
+		if rp.HeadingLevel == 0 && rp.IsListItem {
+			if strings.TrimSpace(innerHTML) == "" {
+				continue
+			}
+			numID := 0
+			if rp.ListNumID != nil {
+				numID = *rp.ListNumID
+			}
+			tag, olType, olStart := listTagAttrs(rc.doc, numID, rp.ListLevel, rp.ListFormat)
+			lvl := rp.ListLevel
+			// Pop deeper lists or mismatched list tag at the same level.
+			for len(listStack) > 0 {
+				top := listStack[len(listStack)-1]
+				if top.level > lvl || (top.level == lvl && (top.tag != tag || top.numID != numID)) {
+					listStack = listStack[:len(listStack)-1]
+					if top.hasOpenLI {
+						out.WriteString("</li>")
+					}
+					out.WriteString("</")
+					out.WriteString(top.tag)
+					out.WriteString(">")
+				} else {
+					break
+				}
+			}
+			if len(listStack) == 0 || listStack[len(listStack)-1].level < lvl {
+				out.WriteByte('<')
+				out.WriteString(tag)
+				if tag == "ol" {
+					if olType != "" && olType != "1" {
+						out.WriteString(` type="`)
+						out.WriteString(olType)
+						out.WriteString(`"`)
+					}
+					if olStart > 1 {
+						out.WriteString(` start="`)
+						out.WriteString(strconv.Itoa(olStart))
+						out.WriteString(`"`)
+					}
+				}
+				out.WriteByte('>')
+				listStack = append(listStack, listFrame{tag: tag, level: lvl, numID: numID})
+			} else if len(listStack) > 0 && listStack[len(listStack)-1].hasOpenLI {
+				out.WriteString("</li>")
+				listStack[len(listStack)-1].hasOpenLI = false
+			}
+
+			out.WriteString(`<li`)
+			rc.writeParaAttrs(out, rp, true, inTableCell)
+			out.WriteByte('>')
+			out.WriteString(innerHTML)
+			listStack[len(listStack)-1].hasOpenLI = true
+			continue
+		}
+
+		closeAllLists()
+
+		if hasPageBreak && strings.TrimSpace(innerHTML) == "" {
+			continue
+		}
+
+		if strings.TrimSpace(innerHTML) == "" && rp.Para.ShadingHex == "" {
+			continue
+		}
+
+		if rp.HeadingLevel > 0 {
+			tag := fmt.Sprintf("h%d", rp.HeadingLevel)
+			out.WriteByte('<')
+			out.WriteString(tag)
+			if rp.IsTitle {
+				out.WriteString(` class="worddoc-title"`)
+			}
+			rc.writeParaAttrs(out, rp, false, inTableCell)
+			out.WriteByte('>')
+			if rp.ListMarker != "" && rp.ListFormat != "bullet" && rp.ListFormat != "none" {
+				out.WriteString(html.EscapeString(rp.ListMarker))
+				out.WriteByte(' ')
+			}
+			out.WriteString(innerHTML)
+			out.WriteString("</")
+			out.WriteString(tag)
+			out.WriteString(">")
+			continue
+		}
+
+		tag := "p"
+		classAttr := ""
+		switch {
+		case rp.Para.HeadingRole == "quote" || rp.Para.HasLeftBorder:
+			tag = "blockquote"
+			classAttr = "worddoc-blockquote"
+		case rp.Para.HeadingRole == "subtitle":
+			classAttr = "worddoc-subtitle"
+		case rp.Para.HeadingRole == "toc" || p.InTOC:
+			classAttr = "worddoc-toc"
+		}
+
+		out.WriteByte('<')
+		out.WriteString(tag)
+		if classAttr != "" {
+			out.WriteString(` class="`)
+			out.WriteString(classAttr)
+			out.WriteString(`"`)
+		}
+		rc.writeParaAttrs(out, rp, false, inTableCell)
+		out.WriteByte('>')
+		out.WriteString(innerHTML)
+		out.WriteString("</")
+		out.WriteString(tag)
+		out.WriteString(">")
+	}
+
+	closeAllLists()
+}
+
+func listTagAttrs(doc *Document, numID int, lvlIdx int, listFormat string) (tag string, olType string, start int) {
+	if listFormat == "" || listFormat == "bullet" {
+		return "ul", "", 1
+	}
+	start = 1
+	if lvl := lookupListLevel(doc, &numID, &lvlIdx); lvl != nil && lvl.Start > 1 {
+		start = lvl.Start
+	}
+	if doc != nil && doc.Numbering != nil {
+		if inst, ok := doc.Numbering.Nums[numID]; ok {
+			if ov, okOv := inst.StartOverrides[lvlIdx]; okOv && ov > 0 {
+				start = ov
+			}
+		}
+	}
+	switch listFormat {
+	case "lowerLetter":
+		return "ol", "a", start
+	case "upperLetter":
+		return "ol", "A", start
+	case "lowerRoman":
+		return "ol", "i", start
+	case "upperRoman":
+		return "ol", "I", start
+	default:
+		return "ol", "1", start
+	}
+}
+
+func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagraph, isListItem bool, inTableCell bool) {
+	if alignStr := rp.Para.Align.String(); alignStr != "" && alignStr != "left" {
+		out.WriteString(` align="`)
+		out.WriteString(alignStr)
+		out.WriteString(`"`)
+	}
+
+	var styles []string
+	bodySz := rc.bodySizePt
+	if bodySz <= 0 {
+		bodySz = 11.0
+	}
+
+	if !isListItem && !inTableCell {
+		leftPt := 0.0
+		if rp.Para.IndentLeftPt != nil && *rp.Para.IndentLeftPt > 1.0 {
+			leftPt = *rp.Para.IndentLeftPt
+		}
+		firstPt := 0.0
+		if rp.Para.FirstLinePt != nil {
+			v := *rp.Para.FirstLinePt
+			if v < 0 {
+				// Suppress negative hanging indent on headings and center/right aligned paragraphs.
+				if rp.HeadingLevel == 0 && rp.Para.Align != AlignCenter && rp.Para.Align != AlignRight && v < -2.0 {
+					firstPt = v
+					if leftPt < -firstPt {
+						leftPt = -firstPt
+					}
+				}
+			} else if v > 2.0 {
+				firstPt = v
+			}
+		}
+		if leftPt > 1.0 {
+			em := clampFloat(leftPt/bodySz, 0, 12)
+			if em >= 0.1 {
+				styles = append(styles, fmt.Sprintf("margin-left: %.2fem", em))
+			}
+		}
+		if rp.Para.IndentRightPt != nil && *rp.Para.IndentRightPt > 1.0 {
+			em := clampFloat(*rp.Para.IndentRightPt/bodySz, 0, 10)
+			if em >= 0.1 {
+				styles = append(styles, fmt.Sprintf("margin-right: %.2fem", em))
+			}
+		}
+		if firstPt > 2.0 || firstPt < -2.0 {
+			em := clampFloat(firstPt/bodySz, -4, 6)
+			if em >= 0.15 || em <= -0.15 {
+				styles = append(styles, fmt.Sprintf("text-indent: %.2fem", em))
+			}
+		}
+	}
+
+	if rp.HeadingLevel == 0 && !isListItem && !inTableCell {
+		if rp.Para.SpaceBeforePt != nil && *rp.Para.SpaceBeforePt > 1.0 {
+			em := clampFloat(*rp.Para.SpaceBeforePt/bodySz, 0, 4)
+			if em >= 0.15 {
+				styles = append(styles, fmt.Sprintf("margin-top: %.2fem", em))
+			}
+		}
+		if rp.Para.SpaceAfterPt != nil && *rp.Para.SpaceAfterPt > 1.0 {
+			em := clampFloat(*rp.Para.SpaceAfterPt/bodySz, 0, 4)
+			if em >= 0.15 {
+				styles = append(styles, fmt.Sprintf("margin-bottom: %.2fem", em))
+			}
+		}
+	}
+
+	if shd := normalizeHexColor(rp.Para.ShadingHex); shd != "" && !strings.EqualFold(shd, "auto") && !strings.EqualFold(shd, "FFFFFF") {
+		styles = append(styles, "background-color: #"+shd)
+	}
+
+	if len(styles) > 0 {
+		out.WriteString(` style="`)
+		out.WriteString(strings.Join(styles, "; "))
+		out.WriteString(`"`)
+	}
+}
+
+func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) string {
+	var out strings.Builder
+	bodySize := rc.bodySizePt
+	if bodySize <= 0 {
+		bodySize = 11.0
+	}
+
+	for _, r := range p.Runs {
+		if r.FootnoteID != "" {
+			rc.seenNoteRef(r.FootnoteID, false)
+			escID := html.EscapeString(r.FootnoteID)
+			out.WriteString(`<a class="worddoc-fn-ref" href="#fn-`)
+			out.WriteString(escID)
+			out.WriteString(`"><sup>[`)
+			out.WriteString(escID)
+			out.WriteString(`]</sup></a>`)
+			continue
+		}
+		if r.EndnoteID != "" {
+			rc.seenNoteRef(r.EndnoteID, true)
+			escID := html.EscapeString(r.EndnoteID)
+			out.WriteString(`<a class="worddoc-fn-ref" href="#en-`)
+			out.WriteString(escID)
+			out.WriteString(`"><sup>[`)
+			out.WriteString(escID)
+			out.WriteString(`]</sup></a>`)
+			continue
+		}
+		if r.ImagePath != "" {
+			src := rc.formatImageSrc(r.ImagePath)
+			if src != "" {
+				if r.ImageAlt != "" {
+					out.WriteString(fmt.Sprintf(`<img src="%s" alt="%s" />`, html.EscapeString(src), html.EscapeString(r.ImageAlt)))
+				} else {
+					out.WriteString(fmt.Sprintf(`<img src="%s" />`, html.EscapeString(src)))
+				}
+			}
+			continue
+		}
+		if r.IsLineBreak {
+			out.WriteString("<br />")
+			continue
+		}
+		if r.IsTab {
+			if p.InTOC || rp.Para.HeadingRole == "toc" {
+				out.WriteString(" — ")
+			} else {
+				out.WriteByte('\t')
+			}
+			continue
+		}
+		if r.Text == "" {
+			continue
+		}
+
+		res := ResolveRun(rc.doc, rp.BaseChar, &r)
+		if res.Hidden {
+			continue
+		}
+
+		chunk := html.EscapeString(r.Text)
+
+		// Inline spans / semantic tags (innermost styling -> outermost link).
+		var cssProps []string
+		if res.ColorHex != "" {
+			cssProps = append(cssProps, "color: #"+res.ColorHex)
+		}
+		if res.HighlightHex != "" {
+			cssProps = append(cssProps, "background-color: #"+res.HighlightHex)
+		}
+		if rp.HeadingLevel == 0 && res.HasSizeDiff {
+			em := clampFloat(res.FontSizePt/bodySize, 0.65, 2.5)
+			cssProps = append(cssProps, fmt.Sprintf("font-size: %.2fem", em))
+		}
+		if res.FontFamily != "" && !strings.EqualFold(res.FontFamily, rc.bodyFamily) && rp.HeadingLevel == 0 {
+			if ff := formatCSSFontFamily(res.FontFamily); ff != "" {
+				cssProps = append(cssProps, "font-family: "+ff)
+			}
+		}
+		// If inside a bold heading style, an explicit bold=false run should render normal weight.
+		if rp.HeadingLevel > 0 && rp.BaseChar.Bold.IsTrue() && !res.Bold {
+			cssProps = append(cssProps, "font-weight: normal")
+		}
+		if len(cssProps) > 0 {
+			chunk = `<span style="` + strings.Join(cssProps, "; ") + `">` + chunk + `</span>`
+		}
+
+		if res.VertAlign == "superscript" {
+			chunk = "<sup>" + chunk + "</sup>"
+		} else if res.VertAlign == "subscript" {
+			chunk = "<sub>" + chunk + "</sub>"
+		}
+		if res.SmallCaps {
+			chunk = `<span class="small-caps">` + chunk + `</span>`
+		}
+		if res.Caps {
+			chunk = `<span class="uppercase">` + chunk + `</span>`
+		}
+		if res.Strike {
+			chunk = "<s>" + chunk + "</s>"
+		}
+		if res.Underline {
+			chunk = "<u>" + chunk + "</u>"
+		}
+		if res.Italic {
+			chunk = "<i>" + chunk + "</i>"
+		}
+		// Inside headings: emit <b> when explicitly bold on the run and heading style itself isn't already bold;
+		// for normal paragraphs emit <b> whenever resolved Bold is true.
+		if (rp.HeadingLevel == 0 && res.Bold) || (rp.HeadingLevel > 0 && res.DirectBold && !rp.BaseChar.Bold.IsTrue()) {
+			chunk = "<b>" + chunk + "</b>"
+		}
+		if r.Hyperlink != "" {
+			href := strings.TrimSpace(r.Hyperlink)
+			if safeHref(href) {
+				chunk = `<a href="` + html.EscapeString(href) + `">` + chunk + `</a>`
+			}
+		}
+
+		out.WriteString(chunk)
+	}
+
+	return out.String()
+}
+
+func (rc *renderContext) seenNoteRef(id string, endnote bool) {
+	if endnote {
+		if !rc.seenEN[id] {
+			rc.seenEN[id] = true
+			rc.endnoteRefs = append(rc.endnoteRefs, id)
+		}
+	} else {
+		if !rc.seenFN[id] {
+			rc.seenFN[id] = true
+			rc.footnoteRefs = append(rc.footnoteRefs, id)
+		}
+	}
+}
+
+func (rc *renderContext) writeNotesSection(out *strings.Builder) {
+	hasFN := len(rc.footnoteRefs) > 0 && len(rc.doc.Footnotes) > 0
+	hasEN := len(rc.endnoteRefs) > 0 && len(rc.doc.Endnotes) > 0
+	if !hasFN && !hasEN {
+		return
+	}
+	out.WriteString(`<section class="worddoc-footnotes"><hr /><ol>`)
+	if hasFN {
+		for _, id := range rc.footnoteRefs {
+			blks := rc.doc.Footnotes[id]
+			if len(blks) == 0 {
+				continue
+			}
+			escID := html.EscapeString(id)
+			out.WriteString(`<li id="fn-`);out.WriteString(escID);out.WriteString(`">`)
+			rc.writeResolvedBlocks(out, rc.resolveSlice(blks), true)
+			out.WriteString(`</li>`)
+		}
+	}
+	if hasEN {
+		for _, id := range rc.endnoteRefs {
+			blks := rc.doc.Endnotes[id]
+			if len(blks) == 0 {
+				continue
+			}
+			escID := html.EscapeString(id)
+			out.WriteString(`<li id="en-`);out.WriteString(escID);out.WriteString(`">`)
+			rc.writeResolvedBlocks(out, rc.resolveSlice(blks), true)
+			out.WriteString(`</li>`)
+		}
+	}
+	out.WriteString(`</ol></section>`)
+}
+
+func (rc *renderContext) resolveSlice(blocks []Block) []resolvedBlock {
+	out := make([]resolvedBlock, 0, len(blocks))
+	for _, b := range blocks {
+		if b.Kind == BlockParagraph && b.Paragraph != nil {
+			out = append(out, resolvedBlock{block: b, para: ResolveParagraph(rc.doc, b.Paragraph)})
+		} else {
+			out = append(out, resolvedBlock{block: b})
+		}
+	}
+	return out
+}
+
+func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
+	if tbl == nil || len(tbl.Rows) == 0 {
+		return
+	}
+	// Resolve vMerge spans per grid column.
+	rowSpans := computeTableRowSpans(tbl)
+
+	out.WriteString(`<div class="novelhub-table-wrapper"><table class="novelhub-table">`)
+	inHead := false
+	inBody := false
+
+	for rIdx, row := range tbl.Rows {
+		if row.IsHeader && !inBody {
+			if !inHead {
+				out.WriteString("<thead>")
+				inHead = true
+			}
+		} else {
+			if inHead {
+				out.WriteString("</thead>")
+				inHead = false
+			}
+			if !inBody {
+				out.WriteString("<tbody>")
+				inBody = true
+			}
+		}
+
+		out.WriteString("<tr>")
+		colIdx := 0
+		for cIdx, cell := range row.Cells {
+			colSpan := cell.ColSpan
+			if colSpan < 1 {
+				colSpan = 1
+			}
+			if cell.VMerge == "continue" {
+				colIdx += colSpan
+				continue
+			}
+			cellTag := "td"
+			if row.IsHeader && !inBody {
+				cellTag = "th"
+			}
+			out.WriteByte('<')
+			out.WriteString(cellTag)
+			if colSpan > 1 {
+				out.WriteString(fmt.Sprintf(` colspan="%d"`, colSpan))
+			}
+			rowSpan := cell.RowSpan
+			if rowSpan < 1 && rIdx < len(rowSpans) && cIdx < len(rowSpans[rIdx]) {
+				rowSpan = rowSpans[rIdx][cIdx]
+			}
+			if rowSpan > 1 {
+				out.WriteString(fmt.Sprintf(` rowspan="%d"`, rowSpan))
+			}
+
+			var cellStyles []string
+			if shd := normalizeHexColor(cell.ShadingHex); shd != "" && !strings.EqualFold(shd, "auto") && !strings.EqualFold(shd, "FFFFFF") {
+				cellStyles = append(cellStyles, "background-color: #"+shd)
+			}
+			if cell.VAlign != "" {
+				va := cell.VAlign
+				if va == "center" {
+					va = "middle"
+				}
+				cellStyles = append(cellStyles, "vertical-align: "+va)
+			}
+			if a := cell.Align.String(); a != "" {
+				cellStyles = append(cellStyles, "text-align: "+a)
+			}
+			if len(cellStyles) > 0 {
+				out.WriteString(` style="`);out.WriteString(strings.Join(cellStyles, "; "));out.WriteString(`"`)
+			}
+			out.WriteByte('>')
+
+			rc.writeResolvedBlocks(out, rc.resolveSlice(cell.Blocks), true)
+			out.WriteString("</");out.WriteString(cellTag);out.WriteString(">")
+			colIdx += colSpan
+		}
+		out.WriteString("</tr>")
+	}
+
+	if inHead {
+		out.WriteString("</thead>")
+	}
+	if inBody {
+		out.WriteString("</tbody>")
+	}
+	out.WriteString("</table></div>")
+}
+
+func computeTableRowSpans(tbl *Table) [][]int {
+	spans := make([][]int, len(tbl.Rows))
+	type openMerge struct {
+		rowIdx  int
+		cellIdx int
+	}
+	activeCols := make(map[int]openMerge)
+
+	for rIdx, row := range tbl.Rows {
+		spans[rIdx] = make([]int, len(row.Cells))
+		col := 0
+		for cIdx, cell := range row.Cells {
+			cs := cell.ColSpan
+			if cs < 1 {
+				cs = 1
+			}
+			spans[rIdx][cIdx] = 1
+			switch cell.VMerge {
+			case "restart":
+				for k := 0; k < cs; k++ {
+					activeCols[col+k] = openMerge{rowIdx: rIdx, cellIdx: cIdx}
+				}
+			case "continue":
+				if om, ok := activeCols[col]; ok {
+					// Increment once per continuing row if this cell sits at the start col.
+					spans[om.rowIdx][om.cellIdx]++
+				}
+			default:
+				for k := 0; k < cs; k++ {
+					delete(activeCols, col+k)
+				}
+			}
+			col += cs
+		}
+	}
+	return spans
+}
+
+func (rc *renderContext) formatImageSrc(raw string) string {
+	p := filepath.ToSlash(strings.TrimLeft(raw, "/"))
+	if p == "" {
+		return ""
+	}
+	if rc.opts.StripImageDir != "" && strings.HasPrefix(p, rc.opts.StripImageDir) {
+		p = strings.TrimPrefix(p, rc.opts.StripImageDir)
+	}
+	if rc.opts.ImagePrefix != "" && !strings.HasPrefix(p, rc.opts.ImagePrefix) {
+		p = rc.opts.ImagePrefix + p
+	}
+	return p
+}
+
+func paragraphPlainText(p *Paragraph) string {
+	if p == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range p.Runs {
+		if r.Props.Hidden.IsTrue() {
+			continue
+		}
+		if r.IsTab {
+			b.WriteByte('\t')
+			continue
+		}
+		if r.IsLineBreak {
+			b.WriteByte('\n')
+			continue
+		}
+		b.WriteString(r.Text)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func paragraphTextWithMarker(p *Paragraph, rp ResolvedParagraph) string {
+	base := paragraphPlainText(p)
+	if base == "" {
+		return ""
+	}
+	if rp.IsListItem && rp.ListMarker != "" {
+		return rp.ListMarker + " " + base
+	}
+	if rp.HeadingLevel > 0 && rp.ListMarker != "" && rp.ListFormat != "bullet" && rp.ListFormat != "none" {
+		return rp.ListMarker + " " + base
+	}
+	return base
+}
+
+func clampFloat(v, minV, maxV float64) float64 {
+	if v < minV {
+		return minV
+	}
+	if v > maxV {
+		return maxV
+	}
+	return v
+}
+
+func cleanParagraphArtifactRuns(p *Paragraph) {
+	if p == nil || len(p.Runs) == 0 {
+		return
+	}
+	for i := range p.Runs {
+		if p.Runs[i].Text == "" {
+			continue
+		}
+		trimmed := strings.TrimLeft(p.Runs[i].Text, " \t")
+		for _, prefix := range []string{"□?", "□ ?", "\uF0B7", "\uF0A7", "\uF06F", "\uF076", "\uF0D8"} {
+			if strings.HasPrefix(trimmed, prefix) {
+				rest := strings.TrimLeft(strings.TrimPrefix(trimmed, prefix), " \t")
+				p.Runs[i].Text = "• " + rest
+				break
+			}
+		}
+		break
+	}
+}
+
+func formatCSSFontFamily(raw string) string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ';' || r == ','
+	})
+	var cleaned []string
+	seen := make(map[string]bool)
+	for _, part := range parts {
+		p := sanitizeFontName(part)
+		low := strings.ToLower(p)
+		if p == "" || low == "serif" || low == "sans-serif" || low == "monospace" || seen[low] {
+			continue
+		}
+		seen[low] = true
+		cleaned = append(cleaned, "'"+p+"'")
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	generic := "serif"
+	lowFirst := strings.ToLower(cleaned[0])
+	switch {
+	case strings.Contains(lowFirst, "mono") || strings.Contains(lowFirst, "courier") || strings.Contains(lowFirst, "consolas") || strings.Contains(lowFirst, "menlo"):
+		generic = "monospace"
+	case strings.Contains(lowFirst, "sans") || strings.Contains(lowFirst, "arial") || strings.Contains(lowFirst, "calibri") ||
+		strings.Contains(lowFirst, "helvetica") || strings.Contains(lowFirst, "segoe") || strings.Contains(lowFirst, "tahoma") ||
+		strings.Contains(lowFirst, "verdana") || strings.Contains(lowFirst, "roboto") || strings.Contains(lowFirst, "inter"):
+		generic = "sans-serif"
+	}
+	return strings.Join(cleaned, ", ") + ", " + generic
+}
+
+func sanitizeFontName(name string) string {
+	name = strings.ReplaceAll(name, `'`, "")
+	name = strings.ReplaceAll(name, `"`, "")
+	name = strings.ReplaceAll(name, `;`, "")
+	name = strings.ReplaceAll(name, `<`, "")
+	name = strings.ReplaceAll(name, `>`, "")
+	return strings.TrimSpace(name)
+}
+
+func safeHref(href string) bool {
+	lower := strings.ToLower(strings.TrimSpace(href))
+	if lower == "" {
+		return false
+	}
+	if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "vbscript:") || strings.HasPrefix(lower, "data:") {
+		return false
+	}
+	return true
+}

@@ -1,0 +1,623 @@
+package worddoc
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// ResolvedParagraph holds fully cascaded properties for a single paragraph.
+type ResolvedParagraph struct {
+	Para         ParaProps
+	BaseChar     CharProps
+	HeadingLevel int // 0 = non-heading, 1..6 = h1..h6
+	IsTitle      bool
+	ListNumID    *int
+	ListLevel    int
+	ListFormat   string
+	ListMarker   string
+	IsListItem   bool
+}
+
+// ResolvedChar holds fully cascaded character formatting for a single run.
+type ResolvedChar struct {
+	FontFamily   string
+	FontSizePt   float64
+	HasSizeDiff  bool
+	Bold         bool
+	DirectBold   bool
+	Italic       bool
+	Underline    bool
+	Strike       bool
+	Caps         bool
+	SmallCaps    bool
+	Hidden       bool
+	ColorHex     string
+	HighlightHex string
+	VertAlign    string // "", "superscript", "subscript"
+}
+
+func findStyle(doc *Document, id string) *Style {
+	if doc == nil || id == "" {
+		return nil
+	}
+	if st, ok := doc.Styles[id]; ok {
+		return st
+	}
+	if mapped, ok := doc.StyleAliases[normalizeStyleKey(id)]; ok {
+		return doc.Styles[mapped]
+	}
+	return nil
+}
+
+// EffectiveBodyFontSize returns the document's baseline body font size in pt.
+func EffectiveBodyFontSize(doc *Document) float64 {
+	if doc == nil {
+		return 11.0
+	}
+	if st := findStyle(doc, "Normal"); st != nil && st.Char.FontSizePt != nil && *st.Char.FontSizePt > 0 {
+		return *st.Char.FontSizePt
+	}
+	if st := findStyle(doc, "Standard"); st != nil && st.Char.FontSizePt != nil && *st.Char.FontSizePt > 0 {
+		return *st.Char.FontSizePt
+	}
+	if doc.Defaults.Char.FontSizePt != nil && *doc.Defaults.Char.FontSizePt > 0 {
+		return *doc.Defaults.Char.FontSizePt
+	}
+	if doc.Defaults.BodyFontSizePt > 0 {
+		return doc.Defaults.BodyFontSizePt
+	}
+	return 11.0
+}
+
+// EffectiveBodyFontFamily returns the document's baseline font family if defined.
+func EffectiveBodyFontFamily(doc *Document) string {
+	if doc == nil {
+		return ""
+	}
+	if st := findStyle(doc, "Normal"); st != nil && st.Char.FontFamily != "" {
+		return st.Char.FontFamily
+	}
+	if st := findStyle(doc, "Standard"); st != nil && st.Char.FontFamily != "" {
+		return st.Char.FontFamily
+	}
+	return doc.Defaults.Char.FontFamily
+}
+
+// ResolveStyle walks a style's BasedOn inheritance chain (base -> derived)
+// starting from docDefaults and returns merged ParaProps and CharProps.
+func ResolveStyle(doc *Document, styleID string) (ParaProps, CharProps) {
+	if doc == nil {
+		return ParaProps{}, CharProps{}
+	}
+	chain := collectStyleChain(doc, styleID)
+	para := doc.Defaults.Para
+	char := doc.Defaults.Char
+	for _, st := range chain {
+		para = mergeParaProps(para, st.Para)
+		char = mergeCharProps(char, st.Char)
+	}
+	return para, char
+}
+
+func collectStyleChain(doc *Document, styleID string) []*Style {
+	if doc == nil || styleID == "" {
+		return nil
+	}
+	visited := make(map[string]bool)
+	var rev []*Style
+	curID := styleID
+	for depth := 0; depth < MaxStyleChainDepth && curID != ""; depth++ {
+		st := findStyle(doc, curID)
+		if st == nil || visited[st.ID] {
+			break
+		}
+		visited[st.ID] = true
+		rev = append(rev, st)
+		curID = st.BasedOn
+	}
+	// Reverse to get base -> derived order.
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev
+}
+
+func mergeParaProps(base ParaProps, over ParaProps) ParaProps {
+	out := base
+	if over.StyleID != "" {
+		out.StyleID = over.StyleID
+	}
+	if over.Align != AlignUnset {
+		out.Align = over.Align
+	}
+	if over.OutlineLevel != nil {
+		out.OutlineLevel = intPtr(*over.OutlineLevel)
+	}
+	if over.HeadingRole != "" {
+		out.HeadingRole = over.HeadingRole
+	}
+	if over.IndentLeftPt != nil {
+		out.IndentLeftPt = floatPtr(*over.IndentLeftPt)
+	}
+	if over.IndentRightPt != nil {
+		out.IndentRightPt = floatPtr(*over.IndentRightPt)
+	}
+	if over.FirstLinePt != nil {
+		out.FirstLinePt = floatPtr(*over.FirstLinePt)
+	}
+	if over.SpaceBeforePt != nil {
+		out.SpaceBeforePt = floatPtr(*over.SpaceBeforePt)
+	}
+	if over.SpaceAfterPt != nil {
+		out.SpaceAfterPt = floatPtr(*over.SpaceAfterPt)
+	}
+	if over.LineSpacingMult != nil {
+		out.LineSpacingMult = floatPtr(*over.LineSpacingMult)
+	}
+	if over.LineSpacingPt != nil {
+		out.LineSpacingPt = floatPtr(*over.LineSpacingPt)
+	}
+	if over.ShadingHex != "" {
+		out.ShadingHex = over.ShadingHex
+	}
+	if over.HasLeftBorder {
+		out.HasLeftBorder = true
+	}
+	out.KeepNext = out.KeepNext.Apply(over.KeepNext)
+	out.PageBreakBefore = out.PageBreakBefore.Apply(over.PageBreakBefore)
+	if over.NumID != nil {
+		out.NumID = intPtr(*over.NumID)
+	}
+	if over.NumLevel != nil {
+		out.NumLevel = intPtr(*over.NumLevel)
+	}
+	if over.SuppressNum {
+		out.SuppressNum = true
+	}
+	return out
+}
+
+func mergeCharProps(base CharProps, over CharProps) CharProps {
+	out := base
+	if over.StyleID != "" {
+		out.StyleID = over.StyleID
+	}
+	if over.FontFamily != "" {
+		out.FontFamily = over.FontFamily
+	}
+	if over.FontSizePt != nil {
+		out.FontSizePt = floatPtr(*over.FontSizePt)
+	}
+	out.Bold = out.Bold.Apply(over.Bold)
+	out.Italic = out.Italic.Apply(over.Italic)
+	out.Strike = out.Strike.Apply(over.Strike)
+	out.Caps = out.Caps.Apply(over.Caps)
+	out.SmallCaps = out.SmallCaps.Apply(over.SmallCaps)
+	out.Hidden = out.Hidden.Apply(over.Hidden)
+	if over.Underline != "" {
+		out.Underline = over.Underline
+	}
+	if over.ColorHex != "" {
+		out.ColorHex = over.ColorHex
+	}
+	if over.HighlightHex != "" {
+		out.HighlightHex = over.HighlightHex
+	}
+	if over.VertAlign != "" {
+		out.VertAlign = over.VertAlign
+	}
+	return out
+}
+
+// ResolveParagraph computes effective paragraph & base character properties,
+// heading level, and list metadata (without advancing stateful counters).
+func ResolveParagraph(doc *Document, p *Paragraph) ResolvedParagraph {
+	if p == nil {
+		return ResolvedParagraph{}
+	}
+	styleID := p.Props.StyleID
+	if styleID == "" && doc != nil {
+		if findStyle(doc, "Normal") != nil {
+			styleID = "Normal"
+		} else if findStyle(doc, "Standard") != nil {
+			styleID = "Standard"
+		}
+	}
+	stylePara, styleChar := ResolveStyle(doc, styleID)
+
+	// Inherit list level paragraph indent before direct paragraph overrides,
+	// unless the paragraph is a heading with numFmt="none" (e.g. LibreOffice outline list).
+	preMerged := mergeParaProps(stylePara, p.Props)
+	lvl := lookupListLevel(doc, preMerged.NumID, preMerged.NumLevel)
+	isStyledHeading := stylePara.OutlineLevel != nil || stylePara.HeadingRole == "title"
+	if lvl != nil && (!isStyledHeading || lvl.Format != "none") {
+		stylePara = mergeParaProps(stylePara, lvl.Para)
+	}
+
+	effPara := mergeParaProps(stylePara, p.Props)
+
+	res := ResolvedParagraph{
+		Para:     effPara,
+		BaseChar: styleChar,
+	}
+
+	// Heading calculation: TOC paragraphs NEVER become headings.
+	if !p.InTOC && effPara.HeadingRole != "toc" {
+		if effPara.OutlineLevel != nil {
+			ol := *effPara.OutlineLevel
+			if ol >= 0 && ol <= 8 {
+				lvlOut := ol + 1
+				if lvlOut > 6 {
+					lvlOut = 6
+				}
+				res.HeadingLevel = lvlOut
+			}
+			// ol == 9 explicitly marks body text per ECMA-376.
+		} else if effPara.HeadingRole == "title" {
+			res.HeadingLevel = 1
+			res.IsTitle = true
+		}
+	}
+
+	// List resolution: NumID == 0 or SuppressNum disables list rendering.
+	if !effPara.SuppressNum && effPara.NumID != nil && *effPara.NumID > 0 {
+		lvlIdx := 0
+		if effPara.NumLevel != nil && *effPara.NumLevel >= 0 && *effPara.NumLevel <= 8 {
+			lvlIdx = *effPara.NumLevel
+		}
+		res.ListNumID = intPtr(*effPara.NumID)
+		res.ListLevel = lvlIdx
+		if lvl != nil {
+			res.ListFormat = lvl.Format
+			if lvl.Format != "none" {
+				res.IsListItem = true
+			}
+		} else {
+			res.ListFormat = "bullet"
+			res.IsListItem = true
+		}
+	} else if !effPara.SuppressNum && effPara.NumID == nil && effPara.NumLevel != nil {
+		// Synthetic documents/fragments with bare <w:ilvl> and no styles/numbering fall back to bullet list.
+		res.ListLevel = *effPara.NumLevel
+		res.ListFormat = "bullet"
+		res.ListMarker = "•"
+		res.IsListItem = true
+	}
+
+	return res
+}
+
+// ResolveRun cascades paragraph base character props -> character style chain -> direct run props.
+func ResolveRun(doc *Document, paraChar CharProps, r *Run) ResolvedChar {
+	eff := paraChar
+	if r != nil {
+		if r.Props.StyleID != "" {
+			_, cStyle := ResolveStyle(doc, r.Props.StyleID)
+			// Only apply explicit properties set by character style chain over paraChar.
+			eff = mergeCharProps(eff, explicitCharStyleDiff(doc, r.Props.StyleID, cStyle))
+		}
+		eff = mergeCharProps(eff, r.Props)
+	}
+
+	bodySize := EffectiveBodyFontSize(doc)
+	fontSize := bodySize
+	hasSizeDiff := false
+	if eff.FontSizePt != nil && *eff.FontSizePt > 0 {
+		fontSize = *eff.FontSizePt
+		ratio := fontSize / bodySize
+		if ratio < 0.92 || ratio > 1.08 {
+			hasSizeDiff = true
+		}
+	}
+
+	color := normalizeHexColor(eff.ColorHex)
+	if strings.EqualFold(color, "auto") || isNearBlackHex(color) {
+		color = ""
+	}
+	highlight := normalizeHexColor(eff.HighlightHex)
+	if strings.EqualFold(highlight, "none") || strings.EqualFold(highlight, "transparent") {
+		highlight = ""
+	}
+
+	va := ""
+	if eff.VertAlign == "superscript" || eff.VertAlign == "subscript" {
+		va = eff.VertAlign
+	}
+
+	return ResolvedChar{
+		FontFamily:   eff.FontFamily,
+		FontSizePt:   fontSize,
+		HasSizeDiff:  hasSizeDiff,
+		Bold:         eff.Bold.IsTrue(),
+		DirectBold:   r != nil && r.Props.Bold.IsTrue(),
+		Italic:       eff.Italic.IsTrue(),
+		Underline:    eff.Underline != "" && eff.Underline != "none",
+		Strike:       eff.Strike.IsTrue(),
+		Caps:         eff.Caps.IsTrue(),
+		SmallCaps:    eff.SmallCaps.IsTrue(),
+		Hidden:       eff.Hidden.IsTrue(),
+		ColorHex:     color,
+		HighlightHex: highlight,
+		VertAlign:    va,
+	}
+}
+
+func explicitCharStyleDiff(doc *Document, styleID string, _ CharProps) CharProps {
+	var out CharProps
+	for _, st := range collectStyleChain(doc, styleID) {
+		out = mergeCharProps(out, st.Char)
+	}
+	return out
+}
+
+func lookupListLevel(doc *Document, numID *int, numLevel *int) *NumLevel {
+	if doc == nil || doc.Numbering == nil || numID == nil || *numID <= 0 {
+		return nil
+	}
+	inst, ok := doc.Numbering.Nums[*numID]
+	if !ok {
+		// Fall back directly to Abstracts[numID] for simplified synthetic definitions (e.g. ODT).
+		abs, okAbs := doc.Numbering.Abstracts[*numID]
+		if !okAbs {
+			return nil
+		}
+		lvlIdx := 0
+		if numLevel != nil {
+			lvlIdx = *numLevel
+		}
+		return abs.Levels[lvlIdx]
+	}
+	abs, ok := doc.Numbering.Abstracts[inst.AbstractNumID]
+	if !ok {
+		return nil
+	}
+	lvlIdx := 0
+	if numLevel != nil {
+		lvlIdx = *numLevel
+	}
+	return abs.Levels[lvlIdx]
+}
+
+// listTracker maintains per-numId/per-level counters across paragraphs in document order.
+type listTracker struct {
+	doc      *Document
+	counters map[int][9]int
+	started  map[int][9]bool
+}
+
+func newListTracker(doc *Document) *listTracker {
+	return &listTracker{
+		doc:      doc,
+		counters: make(map[int][9]int),
+		started:  make(map[int][9]bool),
+	}
+}
+
+func (lt *listTracker) nextMarker(numID int, lvlIdx int) string {
+	if lvlIdx < 0 {
+		lvlIdx = 0
+	}
+	if lvlIdx > 8 {
+		lvlIdx = 8
+	}
+	c := lt.counters[numID]
+	s := lt.started[numID]
+
+	startVal := 1
+	lvl := lookupListLevel(lt.doc, &numID, &lvlIdx)
+	if lvl != nil && lvl.Start > 0 {
+		startVal = lvl.Start
+	}
+	if lt.doc != nil && lt.doc.Numbering != nil {
+		if inst, ok := lt.doc.Numbering.Nums[numID]; ok {
+			if ov, okOv := inst.StartOverrides[lvlIdx]; okOv {
+				startVal = ov
+			}
+		}
+	}
+
+	if !s[lvlIdx] {
+		c[lvlIdx] = startVal
+		s[lvlIdx] = true
+	} else {
+		c[lvlIdx]++
+	}
+	// Reset deeper levels when advancing an ancestor level.
+	for d := lvlIdx + 1; d < 9; d++ {
+		s[d] = false
+		c[d] = 0
+	}
+	lt.counters[numID] = c
+	lt.started[numID] = s
+
+	if lvl == nil {
+		return "•"
+	}
+	if lvl.Format == "none" {
+		return ""
+	}
+	if lvl.Format == "bullet" {
+		b := NormalizeBulletString(lvl.LevelText)
+		if b == "" {
+			return "•"
+		}
+		return b
+	}
+
+	if lvl.LevelText == "" {
+		return FormatCounter(lvl.Format, c[lvlIdx]) + "."
+	}
+
+	abs := (*AbstractNum)(nil)
+	if lt.doc != nil && lt.doc.Numbering != nil {
+		if inst, ok := lt.doc.Numbering.Nums[numID]; ok {
+			abs = lt.doc.Numbering.Abstracts[inst.AbstractNumID]
+		} else {
+			abs = lt.doc.Numbering.Abstracts[numID]
+		}
+	}
+
+	out := lvl.LevelText
+	for i := 0; i < 9; i++ {
+		placeholder := "%" + strconv.Itoa(i+1)
+		if !strings.Contains(out, placeholder) {
+			continue
+		}
+		val := c[i]
+		if !s[i] {
+			val = 1
+			if abs != nil && abs.Levels[i] != nil && abs.Levels[i].Start > 0 {
+				val = abs.Levels[i].Start
+			}
+		}
+		fmtName := "decimal"
+		if abs != nil && abs.Levels[i] != nil && abs.Levels[i].Format != "" {
+			fmtName = abs.Levels[i].Format
+		}
+		out = strings.ReplaceAll(out, placeholder, FormatCounter(fmtName, val))
+	}
+	return out
+}
+
+// FormatCounter formats a 1-based counter according to OOXML/MSONFC numbering styles.
+func FormatCounter(format string, value int) string {
+	if value <= 0 {
+		value = 1
+	}
+	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "bullet":
+		return "•"
+	case "none":
+		return ""
+	case "decimalzero":
+		if value < 10 {
+			return fmt.Sprintf("0%d", value)
+		}
+		return strconv.Itoa(value)
+	case "lowerletter":
+		return toAlphaCounter(value, false)
+	case "upperletter":
+		return toAlphaCounter(value, true)
+	case "lowerroman":
+		return strings.ToLower(toRomanCounter(value))
+	case "upperroman":
+		return toRomanCounter(value)
+	default:
+		return strconv.Itoa(value)
+	}
+}
+
+func toAlphaCounter(n int, upper bool) string {
+	if n <= 0 {
+		return ""
+	}
+	idx := (n - 1) % 26
+	repeat := ((n - 1) / 26) + 1
+	ch := byte('a' + idx)
+	if upper {
+		ch = byte('A' + idx)
+	}
+	return strings.Repeat(string(ch), repeat)
+}
+
+func toRomanCounter(n int) string {
+	if n <= 0 || n >= 4000 {
+		return strconv.Itoa(n)
+	}
+	vals := []int{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
+	syms := []string{"M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"}
+	var b strings.Builder
+	for i := range vals {
+		for n >= vals[i] {
+			b.WriteString(syms[i])
+			n -= vals[i]
+		}
+	}
+	return b.String()
+}
+
+// BulletRune maps Symbol / Wingdings private-use glyphs to standard Unicode bullets.
+func BulletRune(r rune) rune {
+	if r >= 0xF000 && r <= 0xF0FF {
+		switch r & 0x00FF {
+		case 0xB7, 0x9F:
+			return '•'
+		case 0xA7, 0x6E, 0x71:
+			return '▪'
+		case 0x6F, 0xA1:
+			return '○'
+		case 0x77, 0x78, 0x6C:
+			return '●'
+		case 0xD8, 0xE0, 0xFE:
+			return '➢'
+		case 0xFC:
+			return '✓'
+		case 0x76, 0x75:
+			return '❖'
+		default:
+			return '•'
+		}
+	}
+	return r
+}
+
+// NormalizeBulletString replaces private-use Symbol/Wingdings runes inside a string.
+func NormalizeBulletString(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		b.WriteRune(BulletRune(r))
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// CleanOfficeArtifacts normalizes garbled Word/Symbol bullet artifacts without hurting Unicode/Vietnamese text.
+func CleanOfficeArtifacts(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		for _, prefix := range []string{"□?", "□ ?", "o\t", "\uF0B7", "\uF0A7", "\uF06F", "\uF076", "\uF0D8"} {
+			if strings.HasPrefix(trimmed, prefix) {
+				rest := strings.TrimLeftFunc(strings.TrimPrefix(trimmed, prefix), unicode.IsSpace)
+				trimmed = "• " + rest
+				break
+			}
+		}
+		lines[i] = trimmed
+	}
+	return strings.Join(lines, "\n")
+}
+
+func isNearBlackHex(c string) bool {
+	if len(c) != 6 {
+		return false
+	}
+	r, err1 := strconv.ParseUint(c[0:2], 16, 8)
+	g, err2 := strconv.ParseUint(c[2:4], 16, 8)
+	b, err3 := strconv.ParseUint(c[4:6], 16, 8)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return false
+	}
+	return r <= 0x1A && g <= 0x1A && b <= 0x1A
+}
+
+func normalizeHexColor(c string) string {
+	c = strings.TrimSpace(strings.TrimPrefix(c, "#"))
+	if len(c) == 6 {
+		for i := 0; i < 6; i++ {
+			ch := c[i]
+			if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+				return ""
+			}
+		}
+		return strings.ToUpper(c)
+	}
+	return c
+}

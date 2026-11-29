@@ -1,19 +1,14 @@
 package doc
 
 import (
-	"encoding/binary"
 	"fmt"
-	"html"
-	"os"
 	"path/filepath"
-	"sort"
+	"strconv"
 	"strings"
-
-	"github.com/richardlehane/mscfb"
 
 	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/ebookparse/defaultcover"
-	"novelhub/pkg/constants"
+	"novelhub/pkg/worddoc"
 )
 
 type Parser struct{}
@@ -23,19 +18,27 @@ func NewParser() *Parser {
 }
 
 func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error) {
-	text, _ := extractDocText(filePath)
+	doc, err := worddoc.OpenDOC(filePath)
 	meta := &ebookparse.BookMetadata{
-		Title:       ebookparse.TitleFromPath(filePath),
-		Description: preview(text),
+		Title: ebookparse.TitleFromPath(filePath),
 	}
-	images, err := p.ListImages(filePath)
-	if err == nil && len(images) > 0 {
-		coverData, err := p.GetAsset(filePath, images[0])
-		if err == nil && len(coverData) > 0 {
-			meta.CoverData = coverData
-			meta.CoverType = "image/jpeg"
+	if err == nil && doc != nil {
+		if strings.TrimSpace(doc.Metadata.Title) != "" {
+			meta.Title = strings.TrimSpace(doc.Metadata.Title)
+		}
+		meta.Author = strings.TrimSpace(doc.Metadata.Author)
+		meta.Subjects = append([]string(nil), doc.Metadata.Keywords...)
+		if strings.TrimSpace(doc.Metadata.Description) != "" {
+			meta.Description = strings.TrimSpace(doc.Metadata.Description)
+		} else {
+			meta.Description = preview(doc.PlainText())
+		}
+		if len(doc.Images) > 0 {
+			meta.CoverData = doc.Images[0].Data
+			meta.CoverType = doc.Images[0].MediaType
 		}
 	}
+
 	merged := ebookparse.MergeMetadataSidecar(filePath, meta)
 	if len(merged.CoverData) == 0 {
 		merged.CoverData = defaultcover.GenerateSVG(merged.Title, merged.Author)
@@ -46,11 +49,44 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 }
 
 func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
-	return []ebookparse.ChapterData{{
-		Title:       ebookparse.TitleFromPath(filePath),
-		ContentPath: "document",
-		Index:       0,
-	}}, nil
+	doc, err := worddoc.OpenDOC(filePath)
+	if err != nil {
+		return []ebookparse.ChapterData{{
+			Title:       ebookparse.TitleFromPath(filePath),
+			ContentPath: "document",
+			Index:       0,
+		}}, nil
+	}
+
+	title := ebookparse.TitleFromPath(filePath)
+	if strings.TrimSpace(doc.Metadata.Title) != "" {
+		title = strings.TrimSpace(doc.Metadata.Title)
+	}
+
+	sections := doc.ExtractSections(worddoc.RenderOptions{
+		IncludeFootnotes: true,
+	})
+	if len(sections) <= 1 {
+		return []ebookparse.ChapterData{{
+			Title:       title,
+			ContentPath: "document",
+			Index:       0,
+		}}, nil
+	}
+
+	chapters := make([]ebookparse.ChapterData, 0, len(sections))
+	for i, sec := range sections {
+		secTitle := strings.TrimSpace(sec.Title)
+		if secTitle == "" {
+			secTitle = fmt.Sprintf("Section %d", i+1)
+		}
+		chapters = append(chapters, ebookparse.ChapterData{
+			Title:       secTitle,
+			ContentPath: fmt.Sprintf("doc-section:%d", i),
+			Index:       i,
+		})
+	}
+	return chapters, nil
 }
 
 func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
@@ -58,168 +94,85 @@ func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
 	if err != nil {
 		return nil, err
 	}
-	chapters, err := p.ParseSpine(filePath)
+	doc, err := worddoc.OpenDOC(filePath)
 	if err != nil {
 		return nil, err
 	}
-	for i := range chapters {
-		content, err := p.GetChapterContent(filePath, chapters[i].ContentPath)
-		if err == nil {
-			chapters[i].Content = content
+
+	sections := doc.ExtractSections(worddoc.RenderOptions{
+		IncludeFootnotes: true,
+	})
+	chapters := make([]ebookparse.ChapterData, 0, len(sections))
+	if len(sections) <= 1 {
+		chapters = append(chapters, ebookparse.ChapterData{
+			Title:       meta.Title,
+			Content:     doc.RenderHTML(worddoc.RenderOptions{IncludeFootnotes: true}),
+			ContentPath: "document",
+			Index:       0,
+		})
+	} else {
+		for i, sec := range sections {
+			secTitle := strings.TrimSpace(sec.Title)
+			if secTitle == "" {
+				secTitle = fmt.Sprintf("Section %d", i+1)
+			}
+			chapters = append(chapters, ebookparse.ChapterData{
+				Title:       secTitle,
+				Content:     sec.HTML,
+				ContentPath: fmt.Sprintf("doc-section:%d", i),
+				Index:       i,
+			})
 		}
 	}
 	return &ebookparse.BookData{Metadata: *meta, Chapters: chapters}, nil
 }
 
 func (p *Parser) GetChapterContent(filePath, contentPath string) (string, error) {
-	streams, err := readDocStreams(filePath)
+	doc, err := worddoc.OpenDOC(filePath)
 	if err != nil {
 		return "", err
 	}
-	word, table := selectTableStream(streams)
-	if len(word) == 0 {
-		return "", fmt.Errorf("WordDocument stream not found")
-	}
-	imageAssets, _ := readDocImageAssets(filePath)
-
-	pieces, err := extractPieceTable(word, table)
-	if err != nil || len(pieces) == 0 {
-		text, err2 := extractDocText(filePath)
-		if err2 != nil {
-			return "", err2
+	if sectionIdx, ok := strings.CutPrefix(contentPath, "doc-section:"); ok {
+		n, convErr := strconv.Atoi(sectionIdx)
+		sections := doc.ExtractSections(worddoc.RenderOptions{IncludeFootnotes: true})
+		if convErr != nil || n < 0 || n >= len(sections) {
+			return "", fmt.Errorf("doc section %q out of range", contentPath)
 		}
-		if strings.TrimSpace(text) == "" {
-			return `<article><p>No readable text was found in this DOC file.</p></article>`, nil
-		}
-		return appendDocImages(ebookparse.PlainTextToHTML(text), imageAssets), nil
+		return sections[n].HTML, nil
 	}
-
-	docStreams := docStreams{word: word, table: table}
-	charMap := buildCharFormatMap(word, docStreams)
-	paraMap := buildParaFormatMap(word, docStreams)
-	cpBase, cpScale := detectCPScale(word, charMap, paraMap)
-
-	totalRunes := 0
-	for _, pc := range pieces {
-		totalRunes += len([]rune(pc.text))
-	}
-	formats := make([]charFormat, totalRunes)
-	paraFormats := make([]paraFormat, len(pieces))
-
-	pos := 0
-	for pi, pc := range pieces {
-		if pf, ok := paraMap[keyCP(cpBase, cpScale, pc.cpStart)]; ok {
-			paraFormats[pi] = pf
-		}
-		cp := pc.cpStart
-		for range pc.text {
-			if f, ok := charMap[keyCP(cpBase, cpScale, cp)]; ok {
-				formats[pos] = f
-			}
-			cp++
-			pos++
-		}
-	}
-
-	return appendDocImages(formatsToHTML(pieces, formats, paraFormats), imageAssets), nil
-}
-
-func appendDocImages(htmlOut string, assets []ebookparse.EmbeddedImageAsset) string {
-	if len(assets) == 0 {
-		return htmlOut
-	}
-	var figures strings.Builder
-	figures.WriteString(`<div class="doc-images" style="margin-top: 2em;">`)
-	for _, asset := range assets {
-		switch strings.ToLower(filepath.Ext(asset.Name)) {
-		case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp":
-			figures.WriteString(fmt.Sprintf(`<figure style="text-align: center; margin: 1em 0;"><img src="%s" style="max-width: 100%%; height: auto;" /></figure>`, html.EscapeString(asset.Name)))
-		}
-	}
-	figures.WriteString("</div>")
-	return strings.Replace(htmlOut, "</article>", figures.String()+"</article>", 1)
+	return doc.RenderHTML(worddoc.RenderOptions{IncludeFootnotes: true}), nil
 }
 
 func (p *Parser) GetAsset(filePath, assetPath string) ([]byte, error) {
-	assets, err := readDocImageAssets(filePath)
+	doc, err := worddoc.OpenDOC(filePath)
 	if err != nil {
 		return nil, err
 	}
-	return ebookparse.FindEmbeddedImageAsset(assets, assetPath)
+	clean := strings.TrimLeft(filepath.ToSlash(strings.SplitN(assetPath, "?", 2)[0]), "/")
+	assets := make([]ebookparse.EmbeddedImageAsset, 0, len(doc.Images))
+	for _, img := range doc.Images {
+		assets = append(assets, ebookparse.EmbeddedImageAsset{
+			Name: img.Path,
+			Data: img.Data,
+		})
+	}
+	return ebookparse.FindEmbeddedImageAsset(assets, clean)
 }
 
 func (p *Parser) ListImages(filePath string) ([]string, error) {
-	assets, err := readDocImageAssets(filePath)
+	doc, err := worddoc.OpenDOC(filePath)
 	if err != nil {
 		return nil, err
 	}
-	return ebookparse.EmbeddedImageNames(assets), nil
+	out := make([]string, 0, len(doc.Images))
+	for _, img := range doc.Images {
+		out = append(out, img.Path)
+	}
+	return out, nil
 }
 
 func (p *Parser) SaveOriginalMetadataAndFix(filePath string, meta *ebookparse.BookMetadata) error {
 	return ebookparse.SaveMetadataSidecar(filePath, meta)
-}
-
-func selectTableStream(streams map[string][]byte) ([]byte, []byte) {
-	word := streams["WordDocument"]
-	if len(word) == 0 {
-		return nil, nil
-	}
-	tableName := "0Table"
-	if len(word) > 0x0c && binary.LittleEndian.Uint16(word[0x0a:0x0c])&0x0200 != 0 {
-		tableName = "1Table"
-	}
-	table := streams[tableName]
-	if len(table) == 0 {
-		if tableName == "0Table" {
-			table = streams["1Table"]
-		} else {
-			table = streams["0Table"]
-		}
-	}
-	return word, table
-}
-
-func readDocImageAssets(filePath string) ([]ebookparse.EmbeddedImageAsset, error) {
-	streams, err := readDocStreams(filePath)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(streams))
-	for name := range streams {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	var assets []ebookparse.EmbeddedImageAsset
-	for _, name := range names {
-		assets = ebookparse.AppendEmbeddedImageAssets(assets, streams[name])
-	}
-	return assets, nil
-}
-
-func readDocStreams(filePath string) (map[string][]byte, error) {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return nil, fmt.Errorf("open doc: %w", err)
-	}
-	defer file.Close()
-
-	reader, err := mscfb.New(file)
-	if err != nil {
-		return nil, fmt.Errorf("open doc compound file: %w", err)
-	}
-	streams := make(map[string][]byte, len(reader.File))
-	for _, entry := range reader.File {
-		if entry.FileInfo().IsDir() || entry.Size <= 0 {
-			continue
-		}
-		data, err := ebookparse.ReadAllLimit(entry, constants.MaxArchiveAssetSize)
-		if err != nil {
-			continue
-		}
-		streams[entry.Name] = data
-	}
-	return streams, nil
 }
 
 func preview(text string) string {
