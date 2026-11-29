@@ -102,6 +102,9 @@ export default defineConfig({
           if (id.includes(`${sep}@tanstack${sep}`)) {
             return "vendor-query";
           }
+          if (id.includes(`${sep}pdfjs-dist${sep}`)) {
+            return "vendor-pdf";
+          }
           if (
             id.includes(`${sep}lucide-react${sep}`) ||
             id.includes(`${sep}react-toastify${sep}`)

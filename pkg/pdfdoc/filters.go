@@ -1,0 +1,602 @@
+package pdfdoc
+
+import (
+	"bytes"
+	"compress/flate"
+	"compress/zlib"
+	"fmt"
+	"io"
+	"strings"
+)
+
+func decodeFilters(raw []byte, dict Dict, budget *budgetTracker) ([]byte, error) {
+	filters, parms := extractFilterPipeline(dict)
+	if len(filters) == 0 {
+		return raw, nil
+	}
+
+	cur := raw
+	for i, name := range filters {
+		var p Dict
+		if i < len(parms) {
+			p = parms[i]
+		}
+		var err error
+		switch strings.TrimPrefix(name, "/") {
+		case "FlateDecode", "Fl":
+			cur, err = decodeFlate(cur, p, budget)
+		case "ASCIIHexDecode", "AHx":
+			cur, err = decodeASCIIHex(cur, budget)
+		case "ASCII85Decode", "A85":
+			cur, err = decodeASCII85(cur, budget)
+		case "RunLengthDecode", "RL":
+			cur, err = decodeRunLength(cur, budget)
+		case "LZWDecode", "LZW":
+			cur, err = decodeLZW(cur, p, budget)
+		case "CCITTFaxDecode", "CCF":
+			cur, err = decodeCCITTFax(cur, p, budget)
+		case "Crypt":
+			// Crypt filter decryption is handled at securityHandler / object load time.
+		case "DCTDecode", "DCT", "JPXDecode":
+			// Preceding filters (e.g. ASCII85Decode/FlateDecode) have already decoded cur;
+			// return the JPEG / JPEG2000 codestream directly.
+			return cur, nil
+		default:
+			return nil, fmt.Errorf("unsupported PDF filter %q", name)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return cur, nil
+}
+
+func extractFilterPipeline(dict Dict) ([]string, []Dict) {
+	if dict == nil {
+		return nil, nil
+	}
+	var filters []string
+	switch f := dict.Get("Filter").(type) {
+	case Name:
+		filters = []string{string(f)}
+	case Array:
+		for _, item := range f {
+			if n, ok := AsName(item); ok {
+				filters = append(filters, n)
+			}
+		}
+	}
+	if len(filters) == 0 {
+		return nil, nil
+	}
+
+	var parms []Dict
+	switch dp := dict.Get("DecodeParms").(type) {
+	case Dict:
+		parms = []Dict{dp}
+	case Array:
+		for _, item := range dp {
+			d, _ := AsDict(item)
+			parms = append(parms, d)
+		}
+	}
+	return filters, parms
+}
+
+func readLimited(r io.Reader, budget *budgetTracker) ([]byte, error) {
+	maxBytes := DefaultLimits().MaxStreamDecodeBytes
+	if budget != nil {
+		maxBytes = budget.limits.MaxStreamDecodeBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%w: decompressed stream exceeds %d bytes", ErrDecodeBudget, maxBytes)
+	}
+	if budget != nil {
+		if err := budget.reserveStreamBytes(int64(len(data))); err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
+}
+
+func decodeFlate(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
+	zr, err := zlib.NewReader(bytes.NewReader(raw))
+	var out []byte
+	if err == nil {
+		out, err = readLimited(zr, budget)
+		_ = zr.Close()
+	}
+	if err != nil {
+		// Handle zlib streams whose trailing Adler-32 checksum is missing/corrupt by stripping the 2-byte zlib header first.
+		var rawOut []byte
+		var rawErr = err
+		if len(raw) >= 2 && (raw[0]&0x0F) == 8 && (int(raw[0])*256+int(raw[1]))%31 == 0 {
+			stripStart := 2
+			if len(raw) >= 6 && (raw[1]&0x20) != 0 {
+				stripStart = 6 // FDICT preset dictionary present
+			}
+			fr := flate.NewReader(bytes.NewReader(raw[stripStart:]))
+			rawOut, rawErr = readLimited(fr, budget)
+			_ = fr.Close()
+		}
+		if rawErr != nil {
+			fr := flate.NewReader(bytes.NewReader(raw))
+			rawOut, rawErr = readLimited(fr, budget)
+			_ = fr.Close()
+		}
+		if rawErr != nil {
+			return nil, fmt.Errorf("flate decode: %w", err)
+		}
+		out = rawOut
+	}
+	return applyPredictor(out, parms, budget)
+}
+
+func applyPredictor(data []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
+	if parms == nil {
+		return data, nil
+	}
+	pred, ok := parms.GetInt("Predictor")
+	if !ok || pred <= 1 {
+		return data, nil
+	}
+
+	cols := int64(1)
+	if c, ok := parms.GetInt("Columns"); ok && c > 0 {
+		cols = c
+	}
+	colors := int64(1)
+	if c, ok := parms.GetInt("Colors"); ok && c > 0 {
+		colors = c
+	}
+	bpc := int64(8)
+	if b, ok := parms.GetInt("BitsPerComponent"); ok && b > 0 {
+		bpc = b
+	}
+	if cols <= 0 || colors <= 0 || colors > 16 || (bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16) {
+		return nil, fmt.Errorf("invalid predictor parameters cols=%d colors=%d bpc=%d", cols, colors, bpc)
+	}
+	if cols > (1<<28)/(colors*bpc) {
+		return nil, fmt.Errorf("%w: predictor row width overflow", ErrDecodeBudget)
+	}
+	rowBytes64 := (cols*colors*bpc + 7) / 8
+	if budget != nil {
+		if err := budget.checkAlloc(rowBytes64); err != nil {
+			return nil, err
+		}
+	}
+
+	if pred == 2 {
+		return applyTIFFPredictor2(data, int(cols), int(colors), int(bpc)), nil
+	}
+	if pred >= 10 && pred <= 15 {
+		return applyPNGPredictor(data, int(cols), int(colors), int(bpc), budget)
+	}
+	return data, nil
+}
+
+func applyTIFFPredictor2(data []byte, cols, colors, bpc int) []byte {
+	if cols <= 0 || colors <= 0 {
+		return data
+	}
+	rowBytes := (cols*colors*bpc + 7) / 8
+	if rowBytes <= 0 {
+		return data
+	}
+	out := append([]byte(nil), data...)
+	switch bpc {
+	case 8:
+		for rowStart := 0; rowStart+rowBytes <= len(out); rowStart += rowBytes {
+			for i := colors; i < rowBytes; i++ {
+				out[rowStart+i] += out[rowStart+i-colors]
+			}
+		}
+	case 16:
+		rowSamples := cols * colors
+		for rowStart := 0; rowStart+rowBytes <= len(out); rowStart += rowBytes {
+			for s := colors; s < rowSamples; s++ {
+				curOff := rowStart + s*2
+				prevOff := rowStart + (s-colors)*2
+				cur := uint16(out[curOff])<<8 | uint16(out[curOff+1])
+				prev := uint16(out[prevOff])<<8 | uint16(out[prevOff+1])
+				sum := cur + prev
+				out[curOff] = byte(sum >> 8)
+				out[curOff+1] = byte(sum)
+			}
+		}
+	case 1, 2, 4:
+		mask := (1 << bpc) - 1
+		rowSamples := cols * colors
+		samples := make([]int, rowSamples)
+		for rowStart := 0; rowStart+rowBytes <= len(out); rowStart += rowBytes {
+			bitPos := 0
+			for s := 0; s < rowSamples; s++ {
+				b := out[rowStart+(bitPos>>3)]
+				shift := 8 - bpc - (bitPos & 7)
+				samples[s] = int(b>>uint(shift)) & mask
+				bitPos += bpc
+			}
+			for s := colors; s < rowSamples; s++ {
+				samples[s] = (samples[s] + samples[s-colors]) & mask
+			}
+			for i := 0; i < rowBytes; i++ {
+				out[rowStart+i] = 0
+			}
+			bitPos = 0
+			for s := 0; s < rowSamples; s++ {
+				shift := 8 - bpc - (bitPos & 7)
+				out[rowStart+(bitPos>>3)] |= byte((samples[s] & mask) << uint(shift))
+				bitPos += bpc
+			}
+		}
+	}
+	return out
+}
+
+func applyPNGPredictor(data []byte, cols, colors, bpc int, budget *budgetTracker) ([]byte, error) {
+	rowBytes64 := (int64(cols)*int64(colors)*int64(bpc) + 7) / 8
+	if rowBytes64 <= 0 {
+		return data, nil
+	}
+	maxOut := DefaultLimits().MaxStreamDecodeBytes
+	if budget != nil {
+		if err := budget.checkAlloc(rowBytes64); err != nil {
+			return nil, err
+		}
+		maxOut = budget.limits.MaxStreamDecodeBytes
+	}
+	rowBytes := int(rowBytes64)
+	bpp := (colors*bpc + 7) / 8
+	if bpp < 1 {
+		bpp = 1
+	}
+
+	stride := rowBytes + 1
+	numRows := (len(data) + stride - 1) / stride
+	estOut := int64(numRows) * int64(rowBytes)
+	if estOut > maxOut {
+		return nil, fmt.Errorf("%w: PNG predictor output %d > %d", ErrDecodeBudget, estOut, maxOut)
+	}
+	out := make([]byte, 0, int(estOut))
+	prevRow := make([]byte, rowBytes)
+
+	for offset := 0; offset < len(data); offset += stride {
+		end := offset + stride
+		if end > len(data) {
+			end = len(data)
+		}
+		if end-offset < 2 {
+			break
+		}
+		filterByte := data[offset]
+		src := data[offset+1 : end]
+		curRow := make([]byte, len(src))
+
+		for i := 0; i < len(src); i++ {
+			var left, up, upLeft byte
+			if i >= bpp {
+				left = curRow[i-bpp]
+			}
+			if i < len(prevRow) {
+				up = prevRow[i]
+			}
+			if i >= bpp && i-bpp < len(prevRow) {
+				upLeft = prevRow[i-bpp]
+			}
+
+			switch filterByte {
+			case 0: // None
+				curRow[i] = src[i]
+			case 1: // Sub
+				curRow[i] = src[i] + left
+			case 2: // Up
+				curRow[i] = src[i] + up
+			case 3: // Average
+				curRow[i] = src[i] + byte((int(left)+int(up))/2)
+			case 4: // Paeth
+				curRow[i] = src[i] + paethPredictor(left, up, upLeft)
+			default:
+				curRow[i] = src[i]
+			}
+		}
+		out = append(out, curRow...)
+		if len(curRow) == len(prevRow) {
+			copy(prevRow, curRow)
+		} else {
+			prevRow = append([]byte(nil), curRow...)
+		}
+	}
+	return out, nil
+}
+
+func paethPredictor(a, b, c byte) byte {
+	ia, ib, ic := int(a), int(b), int(c)
+	p := ia + ib - ic
+	pa := absInt(p - ia)
+	pb := absInt(p - ib)
+	pc := absInt(p - ic)
+	if pa <= pb && pa <= pc {
+		return a
+	}
+	if pb <= pc {
+		return b
+	}
+	return c
+}
+
+func absInt(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
+func decodeASCIIHex(raw []byte, budget *budgetTracker) ([]byte, error) {
+	maxOut := DefaultLimits().MaxStreamDecodeBytes
+	if budget != nil {
+		maxOut = budget.limits.MaxStreamDecodeBytes
+	}
+	capHint := len(raw) / 2
+	if int64(capHint) > maxOut {
+		capHint = int(maxOut)
+	}
+	out := make([]byte, 0, capHint)
+	var high byte
+	hasHigh := false
+	for _, c := range raw {
+		if c == '>' {
+			break
+		}
+		if isPDFWhitespace(c) {
+			continue
+		}
+		n, ok := hexNibble(c)
+		if !ok {
+			return nil, fmt.Errorf("invalid ASCIIHex character %q", c)
+		}
+		if !hasHigh {
+			high = n
+			hasHigh = true
+		} else {
+			out = append(out, (high<<4)|n)
+			hasHigh = false
+			if int64(len(out)) > maxOut {
+				return nil, fmt.Errorf("%w: ASCIIHex exceeded stream limit", ErrDecodeBudget)
+			}
+		}
+	}
+	if hasHigh {
+		out = append(out, high<<4)
+		if int64(len(out)) > maxOut {
+			return nil, fmt.Errorf("%w: ASCIIHex exceeded stream limit", ErrDecodeBudget)
+		}
+	}
+	if budget != nil {
+		if err := budget.reserveStreamBytes(int64(len(out))); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func decodeASCII85(raw []byte, budget *budgetTracker) ([]byte, error) {
+	maxOut := DefaultLimits().MaxStreamDecodeBytes
+	if budget != nil {
+		maxOut = budget.limits.MaxStreamDecodeBytes
+	}
+	capHint := len(raw)
+	if int64(capHint) > maxOut {
+		capHint = int(maxOut)
+	}
+	out := make([]byte, 0, capHint)
+	var group [5]uint64
+	count := 0
+
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if isPDFWhitespace(c) {
+			continue
+		}
+		if c == '~' {
+			// Skip whitespace after '~' and verify '~>' EOD marker.
+			j := i + 1
+			for j < len(raw) && isPDFWhitespace(raw[j]) {
+				j++
+			}
+			if j >= len(raw) || raw[j] != '>' {
+				return nil, fmt.Errorf("malformed ASCII85 EOD marker")
+			}
+			break
+		}
+		if c == 'z' {
+			if count != 0 {
+				return nil, fmt.Errorf("ASCII85 'z' inside partial tuple")
+			}
+			out = append(out, 0, 0, 0, 0)
+			if int64(len(out)) > maxOut {
+				return nil, fmt.Errorf("%w: ASCII85 exceeded stream limit", ErrDecodeBudget)
+			}
+			continue
+		}
+		if c < '!' || c > 'u' {
+			return nil, fmt.Errorf("invalid ASCII85 character %q", c)
+		}
+		group[count] = uint64(c - '!')
+		count++
+		if count == 5 {
+			val := (((group[0]*85+group[1])*85+group[2])*85+group[3])*85 + group[4]
+			if val > 0xFFFFFFFF {
+				return nil, fmt.Errorf("ASCII85 tuple overflow")
+			}
+			out = append(out, byte(val>>24), byte(val>>16), byte(val>>8), byte(val))
+			if int64(len(out)) > maxOut {
+				return nil, fmt.Errorf("%w: ASCII85 exceeded stream limit", ErrDecodeBudget)
+			}
+			count = 0
+		}
+	}
+	if count == 1 {
+		return nil, fmt.Errorf("invalid ASCII85 single-byte trailing tuple")
+	}
+	if count >= 2 {
+		for i := count; i < 5; i++ {
+			group[i] = 84 // 'u' padding
+		}
+		val := (((group[0]*85+group[1])*85+group[2])*85+group[3])*85 + group[4]
+		for k := 0; k < count-1; k++ {
+			out = append(out, byte(val>>(24-8*k)))
+		}
+		if int64(len(out)) > maxOut {
+			return nil, fmt.Errorf("%w: ASCII85 exceeded stream limit", ErrDecodeBudget)
+		}
+	}
+	if budget != nil {
+		if err := budget.reserveStreamBytes(int64(len(out))); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func decodeRunLength(raw []byte, budget *budgetTracker) ([]byte, error) {
+	var out []byte
+	for i := 0; i < len(raw); {
+		length := raw[i]
+		i++
+		if length == 128 {
+			break // EOD
+		}
+		if length < 128 {
+			n := int(length) + 1
+			if i+n > len(raw) {
+				n = len(raw) - i
+			}
+			out = append(out, raw[i:i+n]...)
+			i += n
+		} else {
+			if i >= len(raw) {
+				break
+			}
+			n := 257 - int(length)
+			b := raw[i]
+			i++
+			for k := 0; k < n; k++ {
+				out = append(out, b)
+			}
+		}
+		if budget != nil && int64(len(out)) > budget.limits.MaxStreamDecodeBytes {
+			return nil, fmt.Errorf("%w: RunLength exceeded stream limit", ErrDecodeBudget)
+		}
+	}
+	if budget != nil {
+		if err := budget.reserveStreamBytes(int64(len(out))); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func decodeLZW(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
+	earlyChange := 1
+	if parms != nil {
+		if ec, ok := parms.GetInt("EarlyChange"); ok {
+			earlyChange = int(ec)
+		}
+	}
+
+	const (
+		clearCode = 256
+		eodCode   = 257
+		maxTable  = 4096
+	)
+
+	table := make([][]byte, maxTable)
+	resetTable := func() int {
+		for i := 0; i < 256; i++ {
+			table[i] = []byte{byte(i)}
+		}
+		for i := 256; i < maxTable; i++ {
+			table[i] = nil
+		}
+		return 258
+	}
+
+	nextCode := resetTable()
+	bitWidth := 9
+	bitPos := 0
+	totalBits := len(raw) * 8
+
+	readCode := func(width int) (int, bool) {
+		if bitPos+width > totalBits {
+			return 0, false
+		}
+		val := 0
+		for i := 0; i < width; i++ {
+			byteIdx := (bitPos + i) >> 3
+			bitOffset := 7 - ((bitPos + i) & 7)
+			val = (val << 1) | int((raw[byteIdx]>>bitOffset)&1)
+		}
+		bitPos += width
+		return val, true
+	}
+
+	var out []byte
+	var prev []byte
+
+	for {
+		code, ok := readCode(bitWidth)
+		if !ok {
+			break
+		}
+		if code == eodCode {
+			break
+		}
+		if code == clearCode {
+			nextCode = resetTable()
+			bitWidth = 9
+			prev = nil
+			continue
+		}
+
+		var entry []byte
+		if code < nextCode && table[code] != nil {
+			entry = table[code]
+		} else if code == nextCode && len(prev) > 0 {
+			entry = make([]byte, len(prev)+1)
+			copy(entry, prev)
+			entry[len(prev)] = prev[0]
+		} else {
+			return nil, fmt.Errorf("invalid LZW code %d (nextCode=%d)", code, nextCode)
+		}
+
+		out = append(out, entry...)
+		if budget != nil && int64(len(out)) > budget.limits.MaxStreamDecodeBytes {
+			return nil, fmt.Errorf("%w: LZW exceeded stream limit", ErrDecodeBudget)
+		}
+
+		if len(prev) > 0 && nextCode < maxTable {
+			newEntry := make([]byte, len(prev)+1)
+			copy(newEntry, prev)
+			newEntry[len(prev)] = entry[0]
+			table[nextCode] = newEntry
+			nextCode++
+
+			threshold := (1 << bitWidth) - earlyChange
+			if nextCode >= threshold && bitWidth < 12 {
+				bitWidth++
+			}
+		}
+		prev = entry
+	}
+
+	if budget != nil {
+		if err := budget.reserveStreamBytes(int64(len(out))); err != nil {
+			return nil, err
+		}
+	}
+	return applyPredictor(out, parms, budget)
+}

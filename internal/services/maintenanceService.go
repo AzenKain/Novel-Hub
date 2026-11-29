@@ -185,6 +185,31 @@ func (s *maintenanceService) IndexBook(ctx context.Context, bookID string) error
 		})
 	}
 
+	if len(texts) == 0 && len(chapters) > 0 {
+		if extractor, ok := parser.(ebookparse.PlainTextExtractor); ok {
+			if extracted, exErr := extractor.ExtractPlainTextChapters(filePath); exErr == nil {
+				var combined strings.Builder
+				for _, sec := range extracted {
+					trimmed := strings.TrimSpace(sec.Content)
+					if trimmed == "" {
+						continue
+					}
+					if combined.Len() > 0 {
+						combined.WriteString("\n\n")
+					}
+					combined.WriteString(trimmed)
+				}
+				if combined.Len() > 0 {
+					texts = append(texts, chapterText{
+						id:    chapters[0].ID,
+						title: chapters[0].Title,
+						text:  combined.String(),
+					})
+				}
+			}
+		}
+	}
+
 	tx, err := s.txManager.BeginTx(ctx, nil)
 	if err != nil {
 		return err

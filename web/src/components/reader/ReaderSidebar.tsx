@@ -21,7 +21,9 @@ import type {
   Highlight,
   ImageBookmark,
   NextInSeries,
+  PdfOutlineItem,
 } from "@/types";
+import { flattenPdfOutlines } from "@/lib/pdfTheme";
 import { ReaderHighlightsPanel } from "./ReaderHighlightsPanel";
 import { getMediaUrl } from "@/config/api";
 
@@ -53,6 +55,10 @@ type ReaderSidebarProps = {
   imageBookmarks?: ImageBookmark[];
   onSelectImageBookmark?: (bookmark: ImageBookmark) => void;
   onDeleteImageBookmark?: (id: string) => void;
+  isPdf?: boolean;
+  pdfOutlines?: PdfOutlineItem[];
+  pdfCurrentPage?: number;
+  onSelectPdfPage?: (page: number) => void;
 };
 
 const DELIMITERS =
@@ -669,11 +675,30 @@ export const ReaderSidebar: React.FC<ReaderSidebarProps> = ({
   imageBookmarks = [],
   onSelectImageBookmark,
   onDeleteImageBookmark,
+  isPdf = false,
+  pdfOutlines = [],
+  pdfCurrentPage = 1,
+  onSelectPdfPage,
 }) => {
   const [activeTab, setActiveTab] = useState<"toc" | "highlights">("toc");
   const [searchQuery, setSearchQuery] = useState("");
   const activeChapterRef = useRef<HTMLLIElement | null>(null);
-  const singleChapter = chapters.length === 1;
+  const flatPdfOutlines = useMemo(
+    () => (isPdf ? flattenPdfOutlines(pdfOutlines) : []),
+    [isPdf, pdfOutlines],
+  );
+  const hasPdfOutlines = isPdf && flatPdfOutlines.length > 0;
+  const filteredPdfOutlines = useMemo(() => {
+    if (!hasPdfOutlines) return [];
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return flatPdfOutlines;
+    return flatPdfOutlines.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) ||
+        (item.pageNumber != null && String(item.pageNumber).includes(q)),
+    );
+  }, [hasPdfOutlines, flatPdfOutlines, searchQuery]);
+  const singleChapter = !hasPdfOutlines && chapters.length === 1;
   const totalBookmarksCount =
     (highlights?.length || 0) +
     (imageBookmarks?.length || 0) +
@@ -877,7 +902,7 @@ export const ReaderSidebar: React.FC<ReaderSidebarProps> = ({
             >
               <ListTree className="w-3.5 h-3.5" />
               <span>{t("reader.toc_tab", "Contents")}</span>
-              {!singleChapter && chapters.length > 0 && (
+              {hasPdfOutlines ? (
                 <span
                   className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold ${
                     activeTab === "toc"
@@ -885,8 +910,21 @@ export const ReaderSidebar: React.FC<ReaderSidebarProps> = ({
                       : "bg-(--reader-ui-surface-strong) text-(--reader-ui-text)"
                   }`}
                 >
-                  {chapters.length}
+                  {flatPdfOutlines.length}
                 </span>
+              ) : (
+                !singleChapter &&
+                chapters.length > 0 && (
+                  <span
+                    className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold ${
+                      activeTab === "toc"
+                        ? "bg-(--reader-ui-accent-text)/20 text-(--reader-ui-accent-text)"
+                        : "bg-(--reader-ui-surface-strong) text-(--reader-ui-text)"
+                    }`}
+                  >
+                    {chapters.length}
+                  </span>
+                )
               )}
             </button>
 
@@ -920,8 +958,10 @@ export const ReaderSidebar: React.FC<ReaderSidebarProps> = ({
           </div>
         </div>
 
-        {/* Chapter Search Bar (when more than 5 chapters exist) */}
-        {activeTab === "toc" && !singleChapter && chapters.length > 5 && (
+        {/* Chapter Search Bar (when more than 5 chapters or outlines exist) */}
+        {activeTab === "toc" &&
+          ((hasPdfOutlines && flatPdfOutlines.length > 5) ||
+            (!singleChapter && chapters.length > 5)) && (
           <div className="px-3 pb-2 shrink-0">
             <div className="relative flex items-center">
               <Search className="w-3.5 h-3.5 absolute left-3 text-(--reader-ui-muted) pointer-events-none z-10" />
@@ -949,7 +989,42 @@ export const ReaderSidebar: React.FC<ReaderSidebarProps> = ({
         <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
           {activeTab === "toc" ? (
             <div className="flex-1 min-h-0 overflow-y-auto reader-sidebar-body">
-              {singleChapter ? (
+              {hasPdfOutlines ? (
+                <ul className="py-1 space-y-0.5 px-2">
+                  {filteredPdfOutlines.map((item, idx) => {
+                    const isActive =
+                      item.pageNumber != null &&
+                      item.pageNumber === pdfCurrentPage;
+                    return (
+                      <li key={`${idx}-${item.title}`}>
+                        <button
+                          type="button"
+                          disabled={item.pageNumber == null}
+                          onClick={() =>
+                            item.pageNumber != null &&
+                            onSelectPdfPage?.(item.pageNumber)
+                          }
+                          style={{
+                            paddingLeft: `${12 + Math.min(item.depth, 4) * 14}px`,
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 pr-3 py-2 rounded-lg text-left text-xs transition-colors cursor-pointer disabled:opacity-45 ${
+                            isActive
+                              ? "bg-(--reader-ui-accent-soft) text-(--reader-ui-accent) font-semibold"
+                              : "hover:bg-(--reader-ui-hover) text-(--reader-ui-text)"
+                          }`}
+                        >
+                          <span className="truncate">{item.title}</span>
+                          {item.pageNumber != null && (
+                            <span className="shrink-0 font-mono text-[10px] opacity-65">
+                              p.{item.pageNumber}
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : singleChapter ? (
                 <div className="p-4 space-y-4">
                   {/* Modern Single Volume / Current File Card */}
                   <div className="relative overflow-hidden rounded-2xl border border-(--reader-ui-border) bg-(--reader-ui-soft) p-4 shadow-sm transition-all hover:border-(--reader-ui-accent)/40">

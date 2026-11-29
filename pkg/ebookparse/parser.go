@@ -46,3 +46,9 @@ type Parser interface {
 
 	SaveOriginalMetadataAndFix(filePath string, meta *BookMetadata) error
 }
+
+// PlainTextExtractor is optionally implemented by raw-file parsers (such as PDF)
+// to provide reflowed plain-text sections for full-text search indexing.
+type PlainTextExtractor interface {
+	ExtractPlainTextChapters(filePath string) ([]ChapterData, error)
+}

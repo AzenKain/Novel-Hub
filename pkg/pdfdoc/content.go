@@ -1,0 +1,850 @@
+package pdfdoc
+
+import (
+	"fmt"
+	"math"
+	"strings"
+)
+
+type matrix [6]float64
+
+func identityMatrix() matrix {
+	return matrix{1, 0, 0, 1, 0, 0}
+}
+
+func mulMatrix(a, b matrix) matrix {
+	return matrix{
+		a[0]*b[0] + a[1]*b[2],
+		a[0]*b[1] + a[1]*b[3],
+		a[2]*b[0] + a[3]*b[2],
+		a[2]*b[1] + a[3]*b[3],
+		a[4]*b[0] + a[5]*b[2] + b[4],
+		a[4]*b[1] + a[5]*b[3] + b[5],
+	}
+}
+
+func (m matrix) transform(x, y float64) (float64, float64) {
+	return m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5]
+}
+
+// TextRun represents a decoded text span positioned in upright CropBox page space (y up, points).
+type TextRun struct {
+	Text       string
+	Rect       [4]float64 // [x0, y0, x1, y1]
+	FontSize   float64
+	Bold       bool
+	Italic     bool
+	Color      [3]float64
+	Rotation   float64
+	IsArtifact bool
+}
+
+// PlacedImage records an image XObject reference painted on a page.
+type PlacedImage struct {
+	Name      string
+	Ref       Ref
+	Obj       *Stream
+	Resources Dict
+	Rect      [4]float64
+}
+
+// PageContent holds raw extracted runs and image placements for one page.
+type PageContent struct {
+	Width  float64
+	Height float64
+	Runs   []TextRun
+	Images []PlacedImage
+}
+
+type graphicsState struct {
+	ctm       matrix
+	fontName  string
+	fontSize  float64
+	charSpace float64
+	wordSpace float64
+	hScale    float64 // percentage, default 100
+	leading   float64
+	rise      float64
+	fillColor [3]float64
+}
+
+type textState struct {
+	tm  matrix
+	tlm matrix
+}
+
+type markedContentFrame struct {
+	tag           string
+	isArtifact    bool
+	hasActualText bool
+	actualText    string
+	actualRunIdx  int
+}
+
+func pageNormMatrix(box [4]float64, rotate int) (matrix, float64, float64) {
+	bw := box[2] - box[0]
+	bh := box[3] - box[1]
+	if bw <= 0 {
+		bw = 612
+	}
+	if bh <= 0 {
+		bh = 792
+	}
+	rot := ((rotate % 360) + 360) % 360
+	switch rot {
+	case 90:
+		return matrix{0, -1, 1, 0, -box[1], box[2]}, bh, bw
+	case 180:
+		return matrix{-1, 0, 0, -1, box[2], box[3]}, bw, bh
+	case 270:
+		return matrix{0, 1, -1, 0, box[3], -box[0]}, bh, bw
+	default:
+		return matrix{1, 0, 0, 1, -box[0], -box[1]}, bw, bh
+	}
+}
+
+func (p *Page) ExtractContent() (*PageContent, error) {
+	if p.doc != nil && p.doc.pageContents != nil {
+		if cached, ok := p.doc.pageContents[p.Index]; ok {
+			return cached, nil
+		}
+	}
+
+	raw, err := p.PageContentRaw()
+	if err != nil {
+		return nil, err
+	}
+	box := p.CropBox
+	if box[2]-box[0] <= 0 || box[3]-box[1] <= 0 {
+		box = p.MediaBox
+	}
+	normMat, w, h := pageNormMatrix(box, p.Rotate)
+
+	pc := &PageContent{
+		Width:  w,
+		Height: h,
+	}
+	if len(raw) > 0 {
+		gs := graphicsState{
+			ctm:      normMat,
+			fontSize: 12,
+			hScale:   100,
+		}
+		interp := &contentInterpreter{
+			doc:       p.doc,
+			fontCache: make(map[string]*fontDecoder),
+			out:       pc,
+		}
+		interp.runStream(raw, p.Resources, gs, 0)
+		pc.Runs = dedupeRedrawnRuns(pc.Runs)
+	}
+
+	if p.doc != nil && p.doc.pageContents != nil {
+		p.doc.pageContents[p.Index] = pc
+	}
+	return pc, nil
+}
+
+type contentInterpreter struct {
+	doc           *Document
+	fontCache     map[string]*fontDecoder
+	out           *PageContent
+	formCount     int
+	mcStack       []markedContentFrame
+	artifactDepth int
+}
+
+const maxFormInvocationsPerPage = 20_000
+
+func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, depth int) {
+	if depth > 16 || len(raw) == 0 {
+		return
+	}
+	var stack []graphicsState
+	ts := textState{tm: identityMatrix(), tlm: identityMatrix()}
+	inText := false
+
+	fontMap := ci.subDict(res, "Font")
+	xobjMap := ci.subDict(res, "XObject")
+	gsMap := ci.subDict(res, "ExtGState")
+	propMap := ci.subDict(res, "Properties")
+
+	var curFont *fontDecoder
+	if gs.fontName != "" {
+		curFont = ci.getFont(fontMap, gs.fontName)
+	}
+
+	operands := make([]Object, 0, 16)
+	lex := newLexer(raw, 0)
+
+	for {
+		tok := lex.nextToken()
+		if tok.kind == tokEOF {
+			break
+		}
+		switch tok.kind {
+		case tokInt:
+			operands = append(operands, Int(tok.intVal))
+		case tokFloat:
+			operands = append(operands, Float(tok.fltVal))
+		case tokName:
+			operands = append(operands, Name(tok.str))
+		case tokLiteralString:
+			operands = append(operands, String{Bytes: tok.raw, IsHex: false})
+		case tokHexString:
+			operands = append(operands, String{Bytes: tok.raw, IsHex: true})
+		case tokArrayStart:
+			operands = append(operands, ci.readInlineArray(lex, depth+1))
+		case tokDictStart:
+			operands = append(operands, ci.readInlineDict(lex, depth+1))
+		case tokKeyword:
+			op := tok.str
+			if op == "true" {
+				operands = append(operands, Bool(true))
+				continue
+			}
+			if op == "false" {
+				operands = append(operands, Bool(false))
+				continue
+			}
+			if op == "null" {
+				operands = append(operands, Null{})
+				continue
+			}
+			if op == "BI" {
+				ci.skipInlineImage(lex)
+				operands = operands[:0]
+				continue
+			}
+
+			switch op {
+			case "q":
+				if len(stack) < 64 {
+					stack = append(stack, gs)
+				}
+			case "Q":
+				if len(stack) > 0 {
+					gs = stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					if gs.fontName != "" {
+						curFont = ci.getFont(fontMap, gs.fontName)
+					} else {
+						curFont = nil
+					}
+				}
+			case "cm":
+				if len(operands) >= 6 {
+					m := matrixFromOperands(operands[len(operands)-6:])
+					gs.ctm = mulMatrix(m, gs.ctm)
+				}
+			case "gs":
+				if len(operands) >= 1 && gsMap != nil {
+					if gname, ok := AsName(operands[len(operands)-1]); ok {
+						if gsDict, ok := AsDict(ci.doc.Resolve(gsMap.Get(Name(gname)))); ok && gsDict != nil {
+							if fArr, ok := AsArray(ci.doc.Resolve(gsDict.Get("Font"))); ok && len(fArr) >= 2 {
+								key := fmt.Sprintf("gs:%s:%d", gname, ci.formCount)
+								if ref, ok := AsRef(fArr[0]); ok {
+									key = fmt.Sprintf("ref:%d:%d", ref.Num, ref.Gen)
+								}
+								fd, exists := ci.fontCache[key]
+								if !exists {
+									fd = newFontDecoder(ci.doc, fArr[0])
+									ci.fontCache[key] = fd
+								}
+								curFont = fd
+								if sz, ok := AsFloat(ci.doc.Resolve(fArr[1])); ok {
+									gs.fontSize = sz
+								}
+							}
+						}
+					}
+				}
+			case "BMC":
+				tag := ""
+				if len(operands) >= 1 {
+					tag, _ = AsName(operands[len(operands)-1])
+				}
+				frame := markedContentFrame{tag: tag, isArtifact: tag == "Artifact", actualRunIdx: -1}
+				if frame.isArtifact {
+					ci.artifactDepth++
+				}
+				ci.mcStack = append(ci.mcStack, frame)
+			case "BDC":
+				var tag string
+				var props Dict
+				if len(operands) >= 2 {
+					tag, _ = AsName(operands[len(operands)-2])
+					switch p := operands[len(operands)-1].(type) {
+					case Dict:
+						props = p
+					case Name:
+						if propMap != nil {
+							props, _ = AsDict(ci.doc.Resolve(propMap.Get(p)))
+						}
+					}
+				}
+				frame := markedContentFrame{tag: tag, isArtifact: tag == "Artifact", actualRunIdx: -1}
+				if props != nil {
+					if atBytes, ok := AsString(props.Get("ActualText")); ok {
+						if decoded := DecodePDFTextString(atBytes); decoded != "" {
+							frame.hasActualText = true
+							frame.actualText = decoded
+						}
+					}
+				}
+				if frame.isArtifact {
+					ci.artifactDepth++
+				}
+				ci.mcStack = append(ci.mcStack, frame)
+			case "EMC":
+				if len(ci.mcStack) > 0 {
+					top := ci.mcStack[len(ci.mcStack)-1]
+					ci.mcStack = ci.mcStack[:len(ci.mcStack)-1]
+					if top.isArtifact && ci.artifactDepth > 0 {
+						ci.artifactDepth--
+					}
+				}
+			case "BT":
+				inText = true
+				ts = textState{tm: identityMatrix(), tlm: identityMatrix()}
+			case "ET":
+				inText = false
+			case "Tf":
+				if len(operands) >= 2 {
+					if fn, ok := AsName(operands[len(operands)-2]); ok {
+						gs.fontName = fn
+						curFont = ci.getFont(fontMap, fn)
+					}
+					if sz, ok := AsFloat(operands[len(operands)-1]); ok {
+						gs.fontSize = sz
+					}
+				}
+			case "Tc":
+				if len(operands) >= 1 {
+					if v, ok := AsFloat(operands[len(operands)-1]); ok {
+						gs.charSpace = v
+					}
+				}
+			case "Tw":
+				if len(operands) >= 1 {
+					if v, ok := AsFloat(operands[len(operands)-1]); ok {
+						gs.wordSpace = v
+					}
+				}
+			case "Tz":
+				if len(operands) >= 1 {
+					if v, ok := AsFloat(operands[len(operands)-1]); ok && v != 0 {
+						gs.hScale = v
+					}
+				}
+			case "TL":
+				if len(operands) >= 1 {
+					if v, ok := AsFloat(operands[len(operands)-1]); ok {
+						gs.leading = v
+					}
+				}
+			case "Ts":
+				if len(operands) >= 1 {
+					if v, ok := AsFloat(operands[len(operands)-1]); ok {
+						gs.rise = v
+					}
+				}
+			case "Td":
+				if len(operands) >= 2 && inText {
+					tx, _ := AsFloat(operands[len(operands)-2])
+					ty, _ := AsFloat(operands[len(operands)-1])
+					ts.tlm = mulMatrix(matrix{1, 0, 0, 1, tx, ty}, ts.tlm)
+					ts.tm = ts.tlm
+				}
+			case "TD":
+				if len(operands) >= 2 && inText {
+					tx, _ := AsFloat(operands[len(operands)-2])
+					ty, _ := AsFloat(operands[len(operands)-1])
+					gs.leading = -ty
+					ts.tlm = mulMatrix(matrix{1, 0, 0, 1, tx, ty}, ts.tlm)
+					ts.tm = ts.tlm
+				}
+			case "Tm":
+				if len(operands) >= 6 && inText {
+					m := matrixFromOperands(operands[len(operands)-6:])
+					ts.tm = m
+					ts.tlm = m
+				}
+			case "T*":
+				if inText {
+					ts.tlm = mulMatrix(matrix{1, 0, 0, 1, 0, -gs.leading}, ts.tlm)
+					ts.tm = ts.tlm
+				}
+			case "g":
+				if len(operands) >= 1 {
+					if g, ok := AsFloat(operands[len(operands)-1]); ok {
+						gs.fillColor = [3]float64{g, g, g}
+					}
+				}
+			case "rg":
+				if len(operands) >= 3 {
+					r, _ := AsFloat(operands[len(operands)-3])
+					g, _ := AsFloat(operands[len(operands)-2])
+					b, _ := AsFloat(operands[len(operands)-1])
+					gs.fillColor = [3]float64{r, g, b}
+				}
+			case "k":
+				if len(operands) >= 4 {
+					c, _ := AsFloat(operands[len(operands)-4])
+					m, _ := AsFloat(operands[len(operands)-3])
+					y, _ := AsFloat(operands[len(operands)-2])
+					k, _ := AsFloat(operands[len(operands)-1])
+					gs.fillColor = cmykToRGB(c, m, y, k)
+				}
+			case "Tj":
+				if len(operands) >= 1 && inText {
+					if rawStr, ok := AsString(operands[len(operands)-1]); ok {
+						ci.emitTextBytes(rawStr, curFont, &gs, &ts)
+					}
+				}
+			case "'":
+				if len(operands) >= 1 && inText {
+					ts.tlm = mulMatrix(matrix{1, 0, 0, 1, 0, -gs.leading}, ts.tlm)
+					ts.tm = ts.tlm
+					if rawStr, ok := AsString(operands[len(operands)-1]); ok {
+						ci.emitTextBytes(rawStr, curFont, &gs, &ts)
+					}
+				}
+			case "\"":
+				if len(operands) >= 3 && inText {
+					if aw, ok := AsFloat(operands[len(operands)-3]); ok {
+						gs.wordSpace = aw
+					}
+					if ac, ok := AsFloat(operands[len(operands)-2]); ok {
+						gs.charSpace = ac
+					}
+					ts.tlm = mulMatrix(matrix{1, 0, 0, 1, 0, -gs.leading}, ts.tlm)
+					ts.tm = ts.tlm
+					if rawStr, ok := AsString(operands[len(operands)-1]); ok {
+						ci.emitTextBytes(rawStr, curFont, &gs, &ts)
+					}
+				}
+			case "TJ":
+				if len(operands) >= 1 && inText {
+					if arr, ok := AsArray(operands[len(operands)-1]); ok {
+						ci.emitTJArray(arr, curFont, &gs, &ts)
+					}
+				}
+			case "Do":
+				if len(operands) >= 1 {
+					if xname, ok := AsName(operands[len(operands)-1]); ok {
+						ci.handleDo(xname, xobjMap, res, gs, depth)
+					}
+				}
+			}
+			operands = operands[:0]
+		}
+	}
+}
+
+func (ci *contentInterpreter) readInlineArray(lex *lexer, depth int) Array {
+	if depth > 32 {
+		return nil
+	}
+	var out Array
+	for {
+		tok := lex.nextToken()
+		if tok.kind == tokEOF || tok.kind == tokArrayEnd {
+			return out
+		}
+		switch tok.kind {
+		case tokInt:
+			out = append(out, Int(tok.intVal))
+		case tokFloat:
+			out = append(out, Float(tok.fltVal))
+		case tokName:
+			out = append(out, Name(tok.str))
+		case tokLiteralString:
+			out = append(out, String{Bytes: tok.raw, IsHex: false})
+		case tokHexString:
+			out = append(out, String{Bytes: tok.raw, IsHex: true})
+		case tokArrayStart:
+			out = append(out, ci.readInlineArray(lex, depth+1))
+		case tokDictStart:
+			out = append(out, ci.readInlineDict(lex, depth+1))
+		}
+	}
+}
+
+func (ci *contentInterpreter) readInlineDict(lex *lexer, depth int) Dict {
+	if depth > 32 {
+		return nil
+	}
+	d := make(Dict)
+	for {
+		tok := lex.nextToken()
+		if tok.kind == tokEOF || tok.kind == tokDictEnd {
+			return d
+		}
+		if tok.kind != tokName {
+			continue
+		}
+		valTok := lex.nextToken()
+		var val Object = Null{}
+		switch valTok.kind {
+		case tokInt:
+			val = Int(valTok.intVal)
+		case tokFloat:
+			val = Float(valTok.fltVal)
+		case tokName:
+			val = Name(valTok.str)
+		case tokLiteralString:
+			val = String{Bytes: valTok.raw, IsHex: false}
+		case tokHexString:
+			val = String{Bytes: valTok.raw, IsHex: true}
+		case tokArrayStart:
+			val = ci.readInlineArray(lex, depth+1)
+		case tokDictStart:
+			val = ci.readInlineDict(lex, depth+1)
+		case tokKeyword:
+			switch valTok.str {
+			case "true":
+				val = Bool(true)
+			case "false":
+				val = Bool(false)
+			}
+		}
+		d[Name(tok.str)] = val
+	}
+}
+
+func (ci *contentInterpreter) skipInlineImage(lex *lexer) {
+	// Consume dictionary entries cleanly up to the "ID" keyword.
+	for {
+		tok := lex.nextToken()
+		if tok.kind == tokEOF {
+			return
+		}
+		if tok.kind == tokKeyword && tok.str == "ID" {
+			break
+		}
+		if tok.kind == tokArrayStart {
+			_ = ci.readInlineArray(lex, 1)
+		} else if tok.kind == tokDictStart {
+			_ = ci.readInlineDict(lex, 1)
+		}
+	}
+
+	data := lex.data
+	if lex.pos < len(data) && isPDFWhitespace(data[lex.pos]) {
+		lex.pos++
+	}
+	for lex.pos+1 < len(data) {
+		if data[lex.pos] == 'E' && data[lex.pos+1] == 'I' &&
+			(lex.pos == 0 || isPDFWhitespace(data[lex.pos-1]) || isPDFDelimiter(data[lex.pos-1])) &&
+			(lex.pos+2 == len(data) || isPDFWhitespace(data[lex.pos+2]) || isPDFDelimiter(data[lex.pos+2])) {
+			lex.pos += 2
+			return
+		}
+		lex.pos++
+	}
+	lex.pos = len(data)
+}
+
+func (ci *contentInterpreter) appendRunWithActualText(run TextRun) {
+	if ci.artifactDepth > 0 {
+		run.IsArtifact = true
+	}
+	for i := len(ci.mcStack) - 1; i >= 0; i-- {
+		frame := &ci.mcStack[i]
+		if !frame.hasActualText {
+			continue
+		}
+		if frame.actualRunIdx >= 0 && frame.actualRunIdx < len(ci.out.Runs) {
+			prev := &ci.out.Runs[frame.actualRunIdx]
+			prev.Rect[0] = math.Min(prev.Rect[0], run.Rect[0])
+			prev.Rect[1] = math.Min(prev.Rect[1], run.Rect[1])
+			prev.Rect[2] = math.Max(prev.Rect[2], run.Rect[2])
+			prev.Rect[3] = math.Max(prev.Rect[3], run.Rect[3])
+			return
+		}
+		run.Text = frame.actualText
+		frame.actualRunIdx = len(ci.out.Runs)
+		ci.out.Runs = append(ci.out.Runs, run)
+		return
+	}
+	ci.out.Runs = append(ci.out.Runs, run)
+}
+
+func computeRunMetrics(trm matrix, fontSize float64) (effSize, rot float64) {
+	effSize = math.Abs(fontSize) * math.Hypot(trm[2], trm[3])
+	if effSize <= 0.1 {
+		effSize = math.Abs(fontSize)
+	}
+	if effSize <= 0.1 {
+		effSize = 12
+	}
+	rot = math.Atan2(trm[1], trm[0]) * 180.0 / math.Pi
+	return effSize, rot
+}
+
+func (ci *contentInterpreter) emitTextBytes(raw []byte, fd *fontDecoder, gs *graphicsState, ts *textState) {
+	if len(raw) == 0 {
+		return
+	}
+	if fd == nil {
+		fd = &fontDecoder{defaultWidth: 500}
+		fd.initSingleByteEncoding("WinAnsiEncoding")
+	}
+
+	txt, advance, _ := fd.DecodeStringDetailed(raw, gs.charSpace, gs.wordSpace, gs.fontSize, gs.hScale)
+	trm := mulMatrix(ts.tm, gs.ctm)
+
+	x0, y0 := trm.transform(0, gs.rise)
+	x1, y1 := trm.transform(advance, gs.rise+gs.fontSize)
+	ts.tm[4] += advance * ts.tm[0]
+	ts.tm[5] += advance * ts.tm[1]
+
+	if txt == "" {
+		return
+	}
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	effSize, rot := computeRunMetrics(trm, gs.fontSize)
+	ci.appendRunWithActualText(TextRun{
+		Text:     txt,
+		Rect:     [4]float64{x0, y0, x1, y1},
+		FontSize: effSize,
+		Bold:     fd.isBold,
+		Italic:   fd.isItalic,
+		Color:    gs.fillColor,
+		Rotation: rot,
+	})
+}
+
+func (ci *contentInterpreter) emitTJArray(arr Array, fd *fontDecoder, gs *graphicsState, ts *textState) {
+	if fd == nil {
+		fd = &fontDecoder{defaultWidth: 500}
+		fd.initSingleByteEncoding("WinAnsiEncoding")
+	}
+	scaleX := gs.hScale / 100.0
+	spaceThresh := math.Max(90.0, fd.SpaceWidth()*0.38)
+	splitJumpThresh := math.Max(650.0, fd.SpaceWidth()*2.2)
+
+	var chunk strings.Builder
+	var trmStart matrix
+	var startX, startY, endX, endY float64
+	hasText := false
+
+	flushChunk := func() {
+		if !hasText {
+			return
+		}
+		x0, x1 := startX, endX
+		y0, y1 := startY, endY
+		if x0 > x1 {
+			x0, x1 = x1, x0
+		}
+		if y0 > y1 {
+			y0, y1 = y1, y0
+		}
+		effSize, rot := computeRunMetrics(trmStart, gs.fontSize)
+		ci.appendRunWithActualText(TextRun{
+			Text:     chunk.String(),
+			Rect:     [4]float64{x0, y0, x1, y1},
+			FontSize: effSize,
+			Bold:     fd.isBold,
+			Italic:   fd.isItalic,
+			Color:    gs.fillColor,
+			Rotation: rot,
+		})
+		chunk.Reset()
+		hasText = false
+	}
+
+	for _, item := range arr {
+		switch v := item.(type) {
+		case String:
+			s, adv, _ := fd.DecodeStringDetailed(v.Bytes, gs.charSpace, gs.wordSpace, gs.fontSize, gs.hScale)
+			if s != "" && !hasText {
+				trmStart = mulMatrix(ts.tm, gs.ctm)
+				startX, startY = trmStart.transform(0, gs.rise)
+				endX, endY = startX, startY
+			}
+			ts.tm[4] += adv * ts.tm[0]
+			ts.tm[5] += adv * ts.tm[1]
+			if s != "" {
+				chunk.WriteString(s)
+				hasText = true
+				curTRM := mulMatrix(ts.tm, gs.ctm)
+				ex, ey := curTRM.transform(0, gs.rise+gs.fontSize)
+				endX, endY = ex, ey
+			}
+		case Int, Float:
+			adj, _ := AsFloat(v)
+			// Split into separate TextRun on large column/tab jumps or significant backward reposition.
+			if hasText && (-adj >= splitJumpThresh || adj > 200) {
+				flushChunk()
+			} else if hasText && -adj >= spaceThresh && !strings.HasSuffix(chunk.String(), " ") {
+				chunk.WriteByte(' ')
+			}
+			tx := -(adj / 1000.0) * gs.fontSize * scaleX
+			ts.tm[4] += tx * ts.tm[0]
+			ts.tm[5] += tx * ts.tm[1]
+		}
+	}
+	flushChunk()
+}
+
+func dedupeRedrawnRuns(runs []TextRun) []TextRun {
+	if len(runs) <= 1 {
+		return runs
+	}
+	drop := make([]bool, len(runs))
+	for i := 0; i < len(runs); i++ {
+		if drop[i] {
+			continue
+		}
+		ti := strings.TrimSpace(runs[i].Text)
+		if ti == "" {
+			continue
+		}
+		tol := 0.18 * math.Max(runs[i].FontSize, 6.0)
+		limit := i + 9
+		if limit > len(runs) {
+			limit = len(runs)
+		}
+		for j := i + 1; j < limit; j++ {
+			if drop[j] {
+				continue
+			}
+			if strings.TrimSpace(runs[j].Text) != ti {
+				continue
+			}
+			dx := math.Abs(runs[j].Rect[0] - runs[i].Rect[0])
+			dy := math.Abs(runs[j].Rect[1] - runs[i].Rect[1])
+			if dx <= tol && dy <= tol {
+				drop[j] = true
+				if dx > 0.01 || dy > 0.01 {
+					runs[i].Bold = true
+				}
+			}
+		}
+	}
+	out := make([]TextRun, 0, len(runs))
+	for i, r := range runs {
+		if !drop[i] {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (ci *contentInterpreter) handleDo(name string, xobjMap, pageRes Dict, gs graphicsState, depth int) {
+	if xobjMap == nil {
+		return
+	}
+	rawRef := xobjMap.Get(Name(name))
+	if rawRef == nil {
+		return
+	}
+	ref, _ := AsRef(rawRef)
+	stm, ok := AsStream(ci.doc.Resolve(rawRef))
+	if !ok || stm == nil {
+		return
+	}
+	subtype, _ := stm.Dict.GetName("Subtype")
+	switch subtype {
+	case "Image":
+		if im, ok := AsBool(ci.doc.Resolve(stm.Dict.Get("ImageMask"))); ok && im {
+			return
+		}
+		x0, y0 := gs.ctm.transform(0, 0)
+		x1, y1 := gs.ctm.transform(1, 0)
+		x2, y2 := gs.ctm.transform(0, 1)
+		x3, y3 := gs.ctm.transform(1, 1)
+		minX := math.Min(math.Min(x0, x1), math.Min(x2, x3))
+		maxX := math.Max(math.Max(x0, x1), math.Max(x2, x3))
+		minY := math.Min(math.Min(y0, y1), math.Min(y2, y3))
+		maxY := math.Max(math.Max(y0, y1), math.Max(y2, y3))
+		ci.out.Images = append(ci.out.Images, PlacedImage{
+			Name:      name,
+			Ref:       ref,
+			Obj:       stm,
+			Resources: pageRes,
+			Rect:      [4]float64{minX, minY, maxX, maxY},
+		})
+	case "Form":
+		ci.formCount++
+		if ci.formCount > maxFormInvocationsPerPage {
+			return
+		}
+		decoded, err := ci.doc.DecodeStream(stm)
+		if err != nil {
+			return
+		}
+		formGS := gs
+		if mArr, ok := AsArray(ci.doc.Resolve(stm.Dict.Get("Matrix"))); ok && len(mArr) >= 6 {
+			fm := matrixFromOperands(mArr)
+			formGS.ctm = mulMatrix(fm, formGS.ctm)
+		}
+		formRes := pageRes
+		if fr, ok := AsDict(ci.doc.Resolve(stm.Dict.Get("Resources"))); ok && fr != nil {
+			if ci.doc != nil {
+				formRes = ci.doc.mergeResourceDicts(pageRes, fr)
+			} else {
+				formRes = fr
+			}
+		}
+		ci.runStream(decoded, formRes, formGS, depth+1)
+	}
+}
+
+func (ci *contentInterpreter) subDict(res Dict, key Name) Dict {
+	if res == nil {
+		return nil
+	}
+	d, _ := AsDict(ci.doc.Resolve(res.Get(key)))
+	return d
+}
+
+func (ci *contentInterpreter) getFont(fontMap Dict, name string) *fontDecoder {
+	if fontMap == nil {
+		key := "default:" + name
+		if fd, ok := ci.fontCache[key]; ok {
+			return fd
+		}
+		fd := newFontDecoder(ci.doc, nil)
+		ci.fontCache[key] = fd
+		return fd
+	}
+	obj := fontMap.Get(Name(name))
+	var key string
+	if ref, ok := AsRef(obj); ok && ref.Num > 0 {
+		key = fmt.Sprintf("ref:%d:%d", ref.Num, ref.Gen)
+	} else {
+		key = fmt.Sprintf("inline:%p:%s", fontMap, name)
+	}
+	if fd, ok := ci.fontCache[key]; ok {
+		return fd
+	}
+	fd := newFontDecoder(ci.doc, obj)
+	ci.fontCache[key] = fd
+	return fd
+}
+
+func matrixFromOperands(ops []Object) matrix {
+	m := identityMatrix()
+	for i := 0; i < 6 && i < len(ops); i++ {
+		if f, ok := AsFloat(ops[i]); ok {
+			m[i] = f
+		}
+	}
+	return m
+}
+
+func cmykToRGB(c, m, y, k float64) [3]float64 {
+	r := (1 - c) * (1 - k)
+	g := (1 - m) * (1 - k)
+	b := (1 - y) * (1 - k)
+	return [3]float64{r, g, b}
+}

@@ -12,10 +12,10 @@ Danh sách các hạng mục cải thiện và tính năng mới cho dự án No
   - Cập nhật `internal/routes/syncRoutes.go` và `internal/services/syncService.go` để ánh xạ `koreader_md5 <-> book_id`, lưu và trả tiến độ dạng XPointer / page.
   - Cập nhật UI hướng dẫn tại `web/src/components/profile/KOReaderSyncCard.tsx` và viết đầy đủ unit tests (`*_test.go`).
 
-- [ ] **2. Nâng cấp trình đọc & xử lý PDF**
+- [x] **2. Nâng cấp trình đọc & xử lý PDF**
   - Thay thế `<iframe>` trong `web/src/pages/reader/ReaderWorkspace.tsx` bằng `pdfjs-dist` (hỗ trợ lưu số trang hiện tại, mục lục TOC, highlight/note, bộ lọc Dark / Sepia / E-Ink và responsive/fit-width trên mobile).
-  - Nâng cấp `pkg/ebookparse/pdf/pdf.go`: đọc PDF Info / XMP metadata, render hoặc trích cover từ trang 1 chính xác hơn, và trích xuất text layer để đưa vào chỉ mục tìm kiếm toàn văn FTS5.
-  - Bổ sung unit tests cho parser PDF và component đọc PDF.
+  - Xây dựng thư viện pure-Go `pkg/pdfdoc` (COS/XRef/ObjStm, Flate/LZW/ASCII85/ASCIIHex/RunLength/CCITTFaxDecode, mã hóa R2–R6, CMap/Standard-14/AGL, layout reconstruction học hỏi `pdfcraft`) và tích hợp vào `pkg/ebookparse/pdf/pdf.go` + FTS5.
+  - Bổ sung unit tests cho `pkg/pdfdoc`, parser PDF, đồng bộ FTS5, và component đọc PDF (`Vitest`).
 
 - [ ] **3. Rà soát & cải thiện toàn diện các bộ parser định dạng file khác (`pkg/ebookparse`)**
   - Rà soát kết quả parse thực tế trên bộ dữ liệu kiểm thử tại `sample_file/` (metadata, bìa sách, mục lục/chương, ảnh nhúng, định dạng bảng/style/encoding tiếng Việt & đa ngôn ngữ).

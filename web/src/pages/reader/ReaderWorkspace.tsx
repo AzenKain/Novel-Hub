@@ -22,7 +22,18 @@ import type {
   Chapter,
   Highlight,
   ImageBookmark,
+  PdfOutlineItem,
 } from "@/types";
+import {
+  parsePdfHighlightPage,
+  parsePdfPageFromLocation,
+} from "@/lib/pdfTheme";
+
+const PdfReader = React.lazy(() =>
+  import("@/components/reader/PdfReader").then((m) => ({
+    default: m.PdfReader,
+  })),
+);
 import React, {
   useCallback,
   useEffect,
@@ -521,6 +532,15 @@ const ReaderWorkspaceInner = () => {
   });
 
   const handleSelectHighlight = (highlight: Highlight) => {
+    if (isPdf) {
+      const pdfPage = parsePdfHighlightPage(highlight);
+      if (pdfPage) {
+        setPdfJumpPage(pdfPage);
+      }
+      setSidebarOpen(false);
+      restoreFocus();
+      return;
+    }
     if (highlight.chapter_id && highlight.chapter_id !== currentChapter?.id) {
       const ch = chapters.find((c) => c.id === highlight.chapter_id);
       if (ch) {
@@ -578,6 +598,10 @@ const ReaderWorkspaceInner = () => {
   } = useAutoScroll(contentRef);
   const [comicPage, setComicPage] = useState(0);
   const [comicTotalPages, setComicTotalPages] = useState(0);
+  const [pdfOutlines, setPdfOutlines] = useState<PdfOutlineItem[]>([]);
+  const [pdfCurrentPage, setPdfCurrentPage] = useState(1);
+  const [pdfJumpPage, setPdfJumpPage] = useState<number | null>(null);
+  const [pdfInitialPage, setPdfInitialPage] = useState(1);
 
   const isMobileScreen =
     typeof window !== "undefined" &&
@@ -852,6 +876,10 @@ const ReaderWorkspaceInner = () => {
     if (!book_id) return;
 
     reset();
+    setPdfOutlines([]);
+    setPdfCurrentPage(1);
+    setPdfJumpPage(null);
+    setPdfInitialPage(1);
     setLoading(true);
 
     const bootstrap = async () => {
@@ -912,6 +940,14 @@ const ReaderWorkspaceInner = () => {
                     progress.location_cfi
                   ) {
                     location_cfi = `page:${progress.location_cfi}`;
+                  } else if (
+                    progress.location_type === "pdf" &&
+                    progress.location_cfi
+                  ) {
+                    location_cfi = `pdf:${progress.location_cfi}`;
+                    setPdfInitialPage(
+                      parsePdfPageFromLocation(progress.location_cfi),
+                    );
                   } else if (
                     progress.location_type === "audio" &&
                     progress.location_cfi
@@ -1672,11 +1708,62 @@ const ReaderWorkspaceInner = () => {
                 }
               >
                 {isPdf ? (
-                  <iframe
-                    title={book.title}
-                    src={offlineRawUrl || rawFileUrl}
-                    className="reader-pdf-frame w-full h-full flex-1 border-0"
-                  />
+                  <React.Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center opacity-70">
+                        <span className="loading loading-spinner loading-md text-primary" />
+                      </div>
+                    }
+                  >
+                    <PdfReader
+                      url={offlineRawUrl || rawFileUrl}
+                      title={book.title}
+                      theme={theme}
+                      initialPage={pdfInitialPage}
+                      jumpToPage={pdfJumpPage}
+                      onJumpHandled={() => setPdfJumpPage(null)}
+                      onOutlinesLoaded={setPdfOutlines}
+                      onPageChange={(page, total) => {
+                        setPdfCurrentPage(page);
+                        pendingFragmentRef.current = `pdf:${page}`;
+                        if (!user) return;
+                        const progress_percent =
+                          total > 0
+                            ? Math.min(100, Math.round((page / total) * 100))
+                            : 0;
+                        void featureService
+                          .recordReadingActivity({
+                            book_id: book_id || "",
+                            file_id: activeFile?.id || file_id || "",
+                            chapter_id: currentChapter?.id || "",
+                            chapter_title: currentChapter?.title || "",
+                            chapter_index: currentChapter?.chapter_index || 0,
+                            progress_percent,
+                            location_cfi: String(page),
+                            location_type: "pdf",
+                            event_type: "progress_update",
+                          })
+                          .catch(() => {});
+                      }}
+                      allowHighlights={allowHighlights && currentChapterExists}
+                      highlights={highlights}
+                      onCreateHighlight={(text, pageNumber, color, note) =>
+                        void addHighlight(
+                          text,
+                          pageNumber,
+                          pageNumber,
+                          color,
+                          `pdf:page=${pageNumber}`,
+                          note,
+                        )
+                      }
+                      onOpenQuoteCard={(text) => {
+                        setQuoteModalText(text);
+                        setQuoteModalImageUrl(undefined);
+                        setQuoteModalOpen(true);
+                      }}
+                    />
+                  </React.Suspense>
                 ) : isAudio ? (
                   <div className="flex-1 w-full h-full">
                     <AudioPlayer
@@ -1933,6 +2020,14 @@ const ReaderWorkspaceInner = () => {
         imageBookmarks={imageBookmarks}
         onSelectImageBookmark={handleSelectImageBookmark}
         onDeleteImageBookmark={handleDeleteImageBookmark}
+        isPdf={isPdf}
+        pdfOutlines={pdfOutlines}
+        pdfCurrentPage={pdfCurrentPage}
+        onSelectPdfPage={(p) => {
+          setPdfJumpPage(p);
+          setSidebarOpen(false);
+          restoreFocus();
+        }}
         onOpenQuoteCard={(text, imageUrl) => {
           setQuoteModalText(text || "");
           setQuoteModalImageUrl(imageUrl);
