@@ -31,24 +31,24 @@ import (
 	"novelhub/internal/repositories"
 	"novelhub/internal/routes"
 	"novelhub/internal/services"
-	"novelhub/pkg/bookparser"
-	"novelhub/pkg/bookparser/archivebook"
-	"novelhub/pkg/bookparser/audiobook"
-	"novelhub/pkg/bookparser/comic"
-	"novelhub/pkg/bookparser/csv"
-	docparser "novelhub/pkg/bookparser/doc"
-	"novelhub/pkg/bookparser/docx"
-	"novelhub/pkg/bookparser/epub"
-	"novelhub/pkg/bookparser/fb2"
-	"novelhub/pkg/bookparser/htmlfile"
-	"novelhub/pkg/bookparser/mobi"
-	"novelhub/pkg/bookparser/odt"
-	"novelhub/pkg/bookparser/pdf"
-	"novelhub/pkg/bookparser/plain"
-	"novelhub/pkg/bookparser/presentation"
-	"novelhub/pkg/bookparser/rtf"
-	"novelhub/pkg/bookparser/spreadsheet"
-	"novelhub/pkg/bookparser/tex"
+	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/ebookparse/archivebook"
+	"novelhub/pkg/ebookparse/audiobook"
+	"novelhub/pkg/ebookparse/comic"
+	"novelhub/pkg/ebookparse/csv"
+	docparser "novelhub/pkg/ebookparse/doc"
+	"novelhub/pkg/ebookparse/docx"
+	"novelhub/pkg/ebookparse/epub"
+	"novelhub/pkg/ebookparse/fb2"
+	"novelhub/pkg/ebookparse/htmlfile"
+	"novelhub/pkg/ebookparse/mobi"
+	"novelhub/pkg/ebookparse/odt"
+	"novelhub/pkg/ebookparse/pdf"
+	"novelhub/pkg/ebookparse/plain"
+	"novelhub/pkg/ebookparse/presentation"
+	"novelhub/pkg/ebookparse/rtf"
+	"novelhub/pkg/ebookparse/spreadsheet"
+	"novelhub/pkg/ebookparse/tex"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
@@ -173,7 +173,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 		log.Fatal().Err(err).Msg("failed to load settings cache")
 	}
 
-	parserRegistry := bookparser.NewRegistry()
+	parserRegistry := ebookparse.NewRegistry()
 	parserRegistry.Register(epub.NewParser(), "epub", "kepub.epub")
 	parserRegistry.Register(plain.NewParser(), "txt", "md", "markdown")
 	parserRegistry.Register(htmlfile.NewParser(), "html", "htm")
@@ -503,9 +503,10 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	komgaController := controllers.NewKomgaController(komgaService)
 	routes.KomgaRoutes(s.App, komgaController, authService, settingsService)
 
-	syncService := services.NewSyncService(featureService, bookService, permissionCache)
-	syncController := controllers.NewSyncController(syncService)
-	routes.SyncRoutes(api, syncController, userRepo, permissionCache)
+	kosyncRepo := repositories.NewKosyncRepository(db, ramCache)
+	syncService := services.NewSyncService(featureService, bookService, bookRepo, kosyncRepo, userRepo, permissionCache)
+	syncController := controllers.NewSyncController(syncService, settingsService)
+	routes.SyncRoutes(api, syncController, kosyncRepo, userRepo, permissionCache)
 
 	trackerRepo := repositories.NewTrackerRepository(db, ramCache)
 	trackerService := services.NewTrackerService(trackerRepo)

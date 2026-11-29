@@ -82,16 +82,17 @@ type BookDownloadStat struct {
 }
 
 type BookFile struct {
-	ID        string         `json:"id"`
-	BookID    string         `json:"book_id"`
-	Path      string         `json:"path"`
-	Format    string         `json:"format"`
-	SizeBytes int64          `json:"size_bytes"`
-	ModTime   time.Time      `json:"mod_time"`
-	Hash      sql.NullString `json:"hash"`
-	State     sql.NullString `json:"state"`
-	CreatedAt sql.NullTime   `json:"created_at"`
-	UpdatedAt sql.NullTime   `json:"updated_at"`
+	ID          string         `json:"id"`
+	BookID      string         `json:"book_id"`
+	Path        string         `json:"path"`
+	Format      string         `json:"format"`
+	SizeBytes   int64          `json:"size_bytes"`
+	ModTime     time.Time      `json:"mod_time"`
+	Hash        sql.NullString `json:"hash"`
+	KoreaderMd5 sql.NullString `json:"koreader_md5"`
+	State       sql.NullString `json:"state"`
+	CreatedAt   sql.NullTime   `json:"created_at"`
+	UpdatedAt   sql.NullTime   `json:"updated_at"`
 }
 
 type BookLanguage struct {
@@ -296,6 +297,27 @@ type KoboSyncedBook struct {
 	UserID   string    `json:"user_id"`
 	BookID   string    `json:"book_id"`
 	SyncedAt time.Time `json:"synced_at"`
+}
+
+type KosyncCredential struct {
+	UserID           string       `json:"user_id"`
+	Username         string       `json:"username"`
+	SyncKeyEncrypted string       `json:"sync_key_encrypted"`
+	AuthKeyMd5       string       `json:"auth_key_md5"`
+	CreatedAt        time.Time    `json:"created_at"`
+	LastUsedAt       sql.NullTime `json:"last_used_at"`
+}
+
+type KosyncProgress struct {
+	UserID     string         `json:"user_id"`
+	Document   string         `json:"document"`
+	BookID     sql.NullString `json:"book_id"`
+	Progress   string         `json:"progress"`
+	Percentage float64        `json:"percentage"`
+	Device     string         `json:"device"`
+	DeviceID   string         `json:"device_id"`
+	SyncedAt   int64          `json:"synced_at"`
+	UpdatedAt  time.Time      `json:"updated_at"`
 }
 
 type Language struct {

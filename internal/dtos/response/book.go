@@ -3,16 +3,17 @@ package response
 import "time"
 
 type BookFileResponse struct {
-	ID        string    `json:"id"`
-	BookID    string    `json:"book_id"`
-	Path      string    `json:"path"`
-	Format    string    `json:"format"`
-	SizeBytes int64     `json:"size_bytes"`
-	ModTime   time.Time `json:"mod_time"`
-	Hash      *string   `json:"hash,omitempty"`
-	State     *string   `json:"state,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          string    `json:"id"`
+	BookID      string    `json:"book_id"`
+	Path        string    `json:"path"`
+	Format      string    `json:"format"`
+	SizeBytes   int64     `json:"size_bytes"`
+	ModTime     time.Time `json:"mod_time"`
+	Hash        *string   `json:"hash,omitempty"`
+	KOReaderMD5 *string   `json:"koreader_md5,omitempty"`
+	State       *string   `json:"state,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 type BookFileUploadResultResponse struct {

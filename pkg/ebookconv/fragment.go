@@ -10,7 +10,7 @@ import (
 
 	nethtml "golang.org/x/net/html"
 
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 )
 
 func fragmentNodes(content string) []*nethtml.Node {
@@ -21,7 +21,7 @@ func fragmentNodes(content string) []*nethtml.Node {
 	return nodes
 }
 
-func rebaseChapterLinks(content, basePath string, chapters []bookparser.ChapterData, keyFor func(bookparser.ChapterData) string) string {
+func rebaseChapterLinks(content, basePath string, chapters []ebookparse.ChapterData, keyFor func(ebookparse.ChapterData) string) string {
 	nodes := fragmentNodes(content)
 	if len(nodes) == 0 {
 		return content

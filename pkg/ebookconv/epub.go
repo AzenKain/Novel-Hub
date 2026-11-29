@@ -9,14 +9,14 @@ import (
 
 	nethtml "golang.org/x/net/html"
 
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 )
 
-func writeEPUB(book *bookparser.BookData, images []Image) ([]byte, error) {
+func writeEPUB(book *ebookparse.BookData, images []Image) ([]byte, error) {
 	return writeEPUBWithKobo(book, images, false)
 }
 
-func writeEPUBWithKobo(book *bookparser.BookData, images []Image, kobo bool) ([]byte, error) {
+func writeEPUBWithKobo(book *ebookparse.BookData, images []Image, kobo bool) ([]byte, error) {
 	imgIndex := imageLookup(images)
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -39,7 +39,7 @@ func writeEPUBWithKobo(book *bookparser.BookData, images []Image, kobo bool) ([]
 		return nil, err
 	}
 	for i, ch := range book.Chapters {
-		body := rebaseChapterLinks(ch.Content, ch.ContentPath, book.Chapters, func(c bookparser.ChapterData) string {
+		body := rebaseChapterLinks(ch.Content, ch.ContentPath, book.Chapters, func(c ebookparse.ChapterData) string {
 			return "chapter_" + strconv.Itoa(c.Index+1) + ".xhtml"
 		})
 		body = rebaseImages(body, imgIndex)
@@ -85,7 +85,7 @@ func containerXML() string {
 		`</container>` + "\n"
 }
 
-func opfXML(book *bookparser.BookData, images []Image) string {
+func opfXML(book *ebookparse.BookData, images []Image) string {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">` + "\n")
@@ -155,7 +155,7 @@ func opfXML(book *bookparser.BookData, images []Image) string {
 	return b.String()
 }
 
-func ncxXML(book *bookparser.BookData) string {
+func ncxXML(book *ebookparse.BookData) string {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">` + "\n")
@@ -194,7 +194,7 @@ func ncxXML(book *bookparser.BookData) string {
 	return b.String()
 }
 
-func chapterXHTML(book *bookparser.BookData, ch bookparser.ChapterData, body string) string {
+func chapterXHTML(book *ebookparse.BookData, ch ebookparse.ChapterData, body string) string {
 	title := strings.TrimSpace(ch.Title)
 	if title == "" {
 		title = fallbackTitle(book)

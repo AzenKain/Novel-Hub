@@ -14,7 +14,7 @@ import (
 	"novelhub/internal/dtos/response"
 	"novelhub/internal/models"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/netx"
 )
 
@@ -70,7 +70,7 @@ func (s *bookService) GetBookCoverPath(ctx context.Context, bookID string, claim
 func (s *bookService) resolveCoverData(ctx context.Context, bookID string, input request.UpdateCoverDto) ([]byte, string, error) {
 	limit := s.settings.Limits().CoverBytes
 	if len(input.UploadedData) > 0 {
-		ext, err := bookparser.ValidateImage(input.UploadedData, limit)
+		ext, err := ebookparse.ValidateImage(input.UploadedData, limit)
 		if err != nil {
 			return nil, "", err
 		}
@@ -90,7 +90,7 @@ func (s *bookService) resolveCoverData(ctx context.Context, bookID string, input
 		if err != nil {
 			return nil, "", err
 		}
-		ext, err := bookparser.ValidateImage(coverData, limit)
+		ext, err := ebookparse.ValidateImage(coverData, limit)
 		if err != nil {
 			return nil, "", err
 		}
@@ -132,7 +132,7 @@ func (s *bookService) resolveCoverData(ctx context.Context, bookID string, input
 		if err != nil {
 			return nil, "", err
 		}
-		ext, err := bookparser.ValidateImage(coverData, limit)
+		ext, err := ebookparse.ValidateImage(coverData, limit)
 		if err != nil {
 			return nil, "", err
 		}
@@ -198,7 +198,7 @@ func (s *bookService) ProxyCover(ctx context.Context, coverURL string) ([]byte, 
 		return nil, "", apperrors.New(apperrors.ErrBadRequest, "image exceeds cover size limit")
 	}
 
-	ext, err := bookparser.ValidateImage(data, limit)
+	ext, err := ebookparse.ValidateImage(data, limit)
 	if err != nil {
 		return nil, "", apperrors.New(apperrors.ErrBadRequest, "invalid image content: "+err.Error())
 	}
@@ -235,7 +235,7 @@ func (s *bookService) optimizeCoverIfEnabled(ctx context.Context, ext string, da
 		}
 	}
 	if settings != nil && settings.EnableWebpCover {
-		if webpData, ok, err := bookparser.ConvertToWebP(data); err == nil && ok {
+		if webpData, ok, err := ebookparse.ConvertToWebP(data); err == nil && ok {
 			return ".webp", webpData
 		}
 	}

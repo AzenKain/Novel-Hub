@@ -23,7 +23,7 @@ import (
 	"novelhub/internal/repositories"
 	"novelhub/internal/routes"
 	"novelhub/internal/services"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/database"
@@ -80,7 +80,7 @@ func setupTestHarness(t *testing.T) *testHarness {
 		t.Fatal(err)
 	}
 
-	parserReg := bookparser.NewRegistry()
+	parserReg := ebookparse.NewRegistry()
 	txManager := database.NewTxManager(db)
 	settingsRepo := repositories.NewSettingsRepository(db, ramCache)
 	settingsService := services.NewSettingsService(settingsRepo, txManager, permissionCache)

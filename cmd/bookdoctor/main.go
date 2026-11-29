@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"novelhub/pkg/bookparser/epub"
+	"novelhub/pkg/ebookparse/epub"
 )
 
 func main() {

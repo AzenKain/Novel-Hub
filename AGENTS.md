@@ -155,7 +155,7 @@ All utility logic must be centralized within the `pkg/` directory:
 ## 🛑 5. Agent Workflow & Feature Proposal
 
 - **Feature Proposals**: Do not propose or re-implement features that already exist in the codebase (e.g., Metadata Fetching/Scraping is already handled by frontend; Cross-device sync, Reviews/Ratings, Share Links are already built-in).
-- **Ordered Reading Lists**: `read_lists` / `read_list_books` already provide per-user lists with an explicit `position`, drag reordering, a next-book handoff in the reader, and ComicRack `.cbl` import (`pkg/bookparser/comic/cbl.go`), all gated by `book.collection`. `position` is deliberately NOT `UNIQUE` — swapping adjacent entries must pass through a duplicate value mid-transaction.
+- **Ordered Reading Lists**: `read_lists` / `read_list_books` already provide per-user lists with an explicit `position`, drag reordering, a next-book handoff in the reader, and ComicRack `.cbl` import (`pkg/ebookparse/comic/cbl.go`), all gated by `book.collection`. `position` is deliberately NOT `UNIQUE` — swapping adjacent entries must pass through a duplicate value mid-transaction.
 - **Core Engine Mechanics**: The codebase already handles **Chunked Uploads** (for files >100MB), **Smart Garbage Collection** for orphaned uploads, and **Native Audio Streaming** (MP3, M4B, FLAC) without FFmpeg/HLS. Do NOT propose adding FFmpeg or HLS back into the project.
 - **Codebase Review**: You **MUST** thoroughly search the codebase and database schemas (`db/schema/*.sql`) to verify if a feature or schema exists before planning to build it.
 - **eReader Standards & Detailed Test Cases**:

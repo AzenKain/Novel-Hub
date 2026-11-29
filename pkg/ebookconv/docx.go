@@ -9,10 +9,10 @@ import (
 
 	nethtml "golang.org/x/net/html"
 
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 )
 
-func writeDOCX(book *bookparser.BookData, images []Image) ([]byte, error) {
+func writeDOCX(book *ebookparse.BookData, images []Image) ([]byte, error) {
 	imgIndex := imageLookup(images)
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -105,7 +105,7 @@ func docxDocRels(images []Image) string {
 	return b.String()
 }
 
-func docxDocument(book *bookparser.BookData, imgIndex map[string]int) string {
+func docxDocument(book *ebookparse.BookData, imgIndex map[string]int) string {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
 	b.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">` + "\n")

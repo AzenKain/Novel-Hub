@@ -13,7 +13,7 @@ import (
 	"novelhub/internal/gen/sqlc"
 	"novelhub/internal/models"
 	"novelhub/internal/repositories"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/config"
 	"novelhub/pkg/database"
 )
@@ -31,11 +31,11 @@ type maintenanceService struct {
 	bookRepo      repositories.BookDBRepository
 	fileRepo      repositories.BookFileRepository
 	magicCodeRepo repositories.MagicCodeRepository
-	parsers       bookparser.Registry
+	parsers       ebookparse.Registry
 	txManager     database.TxManager
 }
 
-func NewMaintenanceService(bookRepo repositories.BookDBRepository, fileRepo repositories.BookFileRepository, magicCodeRepo repositories.MagicCodeRepository, parsers bookparser.Registry, txManager database.TxManager) MaintenanceService {
+func NewMaintenanceService(bookRepo repositories.BookDBRepository, fileRepo repositories.BookFileRepository, magicCodeRepo repositories.MagicCodeRepository, parsers ebookparse.Registry, txManager database.TxManager) MaintenanceService {
 	return &maintenanceService{
 		bookRepo:      bookRepo,
 		fileRepo:      fileRepo,
@@ -55,8 +55,13 @@ func (s *maintenanceService) HashFile(ctx context.Context, fileID string) error 
 	if err != nil {
 		return err
 	}
+	koMD5, koErr := s.fileRepo.HashKOReaderMD5(ctx, file.Path)
+	if koErr != nil {
+		log.Warn().Err(koErr).Str("file_id", fileID).Msg("failed to compute koreader partial md5")
+		return s.bookRepo.UpdateBookFileHash(ctx, fileID, hashStr)
+	}
 
-	return s.bookRepo.UpdateBookFileHash(ctx, fileID, hashStr)
+	return s.bookRepo.UpdateBookFileHashes(ctx, fileID, hashStr, koMD5)
 }
 
 func removeHTMLTags(input string) string {
@@ -83,7 +88,7 @@ func (s *maintenanceService) IndexBook(ctx context.Context, bookID string) error
 	if err != nil || len(files) == 0 {
 		return nil
 	}
-	var parser bookparser.Parser
+	var parser ebookparse.Parser
 	var filePath string
 	for _, file := range files {
 		if candidate, ok := s.parsers.ParserForFormat(file.Format); ok && strings.EqualFold(file.Format, "epub") {
@@ -163,7 +168,7 @@ func (s *maintenanceService) IndexBook(ctx context.Context, bookID string) error
 		if ch.ContentPath == nil {
 			continue
 		}
-		if *ch.ContentPath == bookparser.RawFileContentPath {
+		if *ch.ContentPath == ebookparse.RawFileContentPath {
 			continue
 		}
 
@@ -249,6 +254,9 @@ func (s *maintenanceService) RunMaintenance(ctx context.Context) error {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+	if err := s.backfillKOReaderMD5(ctx); err != nil {
+		log.Warn().Err(err).Msg("failed to backfill koreader partial md5 hashes")
+	}
 	if err := s.CleanOrphanUploads(ctx); err != nil {
 		return err
 	}
@@ -260,6 +268,41 @@ func (s *maintenanceService) RunMaintenance(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+func (s *maintenanceService) backfillKOReaderMD5(ctx context.Context) error {
+	const limit int64 = 100
+	var offset int64
+	for {
+		missing, err := s.bookRepo.ListFilesMissingKOReaderMD5(ctx, limit, offset)
+		if err != nil {
+			return err
+		}
+		if len(missing) == 0 {
+			return nil
+		}
+		var updated int64
+		for _, file := range missing {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !s.fileRepo.Exists(ctx, file.Path) {
+				continue
+			}
+			koMD5, err := s.fileRepo.HashKOReaderMD5(ctx, file.Path)
+			if err != nil || koMD5 == "" {
+				continue
+			}
+			if err := s.bookRepo.UpdateBookFileKOReaderMD5(ctx, file.ID, koMD5); err == nil {
+				updated++
+			}
+		}
+		// Rows with updated koreader_md5 drop out of the WHERE filter, so advance offset only by un-updated rows.
+		offset += int64(len(missing)) - updated
+		if int64(len(missing)) < limit {
+			return nil
+		}
+	}
 }
 
 func (s *maintenanceService) removeMissingFile(ctx context.Context, fileID, bookID string) (bool, error) {

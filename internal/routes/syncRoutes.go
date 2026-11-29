@@ -10,14 +10,32 @@ import (
 	"github.com/gofiber/fiber/v3"
 )
 
-func SyncRoutes(app fiber.Router, syncController *controllers.SyncController, userRepo repositories.UserRepository, permissionCache services.PermissionCache) {
-	apiV1 := app.Group("/v1/sync", middlewares.JwtAccess(userRepo))
-	apiV1.Use(middlewares.RequirePermission(permissionCache, constants.PermTrackerSync))
-	apiV1.Get("/progress/:bookId", syncController.GetProgress)
-	apiV1.Put("/progress", syncController.UpdateProgress)
+func SyncRoutes(
+	app fiber.Router,
+	syncController *controllers.SyncController,
+	kosyncRepo repositories.KosyncRepository,
+	userRepo repositories.UserRepository,
+	permissionCache services.PermissionCache,
+) {
+	koreader := app.Group("/v1/sync/koreader")
+	koreader.Get("/healthcheck", syncController.KosyncHealthcheck)
+	koreader.Post("/users/create", syncController.KosyncRegisterDisabled)
 
-	koreader := app.Group("/v1/sync/koreader", middlewares.JwtAccess(userRepo))
-	koreader.Use(middlewares.RequirePermission(permissionCache, constants.PermTrackerSync))
-	koreader.Get("/syncs/progress/:document", syncController.KosyncGetProgress)
-	koreader.Put("/syncs/progress", syncController.KosyncPushProgress)
+	kosyncAuth := middlewares.KosyncAuth(kosyncRepo, userRepo, permissionCache)
+	koreader.Get("/users/auth", kosyncAuth, syncController.KosyncAuthCheck)
+	koreader.Get("/syncs/progress/:document", kosyncAuth, syncController.KosyncGetProgress)
+	koreader.Put("/syncs/progress", kosyncAuth, syncController.KosyncPushProgress)
+
+	jwtAuth := middlewares.JwtAccess(userRepo)
+	permSync := middlewares.RequirePermission(permissionCache, constants.PermTrackerSync)
+
+	// Registered directly on routes rather than app.Group("/v1/sync", jwtAuth) so
+	// JWT middleware never intercepts /v1/sync/koreader/* requests.
+	app.Get("/v1/sync/progress/:bookId", jwtAuth, permSync, syncController.GetProgress)
+	app.Put("/v1/sync/progress", jwtAuth, permSync, syncController.UpdateProgress)
+
+	setup := app.Group("/v1/sync/koreader-setup", jwtAuth, permSync)
+	setup.Get("/", syncController.GetKosyncSetup)
+	setup.Post("/regenerate", syncController.RegenerateKosyncSetup)
+	setup.Delete("/", syncController.RevokeKosyncSetup)
 }

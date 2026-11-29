@@ -21,7 +21,7 @@ import (
 	"novelhub/internal/models"
 	"novelhub/internal/repositories"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/database"
@@ -748,7 +748,7 @@ func (s *userService) UploadAvatar(ctx context.Context, userID string, fileHeade
 		return "", apperrors.New(apperrors.ErrInternalError, "Failed to read uploaded file")
 	}
 
-	ext, err := bookparser.ValidateImage(fileData, limit)
+	ext, err := ebookparse.ValidateImage(fileData, limit)
 	if err != nil {
 		return "", apperrors.New(apperrors.ErrBadRequest, "Uploaded file must be a valid JPEG, PNG, or GIF image")
 	}

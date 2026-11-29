@@ -333,6 +333,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.deleteKoboSyncedBooksByBookStmt, err = db.PrepareContext(ctx, deleteKoboSyncedBooksByBook); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteKoboSyncedBooksByBook: %w", err)
 	}
+	if q.deleteKosyncCredentialStmt, err = db.PrepareContext(ctx, deleteKosyncCredential); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteKosyncCredential: %w", err)
+	}
 	if q.deleteLibraryStmt, err = db.PrepareContext(ctx, deleteLibrary); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteLibrary: %w", err)
 	}
@@ -431,6 +434,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getBookFileByIdStmt, err = db.PrepareContext(ctx, getBookFileById); err != nil {
 		return nil, fmt.Errorf("error preparing query GetBookFileById: %w", err)
+	}
+	if q.getBookFileByKOReaderMD5Stmt, err = db.PrepareContext(ctx, getBookFileByKOReaderMD5); err != nil {
+		return nil, fmt.Errorf("error preparing query GetBookFileByKOReaderMD5: %w", err)
 	}
 	if q.getBookFileByPathStmt, err = db.PrepareContext(ctx, getBookFileByPath); err != nil {
 		return nil, fmt.Errorf("error preparing query GetBookFileByPath: %w", err)
@@ -551,6 +557,15 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getKomgaSeriesProgressStmt, err = db.PrepareContext(ctx, getKomgaSeriesProgress); err != nil {
 		return nil, fmt.Errorf("error preparing query GetKomgaSeriesProgress: %w", err)
+	}
+	if q.getKosyncCredentialByUserStmt, err = db.PrepareContext(ctx, getKosyncCredentialByUser); err != nil {
+		return nil, fmt.Errorf("error preparing query GetKosyncCredentialByUser: %w", err)
+	}
+	if q.getKosyncCredentialByUsernameStmt, err = db.PrepareContext(ctx, getKosyncCredentialByUsername); err != nil {
+		return nil, fmt.Errorf("error preparing query GetKosyncCredentialByUsername: %w", err)
+	}
+	if q.getKosyncProgressStmt, err = db.PrepareContext(ctx, getKosyncProgress); err != nil {
+		return nil, fmt.Errorf("error preparing query GetKosyncProgress: %w", err)
 	}
 	if q.getLanguageByNameStmt, err = db.PrepareContext(ctx, getLanguageByName); err != nil {
 		return nil, fmt.Errorf("error preparing query GetLanguageByName: %w", err)
@@ -800,6 +815,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.listFileIDsByBookIdStmt, err = db.PrepareContext(ctx, listFileIDsByBookId); err != nil {
 		return nil, fmt.Errorf("error preparing query ListFileIDsByBookId: %w", err)
+	}
+	if q.listFilesMissingKOReaderMD5Stmt, err = db.PrepareContext(ctx, listFilesMissingKOReaderMD5); err != nil {
+		return nil, fmt.Errorf("error preparing query ListFilesMissingKOReaderMD5: %w", err)
 	}
 	if q.listFilteredJobIDsStmt, err = db.PrepareContext(ctx, listFilteredJobIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query ListFilteredJobIDs: %w", err)
@@ -1062,6 +1080,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.touchKoboAuthTokenStmt, err = db.PrepareContext(ctx, touchKoboAuthToken); err != nil {
 		return nil, fmt.Errorf("error preparing query TouchKoboAuthToken: %w", err)
 	}
+	if q.touchKosyncCredentialStmt, err = db.PrepareContext(ctx, touchKosyncCredential); err != nil {
+		return nil, fmt.Errorf("error preparing query TouchKosyncCredential: %w", err)
+	}
 	if q.updateBookStmt, err = db.PrepareContext(ctx, updateBook); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateBook: %w", err)
 	}
@@ -1082,6 +1103,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.updateFileHashStmt, err = db.PrepareContext(ctx, updateFileHash); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateFileHash: %w", err)
+	}
+	if q.updateFileHashesStmt, err = db.PrepareContext(ctx, updateFileHashes); err != nil {
+		return nil, fmt.Errorf("error preparing query UpdateFileHashes: %w", err)
+	}
+	if q.updateFileKOReaderMD5Stmt, err = db.PrepareContext(ctx, updateFileKOReaderMD5); err != nil {
+		return nil, fmt.Errorf("error preparing query UpdateFileKOReaderMD5: %w", err)
 	}
 	if q.updateHighlightNoteStmt, err = db.PrepareContext(ctx, updateHighlightNote); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateHighlightNote: %w", err)
@@ -1178,6 +1205,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.upsertKoboAuthTokenStmt, err = db.PrepareContext(ctx, upsertKoboAuthToken); err != nil {
 		return nil, fmt.Errorf("error preparing query UpsertKoboAuthToken: %w", err)
+	}
+	if q.upsertKosyncCredentialStmt, err = db.PrepareContext(ctx, upsertKosyncCredential); err != nil {
+		return nil, fmt.Errorf("error preparing query UpsertKosyncCredential: %w", err)
+	}
+	if q.upsertKosyncProgressStmt, err = db.PrepareContext(ctx, upsertKosyncProgress); err != nil {
+		return nil, fmt.Errorf("error preparing query UpsertKosyncProgress: %w", err)
 	}
 	if q.upsertPodcastEpisodeStmt, err = db.PrepareContext(ctx, upsertPodcastEpisode); err != nil {
 		return nil, fmt.Errorf("error preparing query UpsertPodcastEpisode: %w", err)
@@ -1726,6 +1759,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing deleteKoboSyncedBooksByBookStmt: %w", cerr)
 		}
 	}
+	if q.deleteKosyncCredentialStmt != nil {
+		if cerr := q.deleteKosyncCredentialStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteKosyncCredentialStmt: %w", cerr)
+		}
+	}
 	if q.deleteLibraryStmt != nil {
 		if cerr := q.deleteLibraryStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing deleteLibraryStmt: %w", cerr)
@@ -1889,6 +1927,11 @@ func (q *Queries) Close() error {
 	if q.getBookFileByIdStmt != nil {
 		if cerr := q.getBookFileByIdStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getBookFileByIdStmt: %w", cerr)
+		}
+	}
+	if q.getBookFileByKOReaderMD5Stmt != nil {
+		if cerr := q.getBookFileByKOReaderMD5Stmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getBookFileByKOReaderMD5Stmt: %w", cerr)
 		}
 	}
 	if q.getBookFileByPathStmt != nil {
@@ -2089,6 +2132,21 @@ func (q *Queries) Close() error {
 	if q.getKomgaSeriesProgressStmt != nil {
 		if cerr := q.getKomgaSeriesProgressStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getKomgaSeriesProgressStmt: %w", cerr)
+		}
+	}
+	if q.getKosyncCredentialByUserStmt != nil {
+		if cerr := q.getKosyncCredentialByUserStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getKosyncCredentialByUserStmt: %w", cerr)
+		}
+	}
+	if q.getKosyncCredentialByUsernameStmt != nil {
+		if cerr := q.getKosyncCredentialByUsernameStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getKosyncCredentialByUsernameStmt: %w", cerr)
+		}
+	}
+	if q.getKosyncProgressStmt != nil {
+		if cerr := q.getKosyncProgressStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getKosyncProgressStmt: %w", cerr)
 		}
 	}
 	if q.getLanguageByNameStmt != nil {
@@ -2504,6 +2562,11 @@ func (q *Queries) Close() error {
 	if q.listFileIDsByBookIdStmt != nil {
 		if cerr := q.listFileIDsByBookIdStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listFileIDsByBookIdStmt: %w", cerr)
+		}
+	}
+	if q.listFilesMissingKOReaderMD5Stmt != nil {
+		if cerr := q.listFilesMissingKOReaderMD5Stmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listFilesMissingKOReaderMD5Stmt: %w", cerr)
 		}
 	}
 	if q.listFilteredJobIDsStmt != nil {
@@ -2941,6 +3004,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing touchKoboAuthTokenStmt: %w", cerr)
 		}
 	}
+	if q.touchKosyncCredentialStmt != nil {
+		if cerr := q.touchKosyncCredentialStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing touchKosyncCredentialStmt: %w", cerr)
+		}
+	}
 	if q.updateBookStmt != nil {
 		if cerr := q.updateBookStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateBookStmt: %w", cerr)
@@ -2974,6 +3042,16 @@ func (q *Queries) Close() error {
 	if q.updateFileHashStmt != nil {
 		if cerr := q.updateFileHashStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateFileHashStmt: %w", cerr)
+		}
+	}
+	if q.updateFileHashesStmt != nil {
+		if cerr := q.updateFileHashesStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing updateFileHashesStmt: %w", cerr)
+		}
+	}
+	if q.updateFileKOReaderMD5Stmt != nil {
+		if cerr := q.updateFileKOReaderMD5Stmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing updateFileKOReaderMD5Stmt: %w", cerr)
 		}
 	}
 	if q.updateHighlightNoteStmt != nil {
@@ -3134,6 +3212,16 @@ func (q *Queries) Close() error {
 	if q.upsertKoboAuthTokenStmt != nil {
 		if cerr := q.upsertKoboAuthTokenStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing upsertKoboAuthTokenStmt: %w", cerr)
+		}
+	}
+	if q.upsertKosyncCredentialStmt != nil {
+		if cerr := q.upsertKosyncCredentialStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing upsertKosyncCredentialStmt: %w", cerr)
+		}
+	}
+	if q.upsertKosyncProgressStmt != nil {
+		if cerr := q.upsertKosyncProgressStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing upsertKosyncProgressStmt: %w", cerr)
 		}
 	}
 	if q.upsertPodcastEpisodeStmt != nil {
@@ -3323,6 +3411,7 @@ type Queries struct {
 	deleteKoboAuthTokenStmt            *sql.Stmt
 	deleteKoboSyncedBooksStmt          *sql.Stmt
 	deleteKoboSyncedBooksByBookStmt    *sql.Stmt
+	deleteKosyncCredentialStmt         *sql.Stmt
 	deleteLibraryStmt                  *sql.Stmt
 	deletePodcastStmt                  *sql.Stmt
 	deleteReadListStmt                 *sql.Stmt
@@ -3356,6 +3445,7 @@ type Queries struct {
 	getBookContentWarningsStmt         *sql.Stmt
 	getBookDownloadStatsStmt           *sql.Stmt
 	getBookFileByIdStmt                *sql.Stmt
+	getBookFileByKOReaderMD5Stmt       *sql.Stmt
 	getBookFileByPathStmt              *sql.Stmt
 	getBookFilesByIDsStmt              *sql.Stmt
 	getBookIDsInCollectionStmt         *sql.Stmt
@@ -3396,6 +3486,9 @@ type Queries struct {
 	getKomgaBookSeriesStmt             *sql.Stmt
 	getKomgaSeriesByIDsStmt            *sql.Stmt
 	getKomgaSeriesProgressStmt         *sql.Stmt
+	getKosyncCredentialByUserStmt      *sql.Stmt
+	getKosyncCredentialByUsernameStmt  *sql.Stmt
+	getKosyncProgressStmt              *sql.Stmt
 	getLanguageByNameStmt              *sql.Stmt
 	getLibrariesByIDsStmt              *sql.Stmt
 	getLibraryStmt                     *sql.Stmt
@@ -3479,6 +3572,7 @@ type Queries struct {
 	listEpisodeGuidsByPodcastStmt      *sql.Stmt
 	listEpisodesByPodcastStmt          *sql.Stmt
 	listFileIDsByBookIdStmt            *sql.Stmt
+	listFilesMissingKOReaderMD5Stmt    *sql.Stmt
 	listFilteredJobIDsStmt             *sql.Stmt
 	listFilteredReviewsStmt            *sql.Stmt
 	listFormatsWithCountStmt           *sql.Stmt
@@ -3566,6 +3660,7 @@ type Queries struct {
 	statsByPublisherStmt               *sql.Stmt
 	statsByTagStmt                     *sql.Stmt
 	touchKoboAuthTokenStmt             *sql.Stmt
+	touchKosyncCredentialStmt          *sql.Stmt
 	updateBookStmt                     *sql.Stmt
 	updateBookAgeRatingStmt            *sql.Stmt
 	updateBookRatingStatsStmt          *sql.Stmt
@@ -3573,6 +3668,8 @@ type Queries struct {
 	updateCustomThemeStmt              *sql.Stmt
 	updateEpisodeDownloadedStmt        *sql.Stmt
 	updateFileHashStmt                 *sql.Stmt
+	updateFileHashesStmt               *sql.Stmt
+	updateFileKOReaderMD5Stmt          *sql.Stmt
 	updateHighlightNoteStmt            *sql.Stmt
 	updateJobScheduleStmt              *sql.Stmt
 	updateJobStatusStmt                *sql.Stmt
@@ -3605,6 +3702,8 @@ type Queries struct {
 	upsertBookTrackerMappingStmt       *sql.Stmt
 	upsertBookmarkStmt                 *sql.Stmt
 	upsertKoboAuthTokenStmt            *sql.Stmt
+	upsertKosyncCredentialStmt         *sql.Stmt
+	upsertKosyncProgressStmt           *sql.Stmt
 	upsertPodcastEpisodeStmt           *sql.Stmt
 	upsertReadingProgressStmt          *sql.Stmt
 	upsertReadingSessionStmt           *sql.Stmt
@@ -3723,6 +3822,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		deleteKoboAuthTokenStmt:            q.deleteKoboAuthTokenStmt,
 		deleteKoboSyncedBooksStmt:          q.deleteKoboSyncedBooksStmt,
 		deleteKoboSyncedBooksByBookStmt:    q.deleteKoboSyncedBooksByBookStmt,
+		deleteKosyncCredentialStmt:         q.deleteKosyncCredentialStmt,
 		deleteLibraryStmt:                  q.deleteLibraryStmt,
 		deletePodcastStmt:                  q.deletePodcastStmt,
 		deleteReadListStmt:                 q.deleteReadListStmt,
@@ -3756,6 +3856,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getBookContentWarningsStmt:         q.getBookContentWarningsStmt,
 		getBookDownloadStatsStmt:           q.getBookDownloadStatsStmt,
 		getBookFileByIdStmt:                q.getBookFileByIdStmt,
+		getBookFileByKOReaderMD5Stmt:       q.getBookFileByKOReaderMD5Stmt,
 		getBookFileByPathStmt:              q.getBookFileByPathStmt,
 		getBookFilesByIDsStmt:              q.getBookFilesByIDsStmt,
 		getBookIDsInCollectionStmt:         q.getBookIDsInCollectionStmt,
@@ -3796,6 +3897,9 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getKomgaBookSeriesStmt:             q.getKomgaBookSeriesStmt,
 		getKomgaSeriesByIDsStmt:            q.getKomgaSeriesByIDsStmt,
 		getKomgaSeriesProgressStmt:         q.getKomgaSeriesProgressStmt,
+		getKosyncCredentialByUserStmt:      q.getKosyncCredentialByUserStmt,
+		getKosyncCredentialByUsernameStmt:  q.getKosyncCredentialByUsernameStmt,
+		getKosyncProgressStmt:              q.getKosyncProgressStmt,
 		getLanguageByNameStmt:              q.getLanguageByNameStmt,
 		getLibrariesByIDsStmt:              q.getLibrariesByIDsStmt,
 		getLibraryStmt:                     q.getLibraryStmt,
@@ -3879,6 +3983,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listEpisodeGuidsByPodcastStmt:      q.listEpisodeGuidsByPodcastStmt,
 		listEpisodesByPodcastStmt:          q.listEpisodesByPodcastStmt,
 		listFileIDsByBookIdStmt:            q.listFileIDsByBookIdStmt,
+		listFilesMissingKOReaderMD5Stmt:    q.listFilesMissingKOReaderMD5Stmt,
 		listFilteredJobIDsStmt:             q.listFilteredJobIDsStmt,
 		listFilteredReviewsStmt:            q.listFilteredReviewsStmt,
 		listFormatsWithCountStmt:           q.listFormatsWithCountStmt,
@@ -3966,6 +4071,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		statsByPublisherStmt:               q.statsByPublisherStmt,
 		statsByTagStmt:                     q.statsByTagStmt,
 		touchKoboAuthTokenStmt:             q.touchKoboAuthTokenStmt,
+		touchKosyncCredentialStmt:          q.touchKosyncCredentialStmt,
 		updateBookStmt:                     q.updateBookStmt,
 		updateBookAgeRatingStmt:            q.updateBookAgeRatingStmt,
 		updateBookRatingStatsStmt:          q.updateBookRatingStatsStmt,
@@ -3973,6 +4079,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		updateCustomThemeStmt:              q.updateCustomThemeStmt,
 		updateEpisodeDownloadedStmt:        q.updateEpisodeDownloadedStmt,
 		updateFileHashStmt:                 q.updateFileHashStmt,
+		updateFileHashesStmt:               q.updateFileHashesStmt,
+		updateFileKOReaderMD5Stmt:          q.updateFileKOReaderMD5Stmt,
 		updateHighlightNoteStmt:            q.updateHighlightNoteStmt,
 		updateJobScheduleStmt:              q.updateJobScheduleStmt,
 		updateJobStatusStmt:                q.updateJobStatusStmt,
@@ -4005,6 +4113,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		upsertBookTrackerMappingStmt:       q.upsertBookTrackerMappingStmt,
 		upsertBookmarkStmt:                 q.upsertBookmarkStmt,
 		upsertKoboAuthTokenStmt:            q.upsertKoboAuthTokenStmt,
+		upsertKosyncCredentialStmt:         q.upsertKosyncCredentialStmt,
+		upsertKosyncProgressStmt:           q.upsertKosyncProgressStmt,
 		upsertPodcastEpisodeStmt:           q.upsertPodcastEpisodeStmt,
 		upsertReadingProgressStmt:          q.upsertReadingProgressStmt,
 		upsertReadingSessionStmt:           q.upsertReadingSessionStmt,

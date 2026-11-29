@@ -13,7 +13,7 @@ import (
 	"novelhub/internal/dtos/request"
 	"novelhub/internal/dtos/response"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/bookparser/epub"
+	"novelhub/pkg/ebookparse/epub"
 	"novelhub/pkg/jsonx"
 )
 
@@ -122,8 +122,12 @@ func (s *bookService) RepairBookEPUB(ctx context.Context, bookID string, fileID 
 	}
 
 	if s.fileRepo != nil {
-		if hashStr, err := s.fileRepo.HashSHA256(ctx, file.Path); err == nil {
-			_ = s.bookRepo.UpdateBookFileHash(ctx, file.ID, hashStr)
+		hashStr, hashErr := s.fileRepo.HashSHA256(ctx, file.Path)
+		koMD5, _ := s.fileRepo.HashKOReaderMD5(ctx, file.Path)
+		if hashErr == nil {
+			_ = s.bookRepo.UpdateBookFileHashes(ctx, file.ID, hashStr, koMD5)
+		} else if koMD5 != "" {
+			_ = s.bookRepo.UpdateBookFileKOReaderMD5(ctx, file.ID, koMD5)
 		}
 	}
 
@@ -230,8 +234,12 @@ func (s *bookService) ExecuteBatchRepairBooksJob(ctx context.Context, payloadJSO
 				if err := os.Rename(tmpRepaired, f.Path); err == nil {
 					totalRepaired++
 					if s.fileRepo != nil {
-						if hashStr, err := s.fileRepo.HashSHA256(ctx, f.Path); err == nil {
-							_ = s.bookRepo.UpdateBookFileHash(ctx, f.ID, hashStr)
+						hashStr, hashErr := s.fileRepo.HashSHA256(ctx, f.Path)
+						koMD5, _ := s.fileRepo.HashKOReaderMD5(ctx, f.Path)
+						if hashErr == nil {
+							_ = s.bookRepo.UpdateBookFileHashes(ctx, f.ID, hashStr, koMD5)
+						} else if koMD5 != "" {
+							_ = s.bookRepo.UpdateBookFileKOReaderMD5(ctx, f.ID, koMD5)
 						}
 					}
 					_ = s.ExtractMetadata(ctx, book.ID)

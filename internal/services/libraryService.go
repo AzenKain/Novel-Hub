@@ -20,7 +20,7 @@ import (
 	"novelhub/internal/models"
 	"novelhub/internal/repositories"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/convert"
 	"novelhub/pkg/worker"
@@ -45,13 +45,13 @@ type libraryService struct {
 	libraryRepo repositories.LibraryRepository
 	bookRepo    repositories.BookDBRepository
 	fileRepo    repositories.BookFileRepository
-	parsers     bookparser.Registry
+	parsers     ebookparse.Registry
 	permissions PermissionCache
 	settings    SettingsService
 	jobQueue    *worker.Queue
 }
 
-func NewLibraryService(repo repositories.LibraryRepository, bookRepo repositories.BookDBRepository, fileRepo repositories.BookFileRepository, parsers bookparser.Registry, permissions PermissionCache, settings SettingsService, jobQueue *worker.Queue) LibraryService {
+func NewLibraryService(repo repositories.LibraryRepository, bookRepo repositories.BookDBRepository, fileRepo repositories.BookFileRepository, parsers ebookparse.Registry, permissions PermissionCache, settings SettingsService, jobQueue *worker.Queue) LibraryService {
 	return &libraryService{
 		libraryRepo: repo,
 		bookRepo:    bookRepo,
@@ -227,7 +227,7 @@ func (s *libraryService) UploadFiles(ctx context.Context, libraryID string, file
 	successCount := 0
 	pendingJobs := make([]worker.Job, 0, len(files))
 	for _, file := range files {
-		if !bookparser.IsAllowedBookFormat(file.Filename) {
+		if !ebookparse.IsAllowedBookFormat(file.Filename) {
 			log.Warn().Str("file", file.Filename).Msg("skipped upload of unsupported file format")
 			continue
 		}
@@ -273,13 +273,14 @@ func (s *libraryService) UploadFiles(ctx context.Context, libraryID string, file
 		fileID := uuid.Must(uuid.NewV7()).String()
 		state := "managed"
 		err = s.bookRepo.CreateBookWithFile(ctx, book, &sqlc.CreateBookFileParams{
-			ID:        fileID,
-			BookID:    bookID,
-			Path:      saved.Path,
-			Format:    saved.Format,
-			SizeBytes: saved.SizeBytes,
-			ModTime:   saved.ModTime,
-			State:     convert.StrPtrToNullString(&state),
+			ID:          fileID,
+			BookID:      bookID,
+			Path:        saved.Path,
+			Format:      saved.Format,
+			SizeBytes:   saved.SizeBytes,
+			ModTime:     saved.ModTime,
+			KoreaderMd5: convert.StrPtrToNullString(&saved.KOReaderMD5),
+			State:       convert.StrPtrToNullString(&state),
 		})
 		if err != nil {
 			_ = s.fileRepo.RemoveBookDir(ctx, bookID)
@@ -316,7 +317,7 @@ func (s *libraryService) ProcessSingleLocalFile(ctx context.Context, libraryID s
 	if _, err := s.libraryRepo.GetLibrary(ctx, libraryID); err != nil {
 		return err
 	}
-	if !bookparser.IsAllowedBookFormat(filename) {
+	if !ebookparse.IsAllowedBookFormat(filename) {
 		return apperrors.New(apperrors.ErrBadRequest, "Unsupported file format")
 	}
 
@@ -358,13 +359,14 @@ func (s *libraryService) ProcessSingleLocalFile(ctx context.Context, libraryID s
 	fileID := uuid.Must(uuid.NewV7()).String()
 	state := "managed"
 	err = s.bookRepo.CreateBookWithFile(ctx, book, &sqlc.CreateBookFileParams{
-		ID:        fileID,
-		BookID:    bookID,
-		Path:      saved.Path,
-		Format:    saved.Format,
-		SizeBytes: saved.SizeBytes,
-		ModTime:   saved.ModTime,
-		State:     convert.StrPtrToNullString(&state),
+		ID:          fileID,
+		BookID:      bookID,
+		Path:        saved.Path,
+		Format:      saved.Format,
+		SizeBytes:   saved.SizeBytes,
+		ModTime:     saved.ModTime,
+		KoreaderMd5: convert.StrPtrToNullString(&saved.KOReaderMD5),
+		State:       convert.StrPtrToNullString(&state),
 	})
 	if err != nil {
 		_ = s.fileRepo.RemoveBookDir(ctx, bookID)

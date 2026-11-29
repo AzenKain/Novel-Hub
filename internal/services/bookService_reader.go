@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 
 	nethtml "golang.org/x/net/html"
 )
@@ -25,7 +25,7 @@ func fileChapterIndex(fileID string, chapterID string) (int, bool) {
 
 func rawFileReaderHTML(bookID string, fileID string, filePath string) string {
 	sourceURL := `/api/v1/reader/` + url.PathEscape(bookID) + `/file?file_id=` + url.QueryEscape(fileID)
-	title := html.EscapeString(bookparser.TitleFromPath(filePath))
+	title := html.EscapeString(ebookparse.TitleFromPath(filePath))
 	return `<div class="novelhub-raw-reader" style="width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden;"><iframe title="` + title + `" src="` + sourceURL + `" style="width: 100%; height: 100%; border: 0; background: #fff;" loading="eager"></iframe></div>`
 }
 

@@ -14,7 +14,7 @@ import (
 	"novelhub/internal/dtos/request"
 	"novelhub/internal/dtos/response"
 	"novelhub/internal/repositories"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/database"
@@ -69,7 +69,7 @@ func setupOPDSFullTestEnv(t *testing.T) (OPDSService, *sql.DB, *response.JWTClai
 		t.Fatalf("failed to load permissions: %v", err)
 	}
 	settingsService := NewSettingsService(settingsRepo, database.NewTxManager(db), permissionCache)
-	bookService := NewBookService(bookRepo, nil, nil, nil, bookparser.NewRegistry(), database.NewTxManager(db), settingsService, permissionCache, nil, nil)
+	bookService := NewBookService(bookRepo, nil, nil, nil, ebookparse.NewRegistry(), database.NewTxManager(db), settingsService, permissionCache, nil, nil)
 	libraryRepo := repositories.NewLibraryRepository(db, ramCache)
 	libraryService := NewLibraryService(libraryRepo, bookRepo, nil, nil, permissionCache, settingsService, nil)
 	metadataService := NewMetadataService(bookRepo, libraryService)

@@ -38,9 +38,25 @@ UPDATE book_files
 SET hash = ?, updated_at = CURRENT_TIMESTAMP
 WHERE id = ?;
 
+-- name: UpdateFileKOReaderMD5 :exec
+UPDATE book_files
+SET koreader_md5 = ?, updated_at = CURRENT_TIMESTAMP
+WHERE id = ?;
+
+-- name: UpdateFileHashes :exec
+UPDATE book_files
+SET hash = ?, koreader_md5 = ?, updated_at = CURRENT_TIMESTAMP
+WHERE id = ?;
+
 -- name: ListAllFiles :many
 SELECT id, path, book_id
 FROM book_files
+LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
+
+-- name: ListFilesMissingKOReaderMD5 :many
+SELECT id, book_id, path
+FROM book_files
+WHERE koreader_md5 IS NULL OR koreader_md5 = ''
 LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 
 -- name: DeleteFile :exec
@@ -61,10 +77,16 @@ WHERE chapter_id LIKE CAST(sqlc.arg('old_file_id') AS TEXT) || ':%';
 SELECT COUNT(*) FROM book_files WHERE book_id = ?;
 
 -- name: GetBookFileById :one
-SELECT id, book_id, path, format, size_bytes, mod_time, hash, state, created_at, updated_at FROM book_files WHERE id = ? LIMIT 1;
+SELECT id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at FROM book_files WHERE id = ? LIMIT 1;
+
+-- name: GetBookFileByKOReaderMD5 :one
+SELECT id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at FROM book_files
+WHERE koreader_md5 = ?
+ORDER BY created_at ASC
+LIMIT 1;
 
 -- name: GetFilesByBookIDs :many
-SELECT id, book_id, path, format, size_bytes, mod_time, hash, state, created_at, updated_at FROM book_files
+SELECT id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at FROM book_files
 WHERE book_id IN (sqlc.slice('book_ids'))
 ORDER BY
     CASE WHEN LOWER(format) = 'epub' THEN 0 ELSE 1 END,

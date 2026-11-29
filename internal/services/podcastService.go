@@ -553,13 +553,14 @@ func (s *podcastService) ExecutePodcastDownloadJob(ctx context.Context, payloadJ
 		Status:      "processing",
 	}
 	err = s.bookRepo.CreateBookWithFile(ctx, book, &sqlc.CreateBookFileParams{
-		ID:        fileID,
-		BookID:    bookID,
-		Path:      saved.Path,
-		Format:    saved.Format,
-		SizeBytes: saved.SizeBytes,
-		ModTime:   saved.ModTime,
-		State:     convert.StrPtrToNullString(&state),
+		ID:          fileID,
+		BookID:      bookID,
+		Path:        saved.Path,
+		Format:      saved.Format,
+		SizeBytes:   saved.SizeBytes,
+		ModTime:     saved.ModTime,
+		KoreaderMd5: convert.StrPtrToNullString(&saved.KOReaderMD5),
+		State:       convert.StrPtrToNullString(&state),
 	})
 	if err != nil {
 		_ = s.fileRepo.RemoveBookDir(ctx, bookID)

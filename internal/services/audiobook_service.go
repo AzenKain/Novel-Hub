@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"net/http"
@@ -253,12 +254,13 @@ func (s *audiobookService) ExecuteMergeAudioJob(ctx context.Context, payloadJSON
 	}
 
 	fileParams := &sqlc.CreateBookFileParams{
-		ID:        uuid.Must(uuid.NewV7()).String(),
-		BookID:    newBookID,
-		Path:      saved.Path,
-		Format:    "m4b",
-		SizeBytes: saved.SizeBytes,
-		ModTime:   saved.ModTime,
+		ID:          uuid.Must(uuid.NewV7()).String(),
+		BookID:      newBookID,
+		Path:        saved.Path,
+		Format:      "m4b",
+		SizeBytes:   saved.SizeBytes,
+		ModTime:     saved.ModTime,
+		KoreaderMd5: sql.NullString{String: saved.KOReaderMD5, Valid: saved.KOReaderMD5 != ""},
 	}
 
 	return s.bookRepo.CreateBookWithFile(ctx, newBook, fileParams)

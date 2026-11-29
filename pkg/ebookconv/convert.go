@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 )
 
 // SupportedTargets lists the output formats the pure-Go converters can write.
@@ -18,8 +18,8 @@ type Image struct {
 }
 
 // Convert parses `path` via the registry and writes it as `target`.
-func Convert(reg bookparser.Registry, format string, path string, target string) ([]byte, error) {
-	target = bookparser.NormalizeFormat(target)
+func Convert(reg ebookparse.Registry, format string, path string, target string) ([]byte, error) {
+	target = ebookparse.NormalizeFormat(target)
 	if !IsTargetSupported(target) {
 		return nil, fmt.Errorf("target format %q is not supported (supported: %s)", target, strings.Join(SupportedTargets, ", "))
 	}
@@ -30,7 +30,7 @@ func Convert(reg bookparser.Registry, format string, path string, target string)
 	if err != nil {
 		return nil, err
 	}
-	if bookparser.NormalizeFormat(format) == target {
+	if ebookparse.NormalizeFormat(format) == target {
 		return nil, fmt.Errorf("source and target format are the same (%q)", target)
 	}
 	book, err := parser.ParseBook(path)
@@ -61,14 +61,14 @@ func Convert(reg bookparser.Registry, format string, path string, target string)
 
 func IsTargetSupported(target string) bool {
 	for _, t := range SupportedTargets {
-		if t == bookparser.NormalizeFormat(target) {
+		if t == ebookparse.NormalizeFormat(target) {
 			return true
 		}
 	}
 	return false
 }
 
-func collectImages(parser bookparser.Parser, path string) []Image {
+func collectImages(parser ebookparse.Parser, path string) []Image {
 	names, err := parser.ListImages(path)
 	if err != nil {
 		return nil

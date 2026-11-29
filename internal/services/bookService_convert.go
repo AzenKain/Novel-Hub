@@ -13,7 +13,7 @@ import (
 	"novelhub/internal/dtos/request"
 	"novelhub/internal/gen/sqlc"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/ebookconv"
 	"novelhub/pkg/jsonx"
 	"novelhub/pkg/worker"
@@ -28,7 +28,7 @@ type convertBookPayload struct {
 }
 
 func (s *bookService) ConvertBook(ctx context.Context, bookID string, fileID string, targetFormat string) (string, error) {
-	target := bookparser.NormalizeFormat(targetFormat)
+	target := ebookparse.NormalizeFormat(targetFormat)
 	if !ebookconv.IsTargetSupported(target) {
 		return "", apperrors.New(apperrors.ErrBadRequest, "target format not supported")
 	}
@@ -39,7 +39,7 @@ func (s *bookService) ConvertBook(ctx context.Context, bookID string, fileID str
 	if file.BookID != bookID {
 		return "", apperrors.New(apperrors.ErrBadRequest, "source file does not belong to this book")
 	}
-	if bookparser.NormalizeFormat(file.Format) == target {
+	if ebookparse.NormalizeFormat(file.Format) == target {
 		return "", apperrors.New(apperrors.ErrBadRequest, "source and target format are the same")
 	}
 
@@ -63,7 +63,7 @@ func (s *bookService) ExecuteConvertBookJob(ctx context.Context, payloadJSON str
 	if err := jsonx.UnmarshalString(payloadJSON, &payload); err != nil {
 		return apperrors.New(apperrors.ErrBadRequest, "Invalid convert job payload")
 	}
-	target := bookparser.NormalizeFormat(payload.TargetFormat)
+	target := ebookparse.NormalizeFormat(payload.TargetFormat)
 	if !ebookconv.IsTargetSupported(target) {
 		return apperrors.New(apperrors.ErrBadRequest, "target format not supported")
 	}
@@ -98,7 +98,7 @@ func (s *bookService) ExecuteConvertBookJob(ctx context.Context, payloadJSON str
 	existingFiles, err := s.bookRepo.GetFilesByBookId(ctx, payload.BookID)
 	if err == nil {
 		for _, f := range existingFiles {
-			if f != nil && bookparser.NormalizeFormat(f.Format) == target {
+			if f != nil && ebookparse.NormalizeFormat(f.Format) == target {
 				if delErr := s.DeleteBookFile(ctx, f.ID); delErr != nil {
 					log.Warn().Err(delErr).Str("book_id", payload.BookID).Str("file_id", f.ID).Msg("failed to delete duplicate book file during conversion")
 				}
@@ -120,14 +120,15 @@ func (s *bookService) ExecuteConvertBookJob(ctx context.Context, payloadJSON str
 	}
 
 	return s.bookRepo.UpsertBookFile(ctx, sqlc.UpsertBookFileParams{
-		ID:        uuid.Must(uuid.NewV7()).String(),
-		BookID:    payload.BookID,
-		Path:      saved.Path,
-		Format:    target,
-		SizeBytes: saved.SizeBytes,
-		ModTime:   saved.ModTime,
-		Hash:      sql.NullString{},
-		State:     sql.NullString{},
+		ID:          uuid.Must(uuid.NewV7()).String(),
+		BookID:      payload.BookID,
+		Path:        saved.Path,
+		Format:      target,
+		SizeBytes:   saved.SizeBytes,
+		ModTime:     saved.ModTime,
+		Hash:        sql.NullString{},
+		KoreaderMd5: sql.NullString{String: saved.KOReaderMD5, Valid: saved.KOReaderMD5 != ""},
+		State:       sql.NullString{},
 	})
 }
 

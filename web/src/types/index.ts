@@ -7,6 +7,7 @@ export * from "./library";
 export * from "./tracker";
 export * from "./audiobook";
 export * from "./kobo";
+export * from "./koreader";
 export * from "./device";
 export * from "./readList";
 export * from "./ageRating";

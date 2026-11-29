@@ -3,12 +3,15 @@ package repositories
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"novelhub/internal/gen/sqlc"
 	"novelhub/internal/models"
+	"novelhub/pkg/apperrors"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/jsonx"
+	"novelhub/pkg/localfs"
 )
 
 func (r *bookDBRepository) CreateBookFile(ctx context.Context, params sqlc.CreateBookFileParams) error {
@@ -26,6 +29,7 @@ func (r *bookDBRepository) CreateBookFile(ctx context.Context, params sqlc.Creat
 		)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
@@ -48,6 +52,7 @@ func (r *bookDBRepository) UpsertBookFile(ctx context.Context, params sqlc.Upser
 		)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
@@ -289,8 +294,118 @@ func (r *bookDBRepository) UpdateBookFileHash(ctx context.Context, id string, ha
 		}
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
 	}
 	return nil
+}
+
+func (r *bookDBRepository) GetBookFileByKOReaderMD5(ctx context.Context, md5Hash string) (*models.BookFileEntity, error) {
+	key := cache.BuildKey("book_file", "koreader_md5", md5Hash)
+	if r.c != nil && !r.inTx {
+		var file models.BookFileEntity
+		if err := r.c.Get(ctx, key, &file); err == nil {
+			return &file, nil
+		}
+	}
+
+	v, err, _ := r.sfg.Do(key, func() (any, error) {
+		file, err := r.queries.GetBookFileByKOReaderMD5(ctx, sql.NullString{String: md5Hash, Valid: md5Hash != ""})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, apperrors.New(apperrors.ErrNotFound, "Book file not found")
+			}
+			return nil, err
+		}
+		result := (&models.BookFileEntity{}).FromSqlc(file)
+		if r.c != nil && !r.inTx {
+			_ = r.c.Set(ctx, key, result, constants.NormalCacheDuration)
+			_ = r.c.Set(ctx, cache.BuildKey("book_file", "id", result.ID), result, constants.NormalCacheDuration)
+		}
+		return result, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*models.BookFileEntity), nil
+}
+
+func (r *bookDBRepository) UpdateBookFileKOReaderMD5(ctx context.Context, id string, koreaderMD5 string) error {
+	file, preErr := r.queries.GetBookFileById(ctx, id)
+	if err := r.queries.UpdateFileKOReaderMD5(ctx, sqlc.UpdateFileKOReaderMD5Params{
+		KoreaderMd5: sql.NullString{String: koreaderMD5, Valid: koreaderMD5 != ""},
+		ID:          id,
+	}); err != nil {
+		return err
+	}
+	if r.c != nil {
+		if preErr == nil && file.ID != "" {
+			_ = r.c.Del(
+				ctx,
+				cache.BuildKey("book_file", "id", file.ID),
+				cache.BuildKey("book_file", "book", file.BookID),
+				cache.BuildKey("book_file", "count", file.BookID),
+				cache.BuildKey("book", "id", file.BookID),
+			)
+		} else {
+			_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileNamespacePattern)
+		}
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
+	}
+	return nil
+}
+
+func (r *bookDBRepository) UpdateBookFileHashes(ctx context.Context, id string, sha256Hash string, koreaderMD5 string) error {
+	file, preErr := r.queries.GetBookFileById(ctx, id)
+	if err := r.queries.UpdateFileHashes(ctx, sqlc.UpdateFileHashesParams{
+		Hash:        sql.NullString{String: sha256Hash, Valid: sha256Hash != ""},
+		KoreaderMd5: sql.NullString{String: koreaderMD5, Valid: koreaderMD5 != ""},
+		ID:          id,
+	}); err != nil {
+		return err
+	}
+	if r.c != nil {
+		if preErr == nil && file.ID != "" {
+			_ = r.c.Del(
+				ctx,
+				cache.BuildKey("book_file", "id", file.ID),
+				cache.BuildKey("book_file", "book", file.BookID),
+				cache.BuildKey("book_file", "count", file.BookID),
+				cache.BuildKey("book", "id", file.BookID),
+			)
+		} else {
+			_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileNamespacePattern)
+		}
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
+	}
+	return nil
+}
+
+func (r *bookDBRepository) ListFilesMissingKOReaderMD5(ctx context.Context, limit, offset int64) ([]*models.FileRefEntity, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	rows, err := r.queries.ListFilesMissingKOReaderMD5(ctx, sqlc.ListFilesMissingKOReaderMD5Params{
+		Limit:  limit,
+		Offset: offset,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*models.FileRefEntity, len(rows))
+	for i, row := range rows {
+		out[i] = &models.FileRefEntity{
+			ID:     row.ID,
+			Path:   localfs.ResolveBookFilePath(row.BookID, row.Path),
+			BookID: row.BookID,
+		}
+	}
+	return out, nil
 }
 
 func (r *bookDBRepository) GetDuplicateFiles(ctx context.Context, limit, offset int64) ([]*models.DuplicateFileEntity, error) {
@@ -374,6 +489,7 @@ func (r *bookDBRepository) DeleteFile(ctx context.Context, id string) error {
 		}
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
 		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)

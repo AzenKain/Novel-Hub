@@ -17,8 +17,8 @@ import (
 
 	"novelhub/internal/dtos/request"
 	"novelhub/internal/repositories"
-	"novelhub/pkg/bookparser"
-	"novelhub/pkg/bookparser/plain"
+	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/ebookparse/plain"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/database"
 	"novelhub/pkg/worker"
@@ -38,7 +38,7 @@ func newConvertTestService(t *testing.T, booksDir string) (*bookService, *sql.DB
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := bookparser.NewRegistry()
+	reg := ebookparse.NewRegistry()
 	reg.Register(plain.NewParser(), "txt")
 	bookRepo := repositories.NewBookDBRepository(db, cache.NewRamCache())
 	svc := NewBookService(bookRepo, nil, nil, fileRepo, reg, database.NewTxManager(db), nil, nil, nil, nil)

@@ -17,7 +17,7 @@ import (
 	"novelhub/pkg/apperrors"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/constants"
-	"novelhub/pkg/kepub"
+	"novelhub/pkg/ebookconv"
 	"novelhub/pkg/kobo"
 
 	"github.com/google/uuid"
@@ -407,7 +407,7 @@ func (s *koboService) GetBookKePubStream(ctx context.Context, bookID string, cla
 		}
 
 		var buf bytes.Buffer
-		if convertErr := kepub.ConvertEPUBToKePub(file, info.Size(), &buf); convertErr != nil {
+		if convertErr := ebookconv.ConvertEPUBToKePub(file, info.Size(), &buf); convertErr != nil {
 			return nil, apperrors.New(apperrors.ErrInternalError, "Failed to convert book file")
 		}
 

@@ -60,4 +60,7 @@ const (
 	CacheKeySoundscapePattern        = "soundscape:*"
 	CacheKeyCustomFontPattern        = "custom_font:*"
 	CacheKeyCustomThemePattern       = "custom_theme:*"
+	CacheKeyKosyncUserPattern        = "kosync:user:*"
+	CacheKeyKosyncUsernamePattern    = "kosync:username:*"
+	CacheKeyBookFileKOReaderMD5Pattern = "book_file:koreader_md5:*"
 )

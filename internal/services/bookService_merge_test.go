@@ -12,7 +12,7 @@ import (
 
 	"novelhub/internal/gen/sqlc"
 	"novelhub/internal/repositories"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/database"
 )
@@ -94,7 +94,7 @@ func TestMergeBooks(t *testing.T) {
 
 	c := cache.NewRamCache()
 	bookRepo := repositories.NewBookDBRepository(db, c)
-	bookService := NewBookService(bookRepo, nil, nil, fileRepo, bookparser.NewRegistry(), database.NewTxManager(db), nil, nil, nil, nil)
+	bookService := NewBookService(bookRepo, nil, nil, fileRepo, ebookparse.NewRegistry(), database.NewTxManager(db), nil, nil, nil, nil)
 
 	if err := bookRepo.CreateBookFile(context.Background(), sqlc.CreateBookFileParams{
 		ID: "bf-1", BookID: "src-1", Path: saved.Path, Format: "epub",
@@ -165,7 +165,7 @@ func TestMergeBooksSelfMergeRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bookService := NewBookService(bookRepo, nil, nil, fileRepo, bookparser.NewRegistry(), database.NewTxManager(db), nil, nil, nil, nil)
+	bookService := NewBookService(bookRepo, nil, nil, fileRepo, ebookparse.NewRegistry(), database.NewTxManager(db), nil, nil, nil, nil)
 	if err := bookService.MergeBooks(context.Background(), "same", "same"); err == nil {
 		t.Error("self-merge should be rejected")
 	}

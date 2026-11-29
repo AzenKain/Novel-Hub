@@ -21,7 +21,7 @@ import (
 	"novelhub/internal/models"
 	"novelhub/internal/repositories"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/convert"
@@ -101,7 +101,7 @@ type bookService struct {
 	featureRepo    repositories.FeatureRepository
 	libraryRepo    repositories.LibraryRepository
 	fileRepo       repositories.BookFileRepository
-	parsers        bookparser.Registry
+	parsers        ebookparse.Registry
 	txManager      database.TxManager
 	settings       SettingsService
 	permissions    PermissionCache
@@ -110,7 +110,7 @@ type bookService struct {
 	assetCache     cache.ByteCache
 }
 
-func NewBookService(repo repositories.BookDBRepository, featureRepo repositories.FeatureRepository, libraryRepo repositories.LibraryRepository, fileRepo repositories.BookFileRepository, parsers bookparser.Registry, txManager database.TxManager, settings SettingsService, permissions PermissionCache, jobQueue *worker.Queue, assetCache cache.ByteCache) BookService {
+func NewBookService(repo repositories.BookDBRepository, featureRepo repositories.FeatureRepository, libraryRepo repositories.LibraryRepository, fileRepo repositories.BookFileRepository, parsers ebookparse.Registry, txManager database.TxManager, settings SettingsService, permissions PermissionCache, jobQueue *worker.Queue, assetCache cache.ByteCache) BookService {
 	return &bookService{
 		bookRepo:    repo,
 		featureRepo: featureRepo,
@@ -511,7 +511,7 @@ func (s *bookService) isReadableFile(file *models.BookFileEntity) bool {
 	return s.parsers.HasPath(file.Path)
 }
 
-func (s *bookService) parserForFile(file *models.BookFileEntity) (bookparser.Parser, error) {
+func (s *bookService) parserForFile(file *models.BookFileEntity) (ebookparse.Parser, error) {
 	if file == nil {
 		return nil, fmt.Errorf("book file is nil")
 	}
@@ -519,7 +519,7 @@ func (s *bookService) parserForFile(file *models.BookFileEntity) (bookparser.Par
 }
 
 func isAllowedBookFormat(ext string) bool {
-	return bookparser.IsAllowedBookFormat(ext)
+	return ebookparse.IsAllowedBookFormat(ext)
 }
 
 func (s *bookService) ExtractMetadata(ctx context.Context, bookID string) error {
@@ -538,7 +538,7 @@ func (s *bookService) ExtractMetadata(ctx context.Context, bookID string) error 
 
 	file := s.preferReadableFile(files)
 	filePath := file.Path
-	meta := &bookparser.BookMetadata{}
+	meta := &ebookparse.BookMetadata{}
 	parser, parserErr := s.parserForFile(file)
 	if parserErr == nil {
 		parsed, err := parser.ParseMetadata(filePath)
@@ -583,7 +583,7 @@ func (s *bookService) ExtractMetadata(ctx context.Context, bookID string) error 
 		}
 	}
 
-	var spine []bookparser.ChapterData
+	var spine []ebookparse.ChapterData
 	if parserErr == nil {
 		if parsed, err := parser.ParseSpine(filePath); err == nil {
 			spine = parsed
@@ -656,7 +656,7 @@ func (s *bookService) ExtractMetadata(ctx context.Context, bookID string) error 
 	return nil
 }
 
-func (s *bookService) syncParsedMetadata(ctx context.Context, repo repositories.BookDBRepository, bookID string, meta *bookparser.BookMetadata) error {
+func (s *bookService) syncParsedMetadata(ctx context.Context, repo repositories.BookDBRepository, bookID string, meta *ebookparse.BookMetadata) error {
 	if meta == nil {
 		return nil
 	}
@@ -877,7 +877,7 @@ func (s *bookService) UpdateMetadata(ctx context.Context, bookID string, req *re
 		return err
 	}
 
-	if err := s.syncParsedMetadata(ctx, txRepo, book.ID, &bookparser.BookMetadata{
+	if err := s.syncParsedMetadata(ctx, txRepo, book.ID, &ebookparse.BookMetadata{
 		Series:      req.Series,
 		SeriesIndex: req.SeriesIndex,
 		Publisher:   req.Publisher,
@@ -892,7 +892,7 @@ func (s *bookService) UpdateMetadata(ctx context.Context, bookID string, req *re
 	}
 	txRepo.FlushCache(ctx)
 
-	meta := &bookparser.BookMetadata{
+	meta := &ebookparse.BookMetadata{
 		Title:       req.Title,
 		Author:      req.Author,
 		Description: req.Description,
@@ -1057,7 +1057,7 @@ func (s *bookService) GetChapterHTML(ctx context.Context, bookID string, chapter
 		return "", apperrors.New(apperrors.ErrNotFound, "Chapter not found")
 	}
 
-	if contentPath == bookparser.RawFileContentPath {
+	if contentPath == ebookparse.RawFileContentPath {
 		return rawFileReaderHTML(bookID, file.ID, file.Path), nil
 	}
 

@@ -21,7 +21,7 @@ import (
 	"golang.org/x/image/font/sfnt"
 	"golang.org/x/image/math/fixed"
 
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 )
 
 //go:embed fonts/LiberationSans-Regular.ttf
@@ -62,7 +62,7 @@ type pdfImage struct {
 	alpha  []byte
 }
 
-func writePDF(book *bookparser.BookData, images []Image) ([]byte, error) {
+func writePDF(book *ebookparse.BookData, images []Image) ([]byte, error) {
 	f, err := sfnt.Parse(embeddedPDFFont)
 	if err != nil {
 		return nil, fmt.Errorf("parse embedded pdf font: %w", err)
@@ -145,7 +145,7 @@ func (w *pdfWriter) wrap(text string, size int) []string {
 	return out
 }
 
-func (w *pdfWriter) render(book *bookparser.BookData, images []Image) ([]byte, error) {
+func (w *pdfWriter) render(book *ebookparse.BookData, images []Image) ([]byte, error) {
 	imgs := make([]*pdfImage, 0, len(images))
 	imgByPos := make(map[string]int)
 	for _, img := range images {

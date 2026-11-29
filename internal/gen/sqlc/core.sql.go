@@ -14,22 +14,23 @@ import (
 
 const createBookFile = `-- name: CreateBookFile :one
 INSERT INTO book_files (
-    id, book_id, path, format, size_bytes, mod_time, hash, state
+    id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?, ?, ?
 )
-RETURNING id, book_id, path, format, size_bytes, mod_time, hash, state, created_at, updated_at
+RETURNING id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at
 `
 
 type CreateBookFileParams struct {
-	ID        string         `json:"id"`
-	BookID    string         `json:"book_id"`
-	Path      string         `json:"path"`
-	Format    string         `json:"format"`
-	SizeBytes int64          `json:"size_bytes"`
-	ModTime   time.Time      `json:"mod_time"`
-	Hash      sql.NullString `json:"hash"`
-	State     sql.NullString `json:"state"`
+	ID          string         `json:"id"`
+	BookID      string         `json:"book_id"`
+	Path        string         `json:"path"`
+	Format      string         `json:"format"`
+	SizeBytes   int64          `json:"size_bytes"`
+	ModTime     time.Time      `json:"mod_time"`
+	Hash        sql.NullString `json:"hash"`
+	KoreaderMd5 sql.NullString `json:"koreader_md5"`
+	State       sql.NullString `json:"state"`
 }
 
 func (q *Queries) CreateBookFile(ctx context.Context, arg CreateBookFileParams) (BookFile, error) {
@@ -41,6 +42,7 @@ func (q *Queries) CreateBookFile(ctx context.Context, arg CreateBookFileParams) 
 		arg.SizeBytes,
 		arg.ModTime,
 		arg.Hash,
+		arg.KoreaderMd5,
 		arg.State,
 	)
 	var i BookFile
@@ -52,6 +54,7 @@ func (q *Queries) CreateBookFile(ctx context.Context, arg CreateBookFileParams) 
 		&i.SizeBytes,
 		&i.ModTime,
 		&i.Hash,
+		&i.KoreaderMd5,
 		&i.State,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -136,7 +139,7 @@ func (q *Queries) DeleteLibrary(ctx context.Context, id string) error {
 }
 
 const getBookFileByPath = `-- name: GetBookFileByPath :one
-SELECT id, book_id, path, format, size_bytes, mod_time, hash, state, created_at, updated_at FROM book_files
+SELECT id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at FROM book_files
 WHERE path = ? LIMIT 1
 `
 
@@ -151,6 +154,7 @@ func (q *Queries) GetBookFileByPath(ctx context.Context, path string) (BookFile,
 		&i.SizeBytes,
 		&i.ModTime,
 		&i.Hash,
+		&i.KoreaderMd5,
 		&i.State,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -159,7 +163,7 @@ func (q *Queries) GetBookFileByPath(ctx context.Context, path string) (BookFile,
 }
 
 const getBookFilesByIDs = `-- name: GetBookFilesByIDs :many
-SELECT id, book_id, path, format, size_bytes, mod_time, hash, state, created_at, updated_at FROM book_files WHERE id IN (/*SLICE:ids*/?)
+SELECT id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at FROM book_files WHERE id IN (/*SLICE:ids*/?)
 `
 
 func (q *Queries) GetBookFilesByIDs(ctx context.Context, ids []string) ([]BookFile, error) {
@@ -189,6 +193,7 @@ func (q *Queries) GetBookFilesByIDs(ctx context.Context, ids []string) ([]BookFi
 			&i.SizeBytes,
 			&i.ModTime,
 			&i.Hash,
+			&i.KoreaderMd5,
 			&i.State,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -207,7 +212,7 @@ func (q *Queries) GetBookFilesByIDs(ctx context.Context, ids []string) ([]BookFi
 }
 
 const getFilesByBookId = `-- name: GetFilesByBookId :many
-SELECT id, book_id, path, format, size_bytes, mod_time, hash, state, created_at, updated_at FROM book_files
+SELECT id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at FROM book_files
 WHERE book_id = ?
 ORDER BY
     CASE WHEN LOWER(format) = 'epub' THEN 0 ELSE 1 END,
@@ -231,6 +236,7 @@ func (q *Queries) GetFilesByBookId(ctx context.Context, bookID string) ([]BookFi
 			&i.SizeBytes,
 			&i.ModTime,
 			&i.Hash,
+			&i.KoreaderMd5,
 			&i.State,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -615,28 +621,30 @@ func (q *Queries) UpdateLibrary(ctx context.Context, arg UpdateLibraryParams) (L
 
 const upsertBookFile = `-- name: UpsertBookFile :one
 INSERT INTO book_files (
-    id, book_id, path, format, size_bytes, mod_time, hash, state
+    id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state
 ) VALUES (
-    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
 )
 ON CONFLICT(path) DO UPDATE SET
     size_bytes = excluded.size_bytes,
     mod_time = excluded.mod_time,
     hash = excluded.hash,
+    koreader_md5 = COALESCE(excluded.koreader_md5, book_files.koreader_md5),
     state = excluded.state,
     updated_at = CURRENT_TIMESTAMP
-RETURNING id, book_id, path, format, size_bytes, mod_time, hash, state, created_at, updated_at
+RETURNING id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at
 `
 
 type UpsertBookFileParams struct {
-	ID        string         `json:"id"`
-	BookID    string         `json:"book_id"`
-	Path      string         `json:"path"`
-	Format    string         `json:"format"`
-	SizeBytes int64          `json:"size_bytes"`
-	ModTime   time.Time      `json:"mod_time"`
-	Hash      sql.NullString `json:"hash"`
-	State     sql.NullString `json:"state"`
+	ID          string         `json:"id"`
+	BookID      string         `json:"book_id"`
+	Path        string         `json:"path"`
+	Format      string         `json:"format"`
+	SizeBytes   int64          `json:"size_bytes"`
+	ModTime     time.Time      `json:"mod_time"`
+	Hash        sql.NullString `json:"hash"`
+	KoreaderMd5 sql.NullString `json:"koreader_md5"`
+	State       sql.NullString `json:"state"`
 }
 
 func (q *Queries) UpsertBookFile(ctx context.Context, arg UpsertBookFileParams) (BookFile, error) {
@@ -648,6 +656,7 @@ func (q *Queries) UpsertBookFile(ctx context.Context, arg UpsertBookFileParams) 
 		arg.SizeBytes,
 		arg.ModTime,
 		arg.Hash,
+		arg.KoreaderMd5,
 		arg.State,
 	)
 	var i BookFile
@@ -659,6 +668,7 @@ func (q *Queries) UpsertBookFile(ctx context.Context, arg UpsertBookFileParams) 
 		&i.SizeBytes,
 		&i.ModTime,
 		&i.Hash,
+		&i.KoreaderMd5,
 		&i.State,
 		&i.CreatedAt,
 		&i.UpdatedAt,

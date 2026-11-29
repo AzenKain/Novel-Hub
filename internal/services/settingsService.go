@@ -20,7 +20,7 @@ import (
 	"novelhub/internal/models"
 	"novelhub/internal/repositories"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/crypto"
@@ -825,7 +825,7 @@ func (s *settingsService) SaveAsset(ctx context.Context, target string, fileData
 	}
 
 	if len(fileData) > 0 {
-		ext, err := bookparser.ValidateImage(fileData, limit)
+		ext, err := ebookparse.ValidateImage(fileData, limit)
 		if err != nil {
 			return "", apperrors.New(apperrors.ErrBadRequest, "Invalid image")
 		}
@@ -864,7 +864,7 @@ func (s *settingsService) SaveAsset(ctx context.Context, target string, fileData
 		if err != nil {
 			return "", apperrors.New(apperrors.ErrInternalError, "Failed to read downloaded asset")
 		}
-		ext, err := bookparser.ValidateImage(data, limit)
+		ext, err := ebookparse.ValidateImage(data, limit)
 		if err != nil {
 			return "", apperrors.New(apperrors.ErrBadRequest, "Downloaded asset is not a valid image")
 		}

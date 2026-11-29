@@ -9,16 +9,16 @@ import (
 	"strings"
 	"testing"
 
-	"novelhub/pkg/bookparser"
-	"novelhub/pkg/bookparser/comic"
-	"novelhub/pkg/bookparser/epub"
-	"novelhub/pkg/bookparser/fb2"
-	"novelhub/pkg/bookparser/plain"
+	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/ebookparse/comic"
+	"novelhub/pkg/ebookparse/epub"
+	"novelhub/pkg/ebookparse/fb2"
+	"novelhub/pkg/ebookparse/plain"
 )
 
-func testRegistry(t *testing.T) bookparser.Registry {
+func testRegistry(t *testing.T) ebookparse.Registry {
 	t.Helper()
-	reg := bookparser.NewRegistry()
+	reg := ebookparse.NewRegistry()
 	reg.Register(epub.NewParser(), "epub")
 	reg.Register(plain.NewParser(), "txt")
 	reg.Register(fb2.NewParser(), "fb2")
@@ -145,7 +145,7 @@ func zipEntries(t *testing.T, data []byte) map[string][]byte {
 	return out
 }
 
-func convert(t *testing.T, reg bookparser.Registry, format, path, target string) []byte {
+func convert(t *testing.T, reg ebookparse.Registry, format, path, target string) []byte {
 	t.Helper()
 	out, err := Convert(reg, format, path, target)
 	if err != nil {

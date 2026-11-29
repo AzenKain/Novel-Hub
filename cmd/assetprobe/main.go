@@ -6,20 +6,20 @@ import (
 	"regexp"
 	"strings"
 
-	"novelhub/pkg/bookparser/comic"
-	docparser "novelhub/pkg/bookparser/doc"
-	"novelhub/pkg/bookparser/docx"
-	"novelhub/pkg/bookparser/mobi"
-	"novelhub/pkg/bookparser/odt"
-	"novelhub/pkg/bookparser/presentation"
-	"novelhub/pkg/bookparser/rtf"
+	"novelhub/pkg/ebookparse/comic"
+	docparser "novelhub/pkg/ebookparse/doc"
+	"novelhub/pkg/ebookparse/docx"
+	"novelhub/pkg/ebookparse/mobi"
+	"novelhub/pkg/ebookparse/odt"
+	"novelhub/pkg/ebookparse/presentation"
+	"novelhub/pkg/ebookparse/rtf"
 
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 )
 
 var imgRe = regexp.MustCompile(`<img\b[^>]*>`)
 
-func dump(name, path string, p bookparser.Parser) {
+func dump(name, path string, p ebookparse.Parser) {
 	spine, err := p.ParseSpine(path)
 	if err != nil {
 		fmt.Println("ParseSpine error:", err)

@@ -11,7 +11,7 @@ import (
 	"novelhub/internal/dtos/request"
 	"novelhub/internal/dtos/response"
 	"novelhub/internal/repositories"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/database"
@@ -48,7 +48,7 @@ func TestBulkUpdateMetadata(t *testing.T) {
 	bookRepo := repositories.NewBookDBRepository(db, c)
 	txManager := database.NewTxManager(db)
 	settingsService := NewSettingsService(repositories.NewSettingsRepository(db, c), txManager, allowAllPermissions{})
-	bookService := NewBookService(bookRepo, nil, nil, nil, bookparser.NewRegistry(), txManager, settingsService, allowAllPermissions{}, nil, nil)
+	bookService := NewBookService(bookRepo, nil, nil, nil, ebookparse.NewRegistry(), txManager, settingsService, allowAllPermissions{}, nil, nil)
 
 	claims := &response.JWTClaims{
 		UId:   "u-admin",

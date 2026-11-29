@@ -12,6 +12,7 @@ export * from "./uploadService";
 export * from "./webhookService";
 export * from "./trackerService";
 export * from "./koboService";
+export * from "./kosyncService";
 export * from "./deviceService";
 export * from "./readListService";
 export * from "./magicCodeService";

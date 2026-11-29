@@ -10,16 +10,17 @@ import (
 )
 
 type BookFileEntity struct {
-	ID        string    `json:"id"`
-	BookID    string    `json:"book_id"`
-	Path      string    `json:"path"`
-	Format    string    `json:"format"`
-	SizeBytes int64     `json:"size_bytes"`
-	ModTime   time.Time `json:"mod_time"`
-	Hash      *string   `json:"hash"`
-	State     *string   `json:"state"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID          string    `json:"id"`
+	BookID      string    `json:"book_id"`
+	Path        string    `json:"path"`
+	Format      string    `json:"format"`
+	SizeBytes   int64     `json:"size_bytes"`
+	ModTime     time.Time `json:"mod_time"`
+	Hash        *string   `json:"hash"`
+	KOReaderMD5 *string   `json:"koreader_md5,omitempty"`
+	State       *string   `json:"state"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 func (e *BookFileEntity) FromSqlc(res sqlc.BookFile) *BookFileEntity {
@@ -30,6 +31,7 @@ func (e *BookFileEntity) FromSqlc(res sqlc.BookFile) *BookFileEntity {
 	e.SizeBytes = res.SizeBytes
 	e.ModTime = res.ModTime
 	e.Hash = convert.NullStringToStrPtr(res.Hash)
+	e.KOReaderMD5 = convert.NullStringToStrPtr(res.KoreaderMd5)
 	e.State = convert.NullStringToStrPtr(res.State)
 	e.CreatedAt = res.CreatedAt.Time
 	e.UpdatedAt = res.UpdatedAt.Time
@@ -52,16 +54,17 @@ func (e *BookFileEntity) ToResponse() *response.BookFileResponse {
 		return nil
 	}
 	return &response.BookFileResponse{
-		ID:        e.ID,
-		BookID:    e.BookID,
-		Path:      e.Path,
-		Format:    e.Format,
-		SizeBytes: e.SizeBytes,
-		ModTime:   e.ModTime,
-		Hash:      e.Hash,
-		State:     e.State,
-		CreatedAt: e.CreatedAt,
-		UpdatedAt: e.UpdatedAt,
+		ID:          e.ID,
+		BookID:      e.BookID,
+		Path:        e.Path,
+		Format:      e.Format,
+		SizeBytes:   e.SizeBytes,
+		ModTime:     e.ModTime,
+		Hash:        e.Hash,
+		KOReaderMD5: e.KOReaderMD5,
+		State:       e.State,
+		CreatedAt:   e.CreatedAt,
+		UpdatedAt:   e.UpdatedAt,
 	}
 }
 

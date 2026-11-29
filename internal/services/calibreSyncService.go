@@ -12,7 +12,7 @@ import (
 	"novelhub/internal/models"
 	"novelhub/internal/repositories"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/calibre"
 	"novelhub/pkg/config"
 	"novelhub/pkg/convert"
@@ -173,7 +173,7 @@ func (s *calibreSyncService) importCalibreBook(ctx context.Context, libraryID st
 		ext := ".jpg"
 		if s.settings != nil {
 			if pub, err := s.settings.Public(ctx); err == nil && pub != nil && pub.EnableWebpCover {
-				if webpData, ok, err := bookparser.ConvertToWebP(cover); err == nil && ok {
+				if webpData, ok, err := ebookparse.ConvertToWebP(cover); err == nil && ok {
 					cover = webpData
 					ext = ".webp"
 				}
@@ -217,14 +217,15 @@ func (s *calibreSyncService) importCalibreBook(ctx context.Context, libraryID st
 		hash, _ := s.fileRepo.HashSHA256(ctx, saved.Path)
 		state := "managed"
 		if err := s.bookRepo.CreateBookFile(ctx, sqlc.CreateBookFileParams{
-			ID:        uuid.Must(uuid.NewV7()).String(),
-			BookID:    bookID,
-			Path:      saved.Path,
-			Format:    saved.Format,
-			SizeBytes: saved.SizeBytes,
-			ModTime:   saved.ModTime,
-			Hash:      convert.StrPtrToNullString(&hash),
-			State:     convert.StrPtrToNullString(&state),
+			ID:          uuid.Must(uuid.NewV7()).String(),
+			BookID:      bookID,
+			Path:        saved.Path,
+			Format:      saved.Format,
+			SizeBytes:   saved.SizeBytes,
+			ModTime:     saved.ModTime,
+			Hash:        convert.StrPtrToNullString(&hash),
+			KoreaderMd5: convert.StrPtrToNullString(&saved.KOReaderMD5),
+			State:       convert.StrPtrToNullString(&state),
 		}); err != nil {
 			committed = false
 			return false

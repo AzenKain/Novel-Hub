@@ -16,17 +16,19 @@ import (
 	"syscall"
 	"time"
 
-	"novelhub/pkg/bookparser"
 	"novelhub/pkg/constants"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/jsonx"
+	"novelhub/pkg/kosync"
 	"novelhub/pkg/localfs"
 )
 
 type SavedBookFile struct {
-	Path      string
-	Format    string
-	SizeBytes int64
-	ModTime   time.Time
+	Path        string
+	Format      string
+	SizeBytes   int64
+	ModTime     time.Time
+	KOReaderMD5 string
 }
 
 type BookFileRepository interface {
@@ -35,6 +37,7 @@ type BookFileRepository interface {
 	SaveCover(ctx context.Context, bookID, ext string, data []byte) (coverURL string, path string, err error)
 	ResolveCoverPath(ctx context.Context, bookID, coverURL string) (string, error)
 	HashSHA256(ctx context.Context, path string) (string, error)
+	HashKOReaderMD5(ctx context.Context, path string) (string, error)
 	Exists(ctx context.Context, path string) bool
 	MoveBookFiles(ctx context.Context, sourceID, targetID string) error
 	RemoveBookDir(ctx context.Context, bookID string) error
@@ -189,11 +192,13 @@ func (r *localBookFileRepository) SaveBook(ctx context.Context, bookID, original
 	if err != nil {
 		return nil, fmt.Errorf("stat saved book file: %w", err)
 	}
+	koMD5, _ := kosync.PartialMD5File(absPath)
 	return &SavedBookFile{
-		Path:      absPath,
-		Format:    strings.TrimPrefix(ext, "."),
-		SizeBytes: info.Size(),
-		ModTime:   info.ModTime(),
+		Path:        absPath,
+		Format:      strings.TrimPrefix(ext, "."),
+		SizeBytes:   info.Size(),
+		ModTime:     info.ModTime(),
+		KOReaderMD5: koMD5,
 	}, nil
 }
 
@@ -229,7 +234,7 @@ func (r *localBookFileRepository) SaveCover(ctx context.Context, bookID, ext str
 	if (strings.EqualFold(ext, ".svg") || strings.EqualFold(ext, "image/svg+xml")) && (bytes.HasPrefix(trimmed, []byte("<svg")) || bytes.HasPrefix(trimmed, []byte("<?xml"))) {
 		ext = ".svg"
 	} else {
-		ext, err = bookparser.ValidateImage(data, constants.HardMaxCoverBytes)
+		ext, err = ebookparse.ValidateImage(data, constants.HardMaxCoverBytes)
 		if err != nil {
 			return "", "", err
 		}
@@ -291,6 +296,29 @@ func (r *localBookFileRepository) HashSHA256(ctx context.Context, path string) (
 		return "", fmt.Errorf("hash book file: %w", err)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (r *localBookFileRepository) HashKOReaderMD5(ctx context.Context, path string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	rel, err := r.relFromBase(path)
+	if err != nil {
+		return "", err
+	}
+	var sum string
+	if err := r.withRoot(func(root *os.Root) error {
+		file, err := root.Open(rel)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		sum, err = kosync.PartialMD5(file)
+		return err
+	}); err != nil {
+		return "", fmt.Errorf("koreader partial md5: %w", err)
+	}
+	return sum, nil
 }
 
 func (r *localBookFileRepository) Exists(ctx context.Context, path string) bool {

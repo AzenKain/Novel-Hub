@@ -8,7 +8,7 @@ import (
 
 	nethtml "golang.org/x/net/html"
 
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 )
 
 const (
@@ -16,7 +16,7 @@ const (
 	mobiHeaderLen     = 232
 )
 
-func writeMOBI(book *bookparser.BookData, images []Image) ([]byte, error) {
+func writeMOBI(book *ebookparse.BookData, images []Image) ([]byte, error) {
 	html := mobiHTML(book, images)
 	compressed := palmDOCCompress(html)
 	title := strings.TrimSpace(fallbackTitle(book))
@@ -96,7 +96,7 @@ func splitRecords(data []byte) [][]byte {
 	return chunks
 }
 
-func mobiHTML(book *bookparser.BookData, images []Image) []byte {
+func mobiHTML(book *ebookparse.BookData, images []Image) []byte {
 	var b strings.Builder
 	b.WriteString("<html><head><title>")
 	b.WriteString(escapeXML(fallbackTitle(book)))
@@ -109,7 +109,7 @@ func mobiHTML(book *bookparser.BookData, images []Image) []byte {
 		b.WriteString("<h1>")
 		b.WriteString(escapeXML(title))
 		b.WriteString("</h1>\n")
-		body := rebaseChapterLinks(ch.Content, ch.ContentPath, book.Chapters, func(c bookparser.ChapterData) string {
+		body := rebaseChapterLinks(ch.Content, ch.ContentPath, book.Chapters, func(c ebookparse.ChapterData) string {
 			return fmt.Sprintf("mobi-section:%d", c.Index)
 		})
 		b.WriteString(demoteMobiHeadings(rebaseImagesToKindle(body, images)))

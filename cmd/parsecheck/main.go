@@ -8,24 +8,24 @@ import (
 	"strings"
 	"time"
 
-	"novelhub/pkg/bookparser"
-	"novelhub/pkg/bookparser/archivebook"
-	"novelhub/pkg/bookparser/audiobook"
-	"novelhub/pkg/bookparser/comic"
-	"novelhub/pkg/bookparser/csv"
-	docparser "novelhub/pkg/bookparser/doc"
-	"novelhub/pkg/bookparser/docx"
-	"novelhub/pkg/bookparser/epub"
-	"novelhub/pkg/bookparser/fb2"
-	"novelhub/pkg/bookparser/htmlfile"
-	"novelhub/pkg/bookparser/mobi"
-	"novelhub/pkg/bookparser/odt"
-	"novelhub/pkg/bookparser/pdf"
-	"novelhub/pkg/bookparser/plain"
-	"novelhub/pkg/bookparser/presentation"
-	"novelhub/pkg/bookparser/rtf"
-	"novelhub/pkg/bookparser/spreadsheet"
-	"novelhub/pkg/bookparser/tex"
+	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/ebookparse/archivebook"
+	"novelhub/pkg/ebookparse/audiobook"
+	"novelhub/pkg/ebookparse/comic"
+	"novelhub/pkg/ebookparse/csv"
+	docparser "novelhub/pkg/ebookparse/doc"
+	"novelhub/pkg/ebookparse/docx"
+	"novelhub/pkg/ebookparse/epub"
+	"novelhub/pkg/ebookparse/fb2"
+	"novelhub/pkg/ebookparse/htmlfile"
+	"novelhub/pkg/ebookparse/mobi"
+	"novelhub/pkg/ebookparse/odt"
+	"novelhub/pkg/ebookparse/pdf"
+	"novelhub/pkg/ebookparse/plain"
+	"novelhub/pkg/ebookparse/presentation"
+	"novelhub/pkg/ebookparse/rtf"
+	"novelhub/pkg/ebookparse/spreadsheet"
+	"novelhub/pkg/ebookparse/tex"
 )
 
 type result struct {
@@ -63,8 +63,8 @@ func main() {
 	}
 }
 
-func newParserRegistry() bookparser.Registry {
-	registry := bookparser.NewRegistry()
+func newParserRegistry() ebookparse.Registry {
+	registry := ebookparse.NewRegistry()
 	registry.Register(epub.NewParser(), "epub", "kepub.epub")
 	registry.Register(plain.NewParser(), "txt", "md", "markdown")
 	registry.Register(htmlfile.NewParser(), "html", "htm")
@@ -91,11 +91,11 @@ func newParserRegistry() bookparser.Registry {
 	return registry
 }
 
-func checkPath(registry bookparser.Registry, path string) (res result) {
+func checkPath(registry ebookparse.Registry, path string) (res result) {
 	start := time.Now()
 	res = result{
 		Path:   filepath.ToSlash(path),
-		Format: bookparser.FormatFromPath(path),
+		Format: ebookparse.FormatFromPath(path),
 		OK:     true,
 	}
 	defer func() {
@@ -132,7 +132,7 @@ func checkPath(registry bookparser.Registry, path string) (res result) {
 	}
 
 	for _, chapter := range spine {
-		if chapter.ContentPath == bookparser.RawFileContentPath {
+		if chapter.ContentPath == ebookparse.RawFileContentPath {
 			res.RawFile = true
 			continue
 		}

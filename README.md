@@ -153,7 +153,6 @@ novelhub/
 │   └── services/        # Domain business logic & multi-format parsers
 ├── pkg/
 │   ├── apperrors/       # Application error definitions
-│   ├── bookparser/      # Format parser engines (EPUB, MOBI, PDF, FB2, etc.)
 │   ├── cache/           # In-memory RAM cache (`theine-go`) & key builders
 │   ├── calibre/         # Calibre metadata.db import engine
 │   ├── config/          # Environment variable access with defaults
@@ -161,8 +160,9 @@ novelhub/
 │   ├── convert/         # ID parsing, null conversion & cursor helpers
 │   ├── crypto/          # AES-256-GCM encryption for stored credentials
 │   ├── database/        # SQLite pragmas, schema apply & TxManager
+│   ├── ebookconv/       # Pure-Go eBook converter & Kobo KePub streaming
+│   ├── ebookparse/      # Format parser engines (EPUB, MOBI, PDF, FB2, etc.)
 │   ├── jsonx/           # High-performance JSON engine (sonic with std fallback)
-│   ├── kepub/           # EPUB to KePub conversion for Kobo devices
 │   ├── kobo/            # Kobo sync protocol types & constants
 │   ├── localfs/         # Path traversal prevention using SafeJoin & filepath.Rel
 │   ├── logging/         # Structured logging with file rotation

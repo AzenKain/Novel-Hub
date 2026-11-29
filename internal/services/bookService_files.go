@@ -78,14 +78,15 @@ func (s *bookService) UploadBookFiles(ctx context.Context, bookID string, files 
 			hashPtr = nil
 		}
 		if err := s.bookRepo.CreateBookFile(ctx, sqlc.CreateBookFileParams{
-			ID:        fileID,
-			BookID:    bookID,
-			Path:      saved.Path,
-			Format:    saved.Format,
-			SizeBytes: saved.SizeBytes,
-			ModTime:   saved.ModTime,
-			Hash:      convert.StrPtrToNullString(hashPtr),
-			State:     convert.StrPtrToNullString(&state),
+			ID:          fileID,
+			BookID:      bookID,
+			Path:        saved.Path,
+			Format:      saved.Format,
+			SizeBytes:   saved.SizeBytes,
+			ModTime:     saved.ModTime,
+			Hash:        convert.StrPtrToNullString(hashPtr),
+			KoreaderMd5: convert.StrPtrToNullString(&saved.KOReaderMD5),
+			State:       convert.StrPtrToNullString(&state),
 		}); err != nil {
 			continue
 		}
@@ -128,14 +129,15 @@ func (s *bookService) ProcessSingleLocalFile(ctx context.Context, bookID string,
 	}
 
 	if err := s.bookRepo.CreateBookFile(ctx, sqlc.CreateBookFileParams{
-		ID:        fileID,
-		BookID:    bookID,
-		Path:      saved.Path,
-		Format:    saved.Format,
-		SizeBytes: saved.SizeBytes,
-		ModTime:   saved.ModTime,
-		Hash:      convert.StrPtrToNullString(hashPtr),
-		State:     convert.StrPtrToNullString(&state),
+		ID:          fileID,
+		BookID:      bookID,
+		Path:        saved.Path,
+		Format:      saved.Format,
+		SizeBytes:   saved.SizeBytes,
+		ModTime:     saved.ModTime,
+		Hash:        convert.StrPtrToNullString(hashPtr),
+		KoreaderMd5: convert.StrPtrToNullString(&saved.KOReaderMD5),
+		State:       convert.StrPtrToNullString(&state),
 	}); err != nil {
 		return err
 	}

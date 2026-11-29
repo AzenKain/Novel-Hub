@@ -12,7 +12,7 @@ import (
 
 	nethtml "golang.org/x/net/html"
 
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 )
 
 func imageLookup(images []Image) map[string]int {
@@ -54,7 +54,7 @@ func splitAuthor(author string) (string, string) {
 	return parts[0], strings.Join(parts[1:], " ")
 }
 
-func fallbackTitle(book *bookparser.BookData) string {
+func fallbackTitle(book *ebookparse.BookData) string {
 	if strings.TrimSpace(book.Metadata.Title) != "" {
 		return strings.TrimSpace(book.Metadata.Title)
 	}

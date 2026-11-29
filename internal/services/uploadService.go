@@ -19,7 +19,7 @@ import (
 	"novelhub/internal/models"
 	"novelhub/internal/repositories"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/jsonx"
@@ -215,7 +215,7 @@ func (s *uploadService) InitUploadSession(ctx context.Context, dto *request.Init
 	if filename == "." || filename == "" {
 		return "", apperrors.New(apperrors.ErrBadRequest, "Invalid filename")
 	}
-	if !bookparser.IsAllowedBookFormat(filename) {
+	if !ebookparse.IsAllowedBookFormat(filename) {
 		return "", apperrors.New(apperrors.ErrBadRequest, "Unsupported file format: only valid book and audiobook files are allowed")
 	}
 
@@ -398,7 +398,7 @@ func (s *uploadService) CommitUpload(ctx context.Context, uploadID string, dto *
 	if dto != nil && ((dto.Target != "" && dto.Target != manifest.Target) || (dto.Filename != "" && filepath.Base(dto.Filename) != manifest.Filename) || (dto.TotalChunks != 0 && dto.TotalChunks != manifest.TotalChunks) || (dto.LibraryID != "" && dto.LibraryID != manifest.TargetID) || (dto.BookID != "" && dto.BookID != manifest.TargetID)) {
 		return apperrors.New(apperrors.ErrBadRequest, "Upload metadata does not match session")
 	}
-	if !bookparser.IsAllowedBookFormat(manifest.Filename) {
+	if !ebookparse.IsAllowedBookFormat(manifest.Filename) {
 		return apperrors.New(apperrors.ErrBadRequest, "Unsupported file format")
 	}
 	if !s.permissions.CanRoles(claims.RoleIDs, claims.Roles, constants.PermBookUpload, map[string]any{"library_id": manifest.LibraryID}) {

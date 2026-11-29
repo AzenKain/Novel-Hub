@@ -13,7 +13,7 @@ import (
 	"novelhub/internal/dtos/request"
 	"novelhub/internal/dtos/response"
 	"novelhub/internal/repositories"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/database"
@@ -44,7 +44,7 @@ func newReadListService(t *testing.T) (ReadListService, *sql.DB, *response.JWTCl
 	bookRepo := repositories.NewBookDBRepository(db, c)
 	txManager := database.NewTxManager(db)
 	settingsService := NewSettingsService(repositories.NewSettingsRepository(db, c), txManager, allowAllPermissions{})
-	bookService := NewBookService(bookRepo, nil, nil, nil, bookparser.NewRegistry(), txManager, settingsService, allowAllPermissions{}, nil, nil)
+	bookService := NewBookService(bookRepo, nil, nil, nil, ebookparse.NewRegistry(), txManager, settingsService, allowAllPermissions{}, nil, nil)
 	svc := NewReadListService(repositories.NewReadListRepository(db, c), bookRepo, bookService, txManager)
 	claims := &response.JWTClaims{UId: "u-1", Roles: []constants.RoleType{constants.RoleTypeAdmin}}
 	return svc, db, claims

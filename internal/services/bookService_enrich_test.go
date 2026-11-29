@@ -13,7 +13,7 @@ import (
 
 	"novelhub/internal/models"
 	"novelhub/internal/repositories"
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/database"
 	"novelhub/pkg/netx"
@@ -148,7 +148,7 @@ func TestAutoEnrichBook_Success(t *testing.T) {
 		t.Fatalf("failed to create test book: %v", err)
 	}
 
-	bookService := NewBookService(bookRepo, nil, nil, nil, bookparser.NewRegistry(), database.NewTxManager(db), settingsService, permissionCache, nil, nil)
+	bookService := NewBookService(bookRepo, nil, nil, nil, ebookparse.NewRegistry(), database.NewTxManager(db), settingsService, permissionCache, nil, nil)
 
 	ctx := context.Background()
 	err = bookService.AutoEnrichBook(ctx, "book-enrich-1")

@@ -14,7 +14,7 @@ import (
 	"novelhub/internal/models"
 	"novelhub/internal/repositories"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/bookparser/comic"
+	"novelhub/pkg/ebookparse/comic"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/database"
 )

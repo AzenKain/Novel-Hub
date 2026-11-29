@@ -16,8 +16,8 @@ import (
 	_ "modernc.org/sqlite"
 
 	"novelhub/internal/repositories"
-	"novelhub/pkg/bookparser"
-	"novelhub/pkg/bookparser/epub"
+	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/ebookparse/epub"
 	"novelhub/pkg/cache"
 	"novelhub/pkg/database"
 )
@@ -40,11 +40,11 @@ func auditDB(tb testing.TB) *sql.DB {
 	return db
 }
 
-func auditBookService(tb testing.TB, db *sql.DB, dataDir string, reg bookparser.Registry) (BookService, repositories.BookDBRepository) {
+func auditBookService(tb testing.TB, db *sql.DB, dataDir string, reg ebookparse.Registry) (BookService, repositories.BookDBRepository) {
 	return auditBookServiceCache(tb, db, dataDir, reg, cache.NewRamCache())
 }
 
-func auditBookServiceCache(tb testing.TB, db *sql.DB, dataDir string, reg bookparser.Registry, ram cache.Cache) (BookService, repositories.BookDBRepository) {
+func auditBookServiceCache(tb testing.TB, db *sql.DB, dataDir string, reg ebookparse.Registry, ram cache.Cache) (BookService, repositories.BookDBRepository) {
 	tb.Helper()
 	bookRepo := repositories.NewBookDBRepository(db, ram)
 	diskRepo, err := repositories.NewBookFileRepository(dataDir)
@@ -198,7 +198,7 @@ func TestAuditExtractMetadataHoldsWriteLockDuringArchiveParse(t *testing.T) {
 					[]byte("cached-book-payload-cached-book-payload"), time.Hour)
 			}
 
-			reg := bookparser.NewRegistry()
+			reg := ebookparse.NewRegistry()
 			reg.Register(epub.NewParser(), "epub", "kepub.epub")
 
 			svc, _ := auditBookServiceCache(t, db, dataDir, reg, ram)
@@ -263,7 +263,7 @@ func TestAuditExtractMetadataBlocksConcurrentWriters(t *testing.T) {
 	bookPath := filepath.Join(dataDir, "audit.epub")
 	writeBigEPUB(t, bookPath, 800)
 
-	reg := bookparser.NewRegistry()
+	reg := ebookparse.NewRegistry()
 	reg.Register(epub.NewParser(), "epub", "kepub.epub")
 	svc, _ := auditBookService(t, db, dataDir, reg)
 	auditSeedBook(t, db, "book-blocked", bookPath, "epub")
@@ -314,7 +314,7 @@ func TestAuditExtractMetadataConnectionsReturnToBaseline(t *testing.T) {
 	bookPath := filepath.Join(dataDir, "audit.epub")
 	writeBigEPUB(t, bookPath, 40)
 
-	reg := bookparser.NewRegistry()
+	reg := ebookparse.NewRegistry()
 	reg.Register(epub.NewParser(), "epub", "kepub.epub")
 	svc, _ := auditBookService(t, db, dataDir, reg)
 
@@ -350,7 +350,7 @@ func TestAuditParseSpineDataRace(t *testing.T) {
 	bookPath := filepath.Join(dataDir, "audit.epub")
 	writeBigEPUB(t, bookPath, 20)
 
-	reg := bookparser.NewRegistry()
+	reg := ebookparse.NewRegistry()
 	reg.Register(epub.NewParser(), "epub", "kepub.epub")
 	svc, repo := auditBookService(t, db, dataDir, reg)
 

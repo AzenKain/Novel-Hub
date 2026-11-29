@@ -7,10 +7,10 @@ import (
 
 	nethtml "golang.org/x/net/html"
 
-	"novelhub/pkg/bookparser"
+	"novelhub/pkg/ebookparse"
 )
 
-func writeTXT(book *bookparser.BookData) ([]byte, error) {
+func writeTXT(book *ebookparse.BookData) ([]byte, error) {
 	var b strings.Builder
 	ruler := 0
 	if len(book.Metadata.Title) > ruler {
@@ -48,7 +48,7 @@ func writeTXT(book *bookparser.BookData) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-func writeFB2(book *bookparser.BookData, images []Image) ([]byte, error) {
+func writeFB2(book *ebookparse.BookData, images []Image) ([]byte, error) {
 	imgIndex := imageLookup(images)
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
@@ -102,7 +102,7 @@ func writeFB2(book *bookparser.BookData, images []Image) ([]byte, error) {
 			b.WriteString(escapeXML(strings.TrimSpace(ch.Title)))
 			b.WriteString("</p></title>")
 		}
-		content := rebaseChapterLinks(ch.Content, ch.ContentPath, book.Chapters, func(c bookparser.ChapterData) string {
+		content := rebaseChapterLinks(ch.Content, ch.ContentPath, book.Chapters, func(c ebookparse.ChapterData) string {
 			return fmt.Sprintf("section:%d", c.Index)
 		})
 		for _, n := range fragmentNodes(content) {

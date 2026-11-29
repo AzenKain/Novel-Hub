@@ -36,7 +36,11 @@ type BookFileRecordRepository interface {
 	GetFilesByBookIDs(ctx context.Context, bookIDs []string) ([]*models.BookFileEntity, error)
 	GetBookFileByPath(ctx context.Context, path string) (*models.BookFileEntity, error)
 	GetBookFileById(ctx context.Context, id string) (*models.BookFileEntity, error)
+	GetBookFileByKOReaderMD5(ctx context.Context, md5Hash string) (*models.BookFileEntity, error)
 	UpdateBookFileHash(ctx context.Context, id string, hash string) error
+	UpdateBookFileKOReaderMD5(ctx context.Context, id string, koreaderMD5 string) error
+	UpdateBookFileHashes(ctx context.Context, id string, sha256Hash string, koreaderMD5 string) error
+	ListFilesMissingKOReaderMD5(ctx context.Context, limit, offset int64) ([]*models.FileRefEntity, error)
 	GetDuplicateFiles(ctx context.Context, limit, offset int64) ([]*models.DuplicateFileEntity, error)
 	GetDuplicateFileDetails(ctx context.Context, limit int64) ([]*models.DuplicateFileDetailEntity, error)
 	ListAllFiles(ctx context.Context, limit, offset int64) ([]*models.FileRefEntity, error)

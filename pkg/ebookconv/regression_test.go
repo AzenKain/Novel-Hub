@@ -17,18 +17,18 @@ import (
 
 	"golang.org/x/image/font/sfnt"
 
-	"novelhub/pkg/bookparser"
-	"novelhub/pkg/bookparser/comic"
-	"novelhub/pkg/bookparser/epub"
-	"novelhub/pkg/bookparser/fb2"
-	"novelhub/pkg/bookparser/mobi"
-	"novelhub/pkg/bookparser/pdf"
-	"novelhub/pkg/bookparser/plain"
+	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/ebookparse/comic"
+	"novelhub/pkg/ebookparse/epub"
+	"novelhub/pkg/ebookparse/fb2"
+	"novelhub/pkg/ebookparse/mobi"
+	"novelhub/pkg/ebookparse/pdf"
+	"novelhub/pkg/ebookparse/plain"
 )
 
-func regressionRegistry(t *testing.T) bookparser.Registry {
+func regressionRegistry(t *testing.T) ebookparse.Registry {
 	t.Helper()
-	reg := bookparser.NewRegistry()
+	reg := ebookparse.NewRegistry()
 	reg.Register(epub.NewParser(), "epub", "kepub.epub")
 	reg.Register(plain.NewParser(), "txt")
 	reg.Register(fb2.NewParser(), "fb2")
@@ -52,7 +52,7 @@ func zipNames(t *testing.T, data []byte) []string {
 	return names
 }
 
-func joinContent(t *testing.T, parser bookparser.Parser, path string, chapters []bookparser.ChapterData) string {
+func joinContent(t *testing.T, parser ebookparse.Parser, path string, chapters []ebookparse.ChapterData) string {
 	t.Helper()
 	var b strings.Builder
 	for _, ch := range chapters {

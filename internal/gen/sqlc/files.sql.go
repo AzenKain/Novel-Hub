@@ -32,7 +32,7 @@ func (q *Queries) DeleteFile(ctx context.Context, id string) error {
 }
 
 const getBookFileById = `-- name: GetBookFileById :one
-SELECT id, book_id, path, format, size_bytes, mod_time, hash, state, created_at, updated_at FROM book_files WHERE id = ? LIMIT 1
+SELECT id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at FROM book_files WHERE id = ? LIMIT 1
 `
 
 func (q *Queries) GetBookFileById(ctx context.Context, id string) (BookFile, error) {
@@ -46,6 +46,33 @@ func (q *Queries) GetBookFileById(ctx context.Context, id string) (BookFile, err
 		&i.SizeBytes,
 		&i.ModTime,
 		&i.Hash,
+		&i.KoreaderMd5,
+		&i.State,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getBookFileByKOReaderMD5 = `-- name: GetBookFileByKOReaderMD5 :one
+SELECT id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at FROM book_files
+WHERE koreader_md5 = ?
+ORDER BY created_at ASC
+LIMIT 1
+`
+
+func (q *Queries) GetBookFileByKOReaderMD5(ctx context.Context, koreaderMd5 sql.NullString) (BookFile, error) {
+	row := q.queryRow(ctx, q.getBookFileByKOReaderMD5Stmt, getBookFileByKOReaderMD5, koreaderMd5)
+	var i BookFile
+	err := row.Scan(
+		&i.ID,
+		&i.BookID,
+		&i.Path,
+		&i.Format,
+		&i.SizeBytes,
+		&i.ModTime,
+		&i.Hash,
+		&i.KoreaderMd5,
 		&i.State,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -172,7 +199,7 @@ func (q *Queries) GetDuplicateFiles(ctx context.Context, arg GetDuplicateFilesPa
 }
 
 const getFilesByBookIDs = `-- name: GetFilesByBookIDs :many
-SELECT id, book_id, path, format, size_bytes, mod_time, hash, state, created_at, updated_at FROM book_files
+SELECT id, book_id, path, format, size_bytes, mod_time, hash, koreader_md5, state, created_at, updated_at FROM book_files
 WHERE book_id IN (/*SLICE:book_ids*/?)
 ORDER BY
     CASE WHEN LOWER(format) = 'epub' THEN 0 ELSE 1 END,
@@ -206,6 +233,7 @@ func (q *Queries) GetFilesByBookIDs(ctx context.Context, bookIds []string) ([]Bo
 			&i.SizeBytes,
 			&i.ModTime,
 			&i.Hash,
+			&i.KoreaderMd5,
 			&i.State,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -250,6 +278,47 @@ func (q *Queries) ListAllFiles(ctx context.Context, arg ListAllFilesParams) ([]L
 	for rows.Next() {
 		var i ListAllFilesRow
 		if err := rows.Scan(&i.ID, &i.Path, &i.BookID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFilesMissingKOReaderMD5 = `-- name: ListFilesMissingKOReaderMD5 :many
+SELECT id, book_id, path
+FROM book_files
+WHERE koreader_md5 IS NULL OR koreader_md5 = ''
+LIMIT ?2 OFFSET ?1
+`
+
+type ListFilesMissingKOReaderMD5Params struct {
+	Offset int64 `json:"offset"`
+	Limit  int64 `json:"limit"`
+}
+
+type ListFilesMissingKOReaderMD5Row struct {
+	ID     string `json:"id"`
+	BookID string `json:"book_id"`
+	Path   string `json:"path"`
+}
+
+func (q *Queries) ListFilesMissingKOReaderMD5(ctx context.Context, arg ListFilesMissingKOReaderMD5Params) ([]ListFilesMissingKOReaderMD5Row, error) {
+	rows, err := q.query(ctx, q.listFilesMissingKOReaderMD5Stmt, listFilesMissingKOReaderMD5, arg.Offset, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListFilesMissingKOReaderMD5Row{}
+	for rows.Next() {
+		var i ListFilesMissingKOReaderMD5Row
+		if err := rows.Scan(&i.ID, &i.BookID, &i.Path); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -309,5 +378,38 @@ type UpdateFileHashParams struct {
 
 func (q *Queries) UpdateFileHash(ctx context.Context, arg UpdateFileHashParams) error {
 	_, err := q.exec(ctx, q.updateFileHashStmt, updateFileHash, arg.Hash, arg.ID)
+	return err
+}
+
+const updateFileHashes = `-- name: UpdateFileHashes :exec
+UPDATE book_files
+SET hash = ?, koreader_md5 = ?, updated_at = CURRENT_TIMESTAMP
+WHERE id = ?
+`
+
+type UpdateFileHashesParams struct {
+	Hash        sql.NullString `json:"hash"`
+	KoreaderMd5 sql.NullString `json:"koreader_md5"`
+	ID          string         `json:"id"`
+}
+
+func (q *Queries) UpdateFileHashes(ctx context.Context, arg UpdateFileHashesParams) error {
+	_, err := q.exec(ctx, q.updateFileHashesStmt, updateFileHashes, arg.Hash, arg.KoreaderMd5, arg.ID)
+	return err
+}
+
+const updateFileKOReaderMD5 = `-- name: UpdateFileKOReaderMD5 :exec
+UPDATE book_files
+SET koreader_md5 = ?, updated_at = CURRENT_TIMESTAMP
+WHERE id = ?
+`
+
+type UpdateFileKOReaderMD5Params struct {
+	KoreaderMd5 sql.NullString `json:"koreader_md5"`
+	ID          string         `json:"id"`
+}
+
+func (q *Queries) UpdateFileKOReaderMD5(ctx context.Context, arg UpdateFileKOReaderMD5Params) error {
+	_, err := q.exec(ctx, q.updateFileKOReaderMD5Stmt, updateFileKOReaderMD5, arg.KoreaderMd5, arg.ID)
 	return err
 }
