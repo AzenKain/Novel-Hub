@@ -5,6 +5,7 @@ import (
 	"hash/fnv"
 	"html"
 	"strings"
+	"unicode/utf8"
 )
 
 var coverGradients = [][2]string{
@@ -16,21 +17,48 @@ var coverGradients = [][2]string{
 	{"#831843", "#be185d"},
 }
 
-func wrapText(text string, maxLen int) []string {
+func wrapText(text string, maxRunes int) []string {
+	if maxRunes <= 0 {
+		maxRunes = 24
+	}
 	words := strings.Fields(text)
 	if len(words) == 0 {
 		return []string{""}
 	}
 	var lines []string
 	var currentLine string
+	currentRunes := 0
 	for _, word := range words {
+		wordRunes := []rune(word)
+		// Split single overly long words (e.g. CJK/URLs without spaces) by rune chunks.
+		if len(wordRunes) > maxRunes {
+			if currentLine != "" {
+				lines = append(lines, currentLine)
+				currentLine = ""
+				currentRunes = 0
+			}
+			for len(wordRunes) > maxRunes {
+				lines = append(lines, string(wordRunes[:maxRunes]))
+				wordRunes = wordRunes[maxRunes:]
+			}
+			if len(wordRunes) > 0 {
+				currentLine = string(wordRunes)
+				currentRunes = len(wordRunes)
+			}
+			continue
+		}
+
+		wLen := len(wordRunes)
 		if currentLine == "" {
 			currentLine = word
-		} else if len(currentLine)+1+len(word) <= maxLen {
+			currentRunes = wLen
+		} else if currentRunes+1+wLen <= maxRunes {
 			currentLine += " " + word
+			currentRunes += 1 + wLen
 		} else {
 			lines = append(lines, currentLine)
 			currentLine = word
+			currentRunes = wLen
 		}
 	}
 	if currentLine != "" {
@@ -39,10 +67,23 @@ func wrapText(text string, maxLen int) []string {
 	return lines
 }
 
+func trimLineWithEllipsis(line string, maxRunes int) string {
+	runes := []rune(strings.TrimSpace(line))
+	if maxRunes <= 3 {
+		return string(runes) + "..."
+	}
+	if len(runes) > maxRunes-3 {
+		runes = runes[:maxRunes-3]
+	}
+	return string(runes) + "..."
+}
+
 func GenerateSVG(title, author string) []byte {
+	title = strings.TrimSpace(title)
 	if title == "" {
 		title = "Untitled Book"
 	}
+	author = strings.TrimSpace(author)
 	if author == "" {
 		author = "Unknown Author"
 	}
@@ -55,14 +96,15 @@ func GenerateSVG(title, author string) []byte {
 	titleLines := wrapText(title, 24)
 	if len(titleLines) > 4 {
 		titleLines = titleLines[:4]
-		titleLines[3] += "..."
+		titleLines[3] = trimLineWithEllipsis(titleLines[3], 24)
 	}
 
 	authorLines := wrapText(author, 38)
 	if len(authorLines) > 2 {
 		authorLines = authorLines[:2]
-		authorLines[1] += "..."
+		authorLines[1] = trimLineWithEllipsis(authorLines[1], 38)
 	}
+	_ = utf8.RuneCountInString(title)
 
 	titleLineHeight := 48
 	titleStartY := 420 - (len(titleLines)-1)*titleLineHeight/2

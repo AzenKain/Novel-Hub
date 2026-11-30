@@ -49,5 +49,6 @@ func CleanChapterTitle(title string) string {
 	}
 
 	title = html.UnescapeString(title)
+	title = strings.NewReplacer("\u00ad", "", "\u200b", "", "\ufeff", "").Replace(title)
 	return strings.Join(strings.Fields(strings.TrimSpace(title)), " ")
 }

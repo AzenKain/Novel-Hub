@@ -4,10 +4,13 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"html"
 	"io"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,8 +18,10 @@ import (
 	"github.com/bodgit/sevenzip"
 	"github.com/nwaples/rardecode/v2"
 
-	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/constants"
+	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/ebookparse/defaultcover"
+	"novelhub/pkg/jsonx"
 )
 
 type Parser struct {
@@ -27,49 +32,65 @@ func NewParser(format string) *Parser {
 	return &Parser{format: ebookparse.NormalizeFormat(format)}
 }
 
+func (p *Parser) resolveFormat(filePath string) string {
+	if p.format != "" {
+		return p.format
+	}
+	return ebookparse.FormatFromPath(filePath)
+}
+
 func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error) {
 	meta := &ebookparse.BookMetadata{
 		Title: ebookparse.TitleFromPath(filePath),
 	}
-	images, err := p.ListImages(filePath)
-	if err == nil && len(images) > 0 {
-		coverData, err := p.GetAsset(filePath, images[0])
-		if err == nil && len(coverData) > 0 {
-			meta.CoverData = coverData
-			ext := strings.ToLower(filepath.Ext(images[0]))
-			if ext == ".png" {
-				meta.CoverType = "image/png"
-			} else if ext == ".webp" {
-				meta.CoverType = "image/webp"
-			} else {
-				meta.CoverType = "image/jpeg"
+
+	images, imgErr := p.ListImages(filePath)
+	coverIdx := 0
+
+	// Search case-insensitively for ComicInfo.xml at root or inside subfolders.
+	if xmlName, xmlData := p.findComicInfoXML(filePath); xmlName != "" && len(xmlData) > 0 {
+		if parsed, err := ParseComicInfoDetailed(bytes.NewReader(xmlData)); err == nil && parsed != nil && parsed.Metadata != nil {
+			xmlMeta := parsed.Metadata
+			if xmlMeta.Title != "" {
+				meta.Title = xmlMeta.Title
 			}
+			meta.Series = xmlMeta.Series
+			meta.SeriesIndex = xmlMeta.SeriesIndex
+			meta.Description = xmlMeta.Description
+			meta.Author = xmlMeta.Author
+			meta.Publisher = xmlMeta.Publisher
+			meta.Language = xmlMeta.Language
+			meta.Date = xmlMeta.Date
+			meta.Subjects = xmlMeta.Subjects
+			meta.ReadingDirection = xmlMeta.ReadingDirection
+			if parsed.HasFrontCover && parsed.FrontCoverIndex >= 0 && parsed.FrontCoverIndex < len(images) {
+				coverIdx = parsed.FrontCoverIndex
+			}
+			extra := map[string]any{
+				"format":     p.resolveFormat(filePath),
+				"pageCount":  len(images),
+				"translator": parsed.Raw.Translator,
+				"ageRating":  parsed.Raw.AgeRating,
+				"web":        parsed.Raw.Web,
+			}
+			meta.MetadataJSON, _ = jsonx.MarshalString(extra)
 		}
-	}
-	for _, name := range []string{"ComicInfo.xml", "comicinfo.xml"} {
-		xmlData, err := p.GetAsset(filePath, name)
-		if err != nil || len(xmlData) == 0 {
-			continue
-		}
-		xmlMeta, err := ParseComicInfoXML(bytes.NewReader(xmlData))
-		if err != nil || xmlMeta == nil {
-			continue
-		}
-		if xmlMeta.Title != "" {
-			meta.Title = xmlMeta.Title
-		}
-		meta.Series = xmlMeta.Series
-		meta.SeriesIndex = xmlMeta.SeriesIndex
-		meta.Description = xmlMeta.Description
-		meta.Author = xmlMeta.Author
-		meta.Publisher = xmlMeta.Publisher
-		meta.Language = xmlMeta.Language
-		meta.Subjects = xmlMeta.Subjects
-		meta.ReadingDirection = xmlMeta.ReadingDirection
-		break
 	}
 
-	return ebookparse.MergeMetadataSidecar(filePath, meta), nil
+	if imgErr == nil && len(images) > 0 && coverIdx >= 0 && coverIdx < len(images) {
+		if coverData, err := p.GetAsset(filePath, images[coverIdx]); err == nil && len(coverData) > 0 {
+			meta.CoverData = coverData
+			meta.CoverType = ebookparse.NormalizeImageMIME(images[coverIdx], coverData)
+		}
+	}
+
+	merged := ebookparse.MergeMetadataSidecar(filePath, meta)
+	if len(merged.CoverData) == 0 {
+		merged.CoverData = defaultcover.GenerateSVG(merged.Title, merged.Author)
+		merged.IsDefaultCover = true
+		merged.CoverType = "image/svg+xml"
+	}
+	return merged, nil
 }
 
 func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
@@ -127,46 +148,98 @@ func (p *Parser) GetChapterContent(filePath, contentPath string) (string, error)
 	return out.String(), nil
 }
 
-func (p *Parser) GetAsset(filePath, assetPath string) ([]byte, error) {
-	format := p.format
-	if format == "" {
-		format = ebookparse.FormatFromPath(filePath)
+func (p *Parser) findComicInfoXML(filePath string) (string, []byte) {
+	names, err := p.listAllFiles(filePath)
+	if err != nil {
+		return "", nil
 	}
+	var candidates []string
+	for _, n := range names {
+		if strings.EqualFold(path.Base(n), "comicinfo.xml") {
+			candidates = append(candidates, n)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		return strings.Count(candidates[i], "/") < strings.Count(candidates[j], "/")
+	})
+	for _, name := range candidates {
+		if data, err := p.GetAsset(filePath, name); err == nil && len(data) > 0 {
+			return name, data
+		}
+	}
+	return "", nil
+}
+
+func (p *Parser) listAllFiles(filePath string) ([]string, error) {
+	format := p.resolveFormat(filePath)
 	switch format {
-	case "cbz":
-		return getZipAsset(filePath, assetPath)
+	case "cbz", "zip":
+		return listZipFiles(filePath)
 	case "cbr", "rar":
-		return getRARAsset(filePath, assetPath)
-	case "cbt":
-		return getTarAsset(filePath, assetPath)
+		return listRARFiles(filePath)
+	case "cbt", "tar":
+		return listTarFiles(filePath)
 	case "cb7", "7z":
-		return getSevenZipAsset(filePath, assetPath)
+		return listSevenZipFiles(filePath)
+	default:
+		return nil, fmt.Errorf("comic parser does not support %q", format)
+	}
+}
+
+func (p *Parser) GetAsset(filePath, assetPath string) ([]byte, error) {
+	normAsset, ok := normalizeComicAsset(assetPath)
+	if !ok {
+		return nil, fmt.Errorf("invalid comic asset path %q", assetPath)
+	}
+	format := p.resolveFormat(filePath)
+	switch format {
+	case "cbz", "zip":
+		return getZipAsset(filePath, normAsset)
+	case "cbr", "rar":
+		return getRARAsset(filePath, normAsset)
+	case "cbt", "tar":
+		return getTarAsset(filePath, normAsset)
+	case "cb7", "7z":
+		return getSevenZipAsset(filePath, normAsset)
 	default:
 		return nil, fmt.Errorf("comic parser does not support %q", format)
 	}
 }
 
 func (p *Parser) ListImages(filePath string) ([]string, error) {
-	format := p.format
-	if format == "" {
-		format = ebookparse.FormatFromPath(filePath)
+	names, err := p.listAllFiles(filePath)
+	if err != nil {
+		return nil, err
 	}
-	switch format {
-	case "cbz":
-		return listZipImages(filePath)
-	case "cbr", "rar":
-		return listRARImages(filePath)
-	case "cbt":
-		return listTarImages(filePath)
-	case "cb7", "7z":
-		return listSevenZipImages(filePath)
-	default:
-		return nil, fmt.Errorf("comic parser does not support %q", format)
+	images := make([]string, 0, len(names))
+	for _, n := range names {
+		if isComicImage(n) {
+			images = append(images, n)
+		}
 	}
+	sortComicPaths(images)
+	return images, nil
 }
 
 func (p *Parser) SaveOriginalMetadataAndFix(filePath string, meta *ebookparse.BookMetadata) error {
 	return ebookparse.SaveMetadataSidecar(filePath, meta)
+}
+
+func normalizeComicAsset(raw string) (string, bool) {
+	s, _, _ := strings.Cut(raw, "?")
+	s, _, _ = strings.Cut(s, "#")
+	if decoded, err := url.PathUnescape(s); err == nil {
+		s = decoded
+	}
+	return ebookparse.NormalizeArchiveEntryPath(s)
+}
+
+func archiveEntryMatches(entryName, target string) (string, bool) {
+	norm, ok := ebookparse.NormalizeArchiveEntryPath(entryName)
+	if !ok {
+		return "", false
+	}
+	return norm, norm == target || strings.EqualFold(norm, target)
 }
 
 func archiveBudgetAdd(entries *int, total *int64, size int64) error {
@@ -184,17 +257,6 @@ func archiveBudgetAdd(entries *int, total *int64, size int64) error {
 	return nil
 }
 
-func zipArchiveBudget(files []*zip.File) error {
-	entries := 0
-	var total int64
-	for _, file := range files {
-		if err := archiveBudgetAdd(&entries, &total, int64(file.UncompressedSize64)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func sevenZipArchiveBudget(files []*sevenzip.File) error {
 	entries := 0
 	var total int64
@@ -206,24 +268,25 @@ func sevenZipArchiveBudget(files []*sevenzip.File) error {
 	return nil
 }
 
-func listZipImages(filePath string) ([]string, error) {
+func listZipFiles(filePath string) ([]string, error) {
 	reader, err := zip.OpenReader(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("open cbz: %w", err)
 	}
 	defer reader.Close()
-	if err := zipArchiveBudget(reader.File); err != nil {
+	if err := ebookparse.ValidateZIPBudget(reader.File); err != nil {
 		return nil, fmt.Errorf("validate cbz: %w", err)
 	}
-	images := make([]string, 0, len(reader.File))
+	names := make([]string, 0, len(reader.File))
 	for _, file := range reader.File {
-		if file.FileInfo().IsDir() || !isComicImage(file.Name) {
+		if file.FileInfo().IsDir() {
 			continue
 		}
-		images = append(images, filepath.ToSlash(file.Name))
+		if norm, ok := ebookparse.NormalizeArchiveEntryPath(file.Name); ok {
+			names = append(names, norm)
+		}
 	}
-	sortComicPaths(images)
-	return images, nil
+	return names, nil
 }
 
 func getZipAsset(filePath string, assetPath string) ([]byte, error) {
@@ -232,20 +295,17 @@ func getZipAsset(filePath string, assetPath string) ([]byte, error) {
 		return nil, fmt.Errorf("open cbz: %w", err)
 	}
 	defer reader.Close()
-	if err := zipArchiveBudget(reader.File); err != nil {
+	if err := ebookparse.ValidateZIPBudget(reader.File); err != nil {
 		return nil, fmt.Errorf("validate cbz: %w", err)
 	}
-	assetPath = strings.TrimLeft(filepath.ToSlash(assetPath), "/")
 	for _, file := range reader.File {
-		if filepath.ToSlash(file.Name) != assetPath {
+		if file.FileInfo().IsDir() {
 			continue
 		}
-		rc, err := file.Open()
-		if err != nil {
-			return nil, fmt.Errorf("open cbz asset: %w", err)
+		if _, match := archiveEntryMatches(file.Name, assetPath); !match {
+			continue
 		}
-		defer rc.Close()
-		return ebookparse.ReadAllLimit(rc, constants.MaxArchiveAssetSize)
+		return ebookparse.ReadZIPFileLimit(file, constants.MaxArchiveAssetSize)
 	}
 	return nil, fmt.Errorf("cbz asset %q not found", assetPath)
 }
@@ -257,13 +317,13 @@ func rarEntrySize(header *rardecode.FileHeader) (int64, error) {
 	return header.UnPackedSize, nil
 }
 
-func listRARImages(filePath string) ([]string, error) {
+func listRARFiles(filePath string) ([]string, error) {
 	reader, err := rardecode.OpenReader(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("open cbr: %w", err)
 	}
 	defer reader.Close()
-	var images []string
+	var names []string
 	entries := 0
 	var total int64
 	for {
@@ -281,13 +341,14 @@ func listRARImages(filePath string) ([]string, error) {
 		if err := archiveBudgetAdd(&entries, &total, size); err != nil {
 			return nil, fmt.Errorf("validate cbr: %w", err)
 		}
-		if header.IsDir || !isComicImage(header.Name) {
+		if header.IsDir {
 			continue
 		}
-		images = append(images, filepath.ToSlash(header.Name))
+		if norm, ok := ebookparse.NormalizeArchiveEntryPath(header.Name); ok {
+			names = append(names, norm)
+		}
 	}
-	sortComicPaths(images)
-	return images, nil
+	return names, nil
 }
 
 func getRARAsset(filePath string, assetPath string) ([]byte, error) {
@@ -296,7 +357,6 @@ func getRARAsset(filePath string, assetPath string) ([]byte, error) {
 		return nil, fmt.Errorf("open cbr: %w", err)
 	}
 	defer reader.Close()
-	assetPath = strings.TrimLeft(filepath.ToSlash(assetPath), "/")
 	entries := 0
 	var total int64
 	for {
@@ -314,7 +374,10 @@ func getRARAsset(filePath string, assetPath string) ([]byte, error) {
 		if err := archiveBudgetAdd(&entries, &total, size); err != nil {
 			return nil, fmt.Errorf("validate cbr: %w", err)
 		}
-		if filepath.ToSlash(header.Name) != assetPath {
+		if header.IsDir {
+			continue
+		}
+		if _, match := archiveEntryMatches(header.Name, assetPath); !match {
 			continue
 		}
 		return ebookparse.ReadAllLimit(reader, constants.MaxArchiveAssetSize)
@@ -322,14 +385,37 @@ func getRARAsset(filePath string, assetPath string) ([]byte, error) {
 	return nil, fmt.Errorf("cbr asset %q not found", assetPath)
 }
 
-func listTarImages(filePath string) ([]string, error) {
+func openTarReader(file *os.File) (*tar.Reader, func(), error) {
+	var magic [2]byte
+	if _, err := io.ReadFull(file, magic[:]); err == nil && magic[0] == 0x1f && magic[1] == 0x8b {
+		if _, serr := file.Seek(0, io.SeekStart); serr != nil {
+			return nil, nil, serr
+		}
+		gz, gerr := gzip.NewReader(file)
+		if gerr != nil {
+			return nil, nil, gerr
+		}
+		return tar.NewReader(gz), func() { _ = gz.Close() }, nil
+	}
+	if _, serr := file.Seek(0, io.SeekStart); serr != nil {
+		return nil, nil, serr
+	}
+	return tar.NewReader(file), func() {}, nil
+}
+
+func listTarFiles(filePath string) ([]string, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("open cbt: %w", err)
 	}
 	defer file.Close()
-	reader := tar.NewReader(file)
-	var images []string
+	reader, closeStream, err := openTarReader(file)
+	if err != nil {
+		return nil, fmt.Errorf("open cbt stream: %w", err)
+	}
+	defer closeStream()
+
+	var names []string
 	entries := 0
 	var total int64
 	for {
@@ -343,13 +429,14 @@ func listTarImages(filePath string) ([]string, error) {
 		if err := archiveBudgetAdd(&entries, &total, header.Size); err != nil {
 			return nil, fmt.Errorf("validate cbt: %w", err)
 		}
-		if header.FileInfo().IsDir() || !isComicImage(header.Name) {
+		if header.FileInfo().IsDir() {
 			continue
 		}
-		images = append(images, filepath.ToSlash(header.Name))
+		if norm, ok := ebookparse.NormalizeArchiveEntryPath(header.Name); ok {
+			names = append(names, norm)
+		}
 	}
-	sortComicPaths(images)
-	return images, nil
+	return names, nil
 }
 
 func getTarAsset(filePath string, assetPath string) ([]byte, error) {
@@ -358,8 +445,12 @@ func getTarAsset(filePath string, assetPath string) ([]byte, error) {
 		return nil, fmt.Errorf("open cbt: %w", err)
 	}
 	defer file.Close()
-	reader := tar.NewReader(file)
-	assetPath = strings.TrimLeft(filepath.ToSlash(assetPath), "/")
+	reader, closeStream, err := openTarReader(file)
+	if err != nil {
+		return nil, fmt.Errorf("open cbt stream: %w", err)
+	}
+	defer closeStream()
+
 	entries := 0
 	var total int64
 	for {
@@ -373,7 +464,10 @@ func getTarAsset(filePath string, assetPath string) ([]byte, error) {
 		if err := archiveBudgetAdd(&entries, &total, header.Size); err != nil {
 			return nil, fmt.Errorf("validate cbt: %w", err)
 		}
-		if filepath.ToSlash(header.Name) != assetPath {
+		if header.FileInfo().IsDir() {
+			continue
+		}
+		if _, match := archiveEntryMatches(header.Name, assetPath); !match {
 			continue
 		}
 		return ebookparse.ReadAllLimit(reader, constants.MaxArchiveAssetSize)
@@ -381,7 +475,7 @@ func getTarAsset(filePath string, assetPath string) ([]byte, error) {
 	return nil, fmt.Errorf("cbt asset %q not found", assetPath)
 }
 
-func listSevenZipImages(filePath string) ([]string, error) {
+func listSevenZipFiles(filePath string) ([]string, error) {
 	reader, err := sevenzip.OpenReader(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("open cb7: %w", err)
@@ -390,15 +484,16 @@ func listSevenZipImages(filePath string) ([]string, error) {
 	if err := sevenZipArchiveBudget(reader.File); err != nil {
 		return nil, fmt.Errorf("validate cb7: %w", err)
 	}
-	var images []string
+	names := make([]string, 0, len(reader.File))
 	for _, file := range reader.File {
-		if file.FileInfo().IsDir() || !isComicImage(file.Name) {
+		if file.FileInfo().IsDir() {
 			continue
 		}
-		images = append(images, filepath.ToSlash(file.Name))
+		if norm, ok := ebookparse.NormalizeArchiveEntryPath(file.Name); ok {
+			names = append(names, norm)
+		}
 	}
-	sortComicPaths(images)
-	return images, nil
+	return names, nil
 }
 
 func getSevenZipAsset(filePath string, assetPath string) ([]byte, error) {
@@ -410,22 +505,29 @@ func getSevenZipAsset(filePath string, assetPath string) ([]byte, error) {
 	if err := sevenZipArchiveBudget(reader.File); err != nil {
 		return nil, fmt.Errorf("validate cb7: %w", err)
 	}
-	assetPath = strings.TrimLeft(filepath.ToSlash(assetPath), "/")
 	for _, file := range reader.File {
-		if filepath.ToSlash(file.Name) != assetPath {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		if _, match := archiveEntryMatches(file.Name, assetPath); !match {
 			continue
 		}
 		rc, err := file.Open()
 		if err != nil {
 			return nil, fmt.Errorf("open cb7 asset: %w", err)
 		}
-		defer rc.Close()
-		return ebookparse.ReadAllLimit(rc, constants.MaxArchiveAssetSize)
+		data, rerr := ebookparse.ReadAllLimit(rc, constants.MaxArchiveAssetSize)
+		_ = rc.Close()
+		return data, rerr
 	}
 	return nil, fmt.Errorf("cb7 asset %q not found", assetPath)
 }
 
 func isComicImage(name string) bool {
+	base := path.Base(name)
+	if strings.HasPrefix(base, "._") || strings.Contains(name, "__MACOSX/") {
+		return false
+	}
 	switch strings.ToLower(filepath.Ext(name)) {
 	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif":
 		return true
@@ -447,10 +549,16 @@ func naturalLess(a, b string) bool {
 	for ia < len(a) && ib < len(b) {
 		ra, rb := a[ia], b[ib]
 		if isDigit(ra) && isDigit(rb) {
-			na, ja := readNumber(a, ia)
-			nb, jb := readNumber(b, ib)
-			if na != nb {
-				return na < nb
+			ja := ia
+			for ja < len(a) && isDigit(a[ja]) {
+				ja++
+			}
+			jb := ib
+			for jb < len(b) && isDigit(b[jb]) {
+				jb++
+			}
+			if cmp := compareDigitRuns(a[ia:ja], b[ib:jb]); cmp != 0 {
+				return cmp < 0
 			}
 			ia, ib = ja, jb
 			continue
@@ -464,13 +572,29 @@ func naturalLess(a, b string) bool {
 	return len(a) < len(b)
 }
 
-func readNumber(value string, index int) (int, int) {
-	number := 0
-	for index < len(value) && isDigit(value[index]) {
-		number = number*10 + int(value[index]-'0')
-		index++
+// compareDigitRuns compares arbitrary-length decimal runs without integer overflow.
+func compareDigitRuns(a, b string) int {
+	ta := strings.TrimLeft(a, "0")
+	tb := strings.TrimLeft(b, "0")
+	if len(ta) != len(tb) {
+		if len(ta) < len(tb) {
+			return -1
+		}
+		return 1
 	}
-	return number, index
+	if ta != tb {
+		if ta < tb {
+			return -1
+		}
+		return 1
+	}
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return 0
 }
 
 func isDigit(c byte) bool {

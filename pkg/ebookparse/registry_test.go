@@ -44,6 +44,12 @@ func TestRegistryFormatDetection(t *testing.T) {
 	if _, ok := registry.ParserForPath("notes.markdown"); !ok {
 		t.Fatal("expected markdown path to resolve to md parser")
 	}
+
+	for _, allowed := range []string{"epub", "kepub.epub", "mobi", "azw", "azw3", "fb2", "fbz", "cbz", "cbr", "cbt", "cb7", "zip", "rar", "7z", "mp3", "m4a", "m4b", "flac", "ogg", "wav", "aac", "tex", "latex", "ltx", "html", "htm", "txt", "md", "pdf", "doc", "docx", "odt", "rtf", "pptx", "odp", "ppt", "xlsx", "ods", "xls", "csv", "slk"} {
+		if !IsAllowedBookFormat(allowed) {
+			t.Errorf("IsAllowedBookFormat(%q) = false, want true", allowed)
+		}
+	}
 }
 
 func wantNormalized(format string) string {

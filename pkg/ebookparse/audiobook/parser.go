@@ -1,14 +1,20 @@
 package audiobook
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dhowden/tag"
 	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/ebookparse/defaultcover"
 	"novelhub/pkg/jsonx"
+	"novelhub/pkg/waxflow"
+	"novelhub/pkg/waxflow/container"
 )
 
 type AudiobookParser struct{}
@@ -24,27 +30,49 @@ func (p *AudiobookParser) ParseMetadata(filePath string) (*ebookparse.BookMetada
 	}
 	defer file.Close()
 
-	m, err := tag.ReadFrom(file)
-	if err != nil {
-		merged := ebookparse.MergeMetadataSidecar(filePath, &ebookparse.BookMetadata{
-			Title: ebookparse.TitleFromPath(filePath),
-		})
-		return withCoverFallback(merged), nil
+	meta := &ebookparse.BookMetadata{}
+	metaPayload := map[string]any{
+		"format": ebookparse.FormatFromPath(filePath),
 	}
 
-	meta := &ebookparse.BookMetadata{
-		Title:  m.Title(),
-		Author: m.Artist(),
-		Series: m.Album(),
-	}
-
-	if raw := m.Raw(); raw != nil {
-		for k, v := range raw {
-			if strings.Contains(strings.ToLower(k), "asin") {
-				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-					meta.MetadataJSON, _ = jsonx.MarshalString(map[string]string{"asin": strings.TrimSpace(s)})
-					break
+	if m, err := tag.ReadFrom(file); err == nil && m != nil {
+		meta.Title = strings.TrimSpace(m.Title())
+		meta.Author = strings.TrimSpace(m.Artist())
+		if meta.Author == "" {
+			meta.Author = strings.TrimSpace(m.AlbumArtist())
+		}
+		meta.Series = strings.TrimSpace(m.Album())
+		meta.Description = strings.TrimSpace(m.Comment())
+		if y := m.Year(); y > 0 {
+			meta.Date = strconv.Itoa(y)
+		}
+		if g := strings.TrimSpace(m.Genre()); g != "" {
+			meta.Subjects = []string{g}
+		}
+		if raw := m.Raw(); raw != nil {
+			for k, v := range raw {
+				if strings.Contains(strings.ToLower(k), "asin") {
+					if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+						metaPayload["asin"] = strings.TrimSpace(s)
+						break
+					}
 				}
+			}
+		}
+		if pic := m.Picture(); pic != nil && len(pic.Data) > 0 {
+			meta.CoverData = pic.Data
+			meta.CoverType = ebookparse.NormalizeImageMIME(pic.MIMEType, pic.Data)
+		}
+	}
+
+	// Enrich tags, chapters, duration, and non-ID3 containers (WAV/OGG/AAC/M4B) via waxflow Probe.
+	if _, seekErr := file.Seek(0, 0); seekErr == nil {
+		if src, srcErr := container.FileSource(file); srcErr == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			info, pErr := waxflow.New().Probe(ctx, src, filepath.Ext(filePath), nil)
+			cancel()
+			if pErr == nil && info != nil {
+				enrichFromWaxflow(meta, metaPayload, info.Container, info.Tags, info.Tracks, info.Chapters)
 			}
 		}
 	}
@@ -52,14 +80,91 @@ func (p *AudiobookParser) ParseMetadata(filePath string) (*ebookparse.BookMetada
 	if meta.Title == "" {
 		meta.Title = ebookparse.TitleFromPath(filePath)
 	}
-
-	pic := m.Picture()
-	if pic != nil {
-		meta.CoverData = pic.Data
-		meta.CoverType = pic.MIMEType
-	}
+	meta.MetadataJSON, _ = jsonx.MarshalString(metaPayload)
 
 	return withCoverFallback(ebookparse.MergeMetadataSidecar(filePath, meta)), nil
+}
+
+func enrichFromWaxflow(
+	meta *ebookparse.BookMetadata,
+	payload map[string]any,
+	containerName string,
+	tags map[string][]string,
+	tracks []container.Track,
+	chapters []container.Chapter,
+) {
+	firstTag := func(keys ...string) string {
+		for _, k := range keys {
+			if vals := tags[k]; len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
+				return strings.TrimSpace(vals[0])
+			}
+		}
+		return ""
+	}
+
+	if meta.Title == "" {
+		meta.Title = firstTag("TITLE", "ALBUM")
+	}
+	if meta.Author == "" {
+		meta.Author = firstTag("ARTIST", "ALBUM_ARTIST", "COMPOSER", "AUTHOR")
+	}
+	if meta.Series == "" {
+		meta.Series = firstTag("SERIES", "ALBUM")
+	}
+	if meta.Publisher == "" {
+		meta.Publisher = firstTag("PUBLISHER", "ORGANIZATION", "LABEL")
+	}
+	if meta.Language == "" {
+		meta.Language = firstTag("LANGUAGE", "LANG")
+	}
+	if meta.Description == "" {
+		meta.Description = firstTag("DESCRIPTION", "SYNOPSIS", "COMMENT", "SUBTITLE")
+	}
+	if meta.Date == "" {
+		meta.Date = firstTag("DATE", "YEAR", "ORIGINALDATE")
+	}
+	if len(meta.Subjects) == 0 {
+		if g := firstTag("GENRE"); g != "" {
+			meta.Subjects = []string{g}
+		}
+	}
+	if asin := firstTag("ASIN", "AUDIBLE_ASIN"); asin != "" {
+		payload["asin"] = asin
+	}
+	if containerName != "" {
+		payload["container"] = containerName
+	}
+	if len(tracks) > 0 {
+		t := tracks[0]
+		if t.Fmt.Rate > 0 {
+			payload["sampleRate"] = t.Fmt.Rate
+		}
+		if t.Fmt.Channels > 0 {
+			payload["channels"] = t.Fmt.Channels
+		}
+		if t.Samples > 0 && t.Fmt.Rate > 0 {
+			payload["durationSeconds"] = float64(t.Samples) / float64(t.Fmt.Rate)
+		}
+		if t.Codec != "" {
+			payload["codec"] = string(t.Codec)
+		}
+	}
+	if len(chapters) > 0 {
+		type chapterMeta struct {
+			Title   string  `json:"title"`
+			StartMs int64   `json:"startMs"`
+			EndMs   int64   `json:"endMs"`
+		}
+		out := make([]chapterMeta, 0, len(chapters))
+		for _, ch := range chapters {
+			out = append(out, chapterMeta{
+				Title:   ch.Title,
+				StartMs: ch.Start.Milliseconds(),
+				EndMs:   ch.End.Milliseconds(),
+			})
+		}
+		payload["chapters"] = out
+	}
 }
 
 func withCoverFallback(meta *ebookparse.BookMetadata) *ebookparse.BookMetadata {
@@ -113,5 +218,5 @@ func (p *AudiobookParser) ListImages(filePath string) ([]string, error) {
 }
 
 func (p *AudiobookParser) SaveOriginalMetadataAndFix(filePath string, meta *ebookparse.BookMetadata) error {
-	return nil
+	return ebookparse.SaveMetadataSidecar(filePath, meta)
 }

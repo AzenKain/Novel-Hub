@@ -3,6 +3,7 @@ package comic
 import (
 	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"fmt"
 	"os"
 	"os/exec"
@@ -267,5 +268,54 @@ func TestSevenZipParserOrdersPagesAndReadsAssets(t *testing.T) {
 	}
 	if string(data) != "ten" {
 		t.Fatalf("asset = %q, want ten", string(data))
+	}
+}
+
+func TestComicGzippedCBTSubfolderComicInfoAndOverflowSafeSort(t *testing.T) {
+	// Gzipped .cbt with subfolder ComicInfo.xml selecting page index 1 as FrontCover and webp cover MIME!
+	cbtPath := filepath.Join(t.TempDir(), "manga.cbt")
+	f, err := os.Create(cbtPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(f)
+	tw := tar.NewWriter(gw)
+	comicXML := `<?xml version="1.0"?><ComicInfo><Title>Cyber Manga</Title><Series>Future</Series><Number>3</Number><Year>2025</Year><Month>4</Month><Day>9</Day><Penciller>Kira</Penciller><Genre>Sci-Fi, Action</Genre><Manga>YesAndRightToLeft</Manga><Pages><Page Image="1" Type="FrontCover"/></Pages></ComicInfo>`
+	entries := map[string]string{
+		"./Vol3/page002.webp":     "RIFF\x00\x00\x00\x00WEBPcover2",
+		"./Vol3/page001.jpg":      "\xff\xd8\xffp1",
+		"./Vol3/comicinfo.xml":    comicXML,
+		"./__MACOSX/._hidden.jpg": "junk",
+	}
+	for name, content := range entries {
+		_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(content))})
+		_, _ = tw.Write([]byte(content))
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+	_ = f.Close()
+
+	p := NewParser("cbt")
+	meta, err := p.ParseMetadata(cbtPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Title != "Cyber Manga" || meta.Author != "Kira" || meta.Date != "2025-04-09" || meta.ReadingDirection != "rtl" {
+		t.Fatalf("unexpected ComicInfo metadata: %+v", meta)
+	}
+	if meta.CoverType != "image/webp" || !strings.Contains(string(meta.CoverData), "cover2") {
+		t.Fatalf("expected FrontCover image 1 (webp), got type=%q data=%q", meta.CoverType, meta.CoverData)
+	}
+	imgs, err := p.ListImages(cbtPath)
+	if err != nil || len(imgs) != 2 || imgs[0] != "Vol3/page001.jpg" || imgs[1] != "Vol3/page002.webp" {
+		t.Fatalf("unexpected image list: %v err=%v", imgs, err)
+	}
+	if _, err := p.GetAsset(cbtPath, "../secret"); err == nil {
+		t.Fatal("expected traversal path rejected")
+	}
+
+	// Huge 25-digit numeric filenames must sort accurately without integer overflow.
+	if !naturalLess("p99999999999999999999999.jpg", "p100000000000000000000000.jpg") {
+		t.Fatal("expected overflow-safe natural numeric ordering")
 	}
 }

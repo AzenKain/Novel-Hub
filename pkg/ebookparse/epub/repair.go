@@ -16,6 +16,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"novelhub/pkg/constants"
+	"novelhub/pkg/ebookparse"
 )
 
 // ValidationIssue represents a detected problem in an EPUB file conforming to EPUB-Forge standard.
@@ -209,12 +212,7 @@ func (ctx *BookContext) readText(p string) (string, error) {
 	if f == nil {
 		return "", fmt.Errorf("file not found in zip: %s", p)
 	}
-	rc, err := f.Open()
-	if err != nil {
-		return "", err
-	}
-	defer rc.Close()
-	data, err := io.ReadAll(rc)
+	data, err := ebookparse.ReadZIPFileLimit(f, constants.MaxArchiveAssetSize)
 	if err != nil {
 		return "", err
 	}
@@ -222,8 +220,8 @@ func (ctx *BookContext) readText(p string) (string, error) {
 }
 
 var (
-	manifestRe    = regexp.MustCompile(`(?is)(<manifest\b[^>]*>)(.*?)(</manifest>)`)
-	spineRe       = regexp.MustCompile(`(?is)(<spine\b[^>]*>)(.*?)(</spine>)`)
+	manifestRe    = regexp.MustCompile(`(?is)(<(?:\w+:)?manifest\b[^>]*>)(.*?)(</(?:\w+:)?manifest>)`)
+	spineRe       = regexp.MustCompile(`(?is)(<(?:\w+:)?spine\b[^>]*>)(.*?)(</(?:\w+:)?spine>)`)
 	attrRe        = regexp.MustCompile(`([\w:.-]+)\s*=\s*["']([^"']*)["']`)
 	hrefAttrRe    = regexp.MustCompile(`(?is)<a\b[^>]*[\s]href\s*=\s*["']([^"']+)["']`)
 	titleTextRe   = regexp.MustCompile(`(?is)<dc:title\b[^>]*>(.*?)</dc:title>`)
@@ -524,7 +522,7 @@ func RepairFixForIssue(code string) (string, bool) {
 
 // LoadBookContext loads and parses an EPUB archive into a rich BookContext.
 func LoadBookContext(epubPath string) (*BookContext, error) {
-	r, err := zip.OpenReader(epubPath)
+	r, err := openEPUBArchive(epubPath)
 	if err != nil {
 		return nil, err
 	}
@@ -770,9 +768,10 @@ func parseNCX(ncxText, ncxDir string) []TocPoint {
 }
 
 func parseNavTOCPoints(navHTML, navDir string) []TocPoint {
+	tocBlock := extractPrimaryTOCNavHTML(navHTML)
 	var points []TocPoint
 	reA := regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a>`)
-	for _, m := range reA.FindAllStringSubmatch(navHTML, -1) {
+	for _, m := range reA.FindAllStringSubmatch(tocBlock, -1) {
 		if len(m) >= 3 {
 			href := m[1]
 			title := cleanText(stripTags(m[2]))

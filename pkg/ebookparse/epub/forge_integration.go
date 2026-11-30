@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	metadataRe         = regexp.MustCompile(`(?is)(<metadata\b[^>]*>)(.*?)(</metadata>)`)
+	metadataRe         = regexp.MustCompile(`(?is)(<(?:\w+:)?metadata\b[^>]*>)(.*?)(</(?:\w+:)?metadata>)`)
 	titleRe            = regexp.MustCompile(`(?is)<dc:title[^>]*>.*?</dc:title>`)
 	creatorRe          = regexp.MustCompile(`(?is)<dc:creator[^>]*>.*?</dc:creator>`)
 	descRe             = regexp.MustCompile(`(?is)<dc:description[^>]*>.*?</dc:description>`)
@@ -133,7 +133,7 @@ func applyMetadataToOPF(opfContent string, meta *ebookparse.BookMetadata) string
 }
 
 func (p *Parser) SaveOriginalMetadataAndFix(filePath string, meta *ebookparse.BookMetadata) error {
-	r, err := zip.OpenReader(filePath)
+	r, err := openEPUBArchive(filePath)
 	if err != nil {
 		return err
 	}

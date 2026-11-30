@@ -80,11 +80,49 @@ func TestParserReadsZippedSpreadsheetAndPresentationFormats(t *testing.T) {
 		t.Fatalf("ParseSpine sylk zip = %+v, err=%v", spine, err)
 	}
 
-	// Verify parserForEntry handles doc, pdf, odt, odp, xlsb, sylk
-	for _, ext := range []string{"doc", "pdf", "docm", "odt", "fodt", "pptx", "odp", "fodp", "xlsb", "xlsm", "ods", "tab", "sylk"} {
+	// Verify parserForEntry handles doc, pdf, odt, odp, xlsb, sylk, tex, azw3, mobi
+	for _, ext := range []string{"doc", "pdf", "docm", "odt", "fodt", "pptx", "odp", "fodp", "xlsb", "xlsm", "ods", "tab", "sylk", "tex", "latex", "ltx", "azw3", "mobi"} {
 		if p := parserForEntry(ext); p == nil {
 			t.Errorf("parserForEntry(%q) returned nil", ext)
 		}
+	}
+}
+
+func TestArchiveBookHandlesZippedTeXComicFallbackAndTraversal(t *testing.T) {
+	// Zipped .tex book
+	texZip := filepath.Join(t.TempDir(), "notes.zip")
+	writeZip(t, texZip, map[string]string{
+		"paper/main.tex": `\documentclass{article}\title{Zipped LaTeX}\author{Gauss}\begin{document}\section{Intro}Hello TeX in ZIP.\end{document}`,
+	})
+	book, err := NewParser("zip").ParseBook(texZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if book.Metadata.Title != "Zipped LaTeX" || book.Metadata.Author != "Gauss" {
+		t.Fatalf("unexpected zipped tex meta: %+v", book.Metadata)
+	}
+	if len(book.Chapters) == 0 || !strings.Contains(book.Chapters[0].Content, "Hello TeX in ZIP.") {
+		t.Fatalf("unexpected zipped tex content: %+v", book.Chapters)
+	}
+
+	// Image-only .zip delegates cleanly to comic gallery
+	comicZip := filepath.Join(t.TempDir(), "gallery.zip")
+	writeZip(t, comicZip, map[string]string{
+		"./page1.png": "\x89PNG\r\n\x1a\np1",
+		"./page2.jpg": "\xff\xd8\xffp2",
+	})
+	p := NewParser("zip")
+	cBook, err := p.ParseBook(comicZip)
+	if err != nil {
+		t.Fatalf("comic fallback failed: %v", err)
+	}
+	if !strings.Contains(cBook.Chapters[0].Content, "page1.png") || !strings.Contains(cBook.Chapters[0].Content, "page2.jpg") {
+		t.Fatalf("expected gallery HTML for image zip, got: %s", cBook.Chapters[0].Content)
+	}
+
+	// Path traversal rejected in GetAsset
+	if _, err := p.GetAsset(texZip, "../../etc/passwd"); err == nil {
+		t.Fatal("expected traversal asset request to fail")
 	}
 }
 

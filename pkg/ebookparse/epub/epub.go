@@ -7,13 +7,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
-	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/constants"
+	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/ebookparse/defaultcover"
 	"novelhub/pkg/jsonx"
 )
 
@@ -113,7 +115,8 @@ type Spine struct {
 }
 
 type Itemref struct {
-	IDRef string `xml:"idref,attr"`
+	IDRef  string `xml:"idref,attr"`
+	Linear string `xml:"linear,attr"`
 }
 
 type Guide struct {
@@ -126,31 +129,68 @@ type GuideReference struct {
 	Href  string `xml:"href,attr"`
 }
 
-func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error) {
+var (
+	htmlTagRegexp      = regexp.MustCompile(`<[^>]*>`)
+	navTagRegex        = regexp.MustCompile(`(?is)<nav\b[^>]*>|</nav\s*>`)
+	epubTypeAttrRegex  = regexp.MustCompile(`(?is)\b(?:\w+:)?type\s*=\s*["']([^"']*)["']`)
+	idAttrRegex        = regexp.MustCompile(`(?is)\bid\s*=\s*["']([^"']*)["']`)
+	coverHTMLImgRegex  = regexp.MustCompile(`(?is)<(?:img|image)\b[^>]*(?:\b(?:src|xlink:href|href))\s*=\s*["']([^"']+)["']`)
+	genericSplitRegex  = regexp.MustCompile(`(?i)^(index[_-]?)?split[_-]?\d+|(part|section|chunk|page|chapter|text)[_-]?\d+$`)
+	tocHrefAnchorRegex = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a>`)
+)
+
+func openEPUBArchive(filePath string) (*zip.ReadCloser, error) {
 	r, err := zip.OpenReader(filePath)
 	if err != nil {
 		return nil, err
 	}
-	defer r.Close()
+	if err := ebookparse.ValidateZIPBudget(r.File); err != nil {
+		_ = r.Close()
+		return nil, err
+	}
+	return r, nil
+}
 
+func decodeXML(r io.Reader, dst any) error {
+	dec := xml.NewDecoder(io.LimitReader(r, constants.MaxArchiveAssetSize))
+	dec.CharsetReader = ebookparse.XMLCharsetReader
+	return dec.Decode(dst)
+}
+
+func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error) {
+	r, err := openEPUBArchive(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return parseMetadataFromZip(r, filePath)
+}
+
+func parsePackageFromZip(r *zip.ReadCloser) (string, Package, error) {
 	opfPath, err := findOPFPath(r)
 	if err != nil {
-		return nil, err
+		return "", Package{}, err
 	}
-
 	opfFile, err := getZipFile(r, opfPath)
 	if err != nil {
-		return nil, err
+		return "", Package{}, err
 	}
-
 	rc, err := opfFile.Open()
 	if err != nil {
-		return nil, err
+		return "", Package{}, err
 	}
 	defer rc.Close()
 
 	var pkg Package
-	if err := xml.NewDecoder(io.LimitReader(rc, constants.MaxArchiveAssetSize)).Decode(&pkg); err != nil {
+	if err := decodeXML(rc, &pkg); err != nil {
+		return "", Package{}, err
+	}
+	return opfPath, pkg, nil
+}
+
+func parseMetadataFromZip(r *zip.ReadCloser, filePath string) (*ebookparse.BookMetadata, error) {
+	opfPath, pkg, err := parsePackageFromZip(r)
+	if err != nil {
 		return nil, err
 	}
 
@@ -171,106 +211,183 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 		Series:      normalized.Series,
 		SeriesIndex: normalized.SeriesIndex,
 	}
-
 	meta.MetadataJSON, _ = jsonx.MarshalString(normalized)
 
-	var coverHref string
-	var coverID string
+	baseDir := posixDir(opfPath)
+	coverData, coverType := resolveEPUBCover(r, baseDir, pkg)
+	if len(coverData) > 0 {
+		meta.CoverData = coverData
+		meta.CoverType = ebookparse.NormalizeImageMIME(coverType, coverData)
+	}
 
+	if len(meta.CoverData) == 0 {
+		meta.CoverData = defaultcover.GenerateSVG(meta.Title, meta.Author)
+		meta.IsDefaultCover = true
+		meta.CoverType = "image/svg+xml"
+	}
+
+	return meta, nil
+}
+
+func resolveEPUBCover(r *zip.ReadCloser, baseDir string, pkg Package) ([]byte, string) {
+	var coverID string
 	for _, m := range pkg.Metadata.Meta {
 		if strings.EqualFold(m.Name, "cover") || strings.EqualFold(m.Property, "cover") {
 			coverID = cleanMetadataText(m.Content)
 			if coverID == "" {
 				coverID = cleanMetadataText(m.Value)
 			}
-			break
+			if coverID != "" {
+				break
+			}
 		}
 	}
 
+	tryReadCoverImage := func(itemHref, mediaType string) ([]byte, string, bool) {
+		coverPath := resolveEPUBHref(baseDir, itemHref)
+		f, err := getZipFile(r, coverPath)
+		if err != nil {
+			return nil, "", false
+		}
+		data, err := ebookparse.ReadZIPFileLimit(f, constants.MaxCoverBytes)
+		if err != nil || len(data) == 0 {
+			return nil, "", false
+		}
+		return data, ebookparse.NormalizeImageMIME(mediaType, data), true
+	}
+
+	tryCoverHTMLPage := func(htmlHref string) ([]byte, string, bool) {
+		pagePath := resolveEPUBHref(baseDir, htmlHref)
+		f, err := getZipFile(r, pagePath)
+		if err != nil {
+			return nil, "", false
+		}
+		data, err := ebookparse.ReadZIPFileLimit(f, constants.MaxArchiveAssetSize)
+		if err != nil {
+			return nil, "", false
+		}
+		pageDir := posixDir(pagePath)
+		for _, m := range coverHTMLImgRegex.FindAllStringSubmatch(string(data), -1) {
+			if len(m) < 2 {
+				continue
+			}
+			imgHref := strings.TrimSpace(m[1])
+			if imgHref == "" || strings.HasPrefix(strings.ToLower(imgHref), "data:") {
+				continue
+			}
+			imgPath := resolveEPUBHref(pageDir, imgHref)
+			if imgFile, err := getZipFile(r, imgPath); err == nil {
+				if imgData, rerr := ebookparse.ReadZIPFileLimit(imgFile, constants.MaxCoverBytes); rerr == nil && len(imgData) > 0 {
+					return imgData, ebookparse.NormalizeImageMIME(imgPath, imgData), true
+				}
+			}
+		}
+		return nil, "", false
+	}
+
+	// 1. EPUB3 properties="cover-image"
 	for _, item := range pkg.Manifest.Items {
-		if coverID != "" && item.ID == coverID && strings.HasPrefix(item.MediaType, "image/") {
-			coverHref = item.Href
-			meta.CoverType = item.MediaType
-			break
-		}
-	}
-	if coverHref == "" {
-		for _, item := range pkg.Manifest.Items {
-			if strings.Contains(strings.ToLower(item.Properties), "cover-image") && strings.HasPrefix(item.MediaType, "image/") {
-				coverHref = item.Href
-				meta.CoverType = item.MediaType
-				break
+		if hasPropertyToken(item.Properties, "cover-image") && isImageItem(item) {
+			if data, mime, ok := tryReadCoverImage(item.Href, item.MediaType); ok {
+				return data, mime
 			}
 		}
 	}
-	if coverHref == "" {
-		for _, item := range pkg.Manifest.Items {
-			itemID := strings.ToLower(item.ID)
-			itemHref := strings.ToLower(item.Href)
-			if strings.HasPrefix(item.MediaType, "image/") && (strings.Contains(itemID, "cover") || strings.Contains(itemHref, "cover")) {
-				coverHref = item.Href
-				meta.CoverType = item.MediaType
-				break
+	// 2. EPUB2 <meta name="cover" content="cover-id"> pointing directly to an image
+	for _, item := range pkg.Manifest.Items {
+		if coverID != "" && item.ID == coverID && isImageItem(item) {
+			if data, mime, ok := tryReadCoverImage(item.Href, item.MediaType); ok {
+				return data, mime
 			}
 		}
 	}
-	if coverHref == "" {
-		for _, ref := range pkg.Guide.References {
-			if strings.EqualFold(ref.Type, "cover") && strings.TrimSpace(ref.Href) != "" {
-				if item, ok := findImageManifestItemByHref(pkg.Manifest.Items, ref.Href); ok {
-					coverHref = item.Href
-					meta.CoverType = item.MediaType
-					break
+	// 3. EPUB2 <meta name="cover"> or guide "cover" pointing to an HTML/XHTML cover wrapper
+	for _, item := range pkg.Manifest.Items {
+		if coverID != "" && item.ID == coverID && isHTMLItem(item) {
+			if data, mime, ok := tryCoverHTMLPage(item.Href); ok {
+				return data, mime
+			}
+		}
+	}
+	// 4. Manifest image with "cover" in ID or Href
+	for _, item := range pkg.Manifest.Items {
+		if !isImageItem(item) {
+			continue
+		}
+		lower := strings.ToLower(item.ID + " " + item.Href)
+		if strings.Contains(lower, "cover") {
+			if data, mime, ok := tryReadCoverImage(item.Href, item.MediaType); ok {
+				return data, mime
+			}
+		}
+	}
+	// 5. Guide cover reference (image or XHTML wrapper)
+	for _, ref := range pkg.Guide.References {
+		if strings.EqualFold(ref.Type, "cover") && strings.TrimSpace(ref.Href) != "" {
+			if item, ok := findImageManifestItemByHref(pkg.Manifest.Items, ref.Href); ok {
+				if data, mime, ok := tryReadCoverImage(item.Href, item.MediaType); ok {
+					return data, mime
 				}
 			}
-		}
-	}
-	if coverHref == "" {
-		for _, item := range pkg.Manifest.Items {
-			if strings.HasPrefix(item.MediaType, "image/") {
-				coverHref = item.Href
-				meta.CoverType = item.MediaType
-				break
+			if data, mime, ok := tryCoverHTMLPage(ref.Href); ok {
+				return data, mime
 			}
 		}
 	}
-
-	if coverHref != "" {
-		baseDir := filepath.Dir(opfPath)
-		if baseDir == "." {
-			baseDir = ""
-		}
-		coverPath := resolveEPUBHref(baseDir, coverHref)
-
-		coverFile, err := getZipFile(r, coverPath)
-		if err == nil {
-			crc, err := coverFile.Open()
-			if err == nil {
-				data, err := ebookparse.ReadAllLimit(crc, constants.MaxCoverBytes)
-				if err == nil {
-					meta.CoverData = data
-				}
-				_ = crc.Close()
+	// 6. Any manifest image fallback
+	for _, item := range pkg.Manifest.Items {
+		if isImageItem(item) {
+			if data, mime, ok := tryReadCoverImage(item.Href, item.MediaType); ok {
+				return data, mime
 			}
 		}
 	}
+	return nil, ""
+}
 
-	return meta, nil
+func isImageItem(item Item) bool {
+	return strings.HasPrefix(strings.ToLower(item.MediaType), "image/") || looksLikeImagePath(item.Href)
+}
+
+func isHTMLItem(item Item) bool {
+	mt := strings.ToLower(strings.TrimSpace(item.MediaType))
+	if strings.Contains(mt, "html") {
+		return true
+	}
+	if mt != "" {
+		return false
+	}
+	ext := strings.ToLower(path.Ext(strings.SplitN(item.Href, "?", 2)[0]))
+	return ext == ".xhtml" || ext == ".html" || ext == ".htm"
+}
+
+func hasTokenCI(list, token string) bool {
+	for _, f := range strings.Fields(list) {
+		if strings.EqualFold(f, token) {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeMetadata(metadata Metadata) NormalizedMetadata {
-	creators := textValues(metadata.Creators)
+	creators := extractPrimaryCreators(metadata.Creators, metadata.Meta)
 	publishers := textValues(metadata.Publishers)
 	languages := textValues(metadata.Languages)
 	dates := textValues(metadata.Dates)
 	series, seriesIndex := extractSeries(metadata.Meta)
+
+	descParts := textValues(metadata.Descriptions)
+	for i := range descParts {
+		descParts[i] = cleanDescriptionText(descParts[i])
+	}
 
 	return NormalizedMetadata{
 		Title:        firstTextValue(metadata.Titles),
 		Creator:      strings.Join(creators, ", "),
 		Creators:     creators,
 		Contributors: textValues(metadata.Contributors),
-		Description:  strings.Join(textValues(metadata.Descriptions), "\n\n"),
+		Description:  strings.Join(descParts, "\n\n"),
 		Publisher:    strings.Join(publishers, ", "),
 		Publishers:   publishers,
 		Language:     strings.Join(languages, ", "),
@@ -283,6 +400,38 @@ func normalizeMetadata(metadata Metadata) NormalizedMetadata {
 		Series:       series,
 		SeriesIndex:  seriesIndex,
 	}
+}
+
+func extractPrimaryCreators(creators []TextValue, meta []Meta) []string {
+	roleByID := make(map[string]string)
+	for _, m := range meta {
+		if strings.EqualFold(m.Property, "role") && m.Refines != "" {
+			id := strings.TrimPrefix(strings.TrimSpace(m.Refines), "#")
+			role := strings.ToLower(cleanMetadataText(m.Value))
+			if id != "" && role != "" {
+				roleByID[id] = role
+			}
+		}
+	}
+	var authors []TextValue
+	for _, c := range creators {
+		role := strings.ToLower(strings.TrimSpace(c.Role))
+		if role == "" && c.ID != "" {
+			role = roleByID[c.ID]
+		}
+		if role == "aut" {
+			authors = append(authors, c)
+		}
+	}
+	if len(authors) > 0 {
+		return textValues(authors)
+	}
+	return textValues(creators)
+}
+
+func cleanDescriptionText(raw string) string {
+	stripped := htmlTagRegexp.ReplaceAllString(raw, " ")
+	return ebookparse.CleanChapterTitle(stripped)
 }
 
 func textValues(values []TextValue) []string {
@@ -348,34 +497,88 @@ func normalizeMeta(items []Meta) []Meta {
 }
 
 func extractSeries(items []Meta) (string, string) {
-	var series string
-	var seriesIndex string
+	var calibreSeries, calibreIdx string
+	type epub3Collection struct {
+		name  string
+		ctype string
+		pos   string
+	}
+	byID := make(map[string]*epub3Collection)
+	var collections []*epub3Collection
+
+	getOrCreate := func(id string) *epub3Collection {
+		if c, ok := byID[id]; ok {
+			return c
+		}
+		c := &epub3Collection{}
+		byID[id] = c
+		return c
+	}
+
+	var fallbackCollection, fallbackGroupPos string
+
 	for _, item := range items {
 		name := strings.ToLower(strings.TrimSpace(item.Name))
 		property := strings.ToLower(strings.TrimSpace(item.Property))
 		content := cleanMetadataText(item.Content)
-		value := cleanMetadataText(item.Value)
 		if content == "" {
-			content = value
+			content = cleanMetadataText(item.Value)
 		}
+		refID := strings.TrimPrefix(strings.TrimSpace(item.Refines), "#")
+
 		switch {
 		case name == "calibre:series" && content != "":
-			series = content
+			calibreSeries = content
 		case name == "calibre:series_index" && content != "":
-			seriesIndex = content
+			calibreIdx = content
 		case property == "belongs-to-collection" && content != "":
-			series = content
+			if item.ID != "" {
+				c := getOrCreate(item.ID)
+				c.name = content
+				collections = append(collections, c)
+			} else if fallbackCollection == "" {
+				fallbackCollection = content
+			}
+		case property == "collection-type" && content != "" && refID != "":
+			getOrCreate(refID).ctype = strings.ToLower(content)
 		case property == "group-position" && content != "":
-			seriesIndex = content
+			if refID != "" {
+				getOrCreate(refID).pos = content
+			} else if fallbackGroupPos == "" {
+				fallbackGroupPos = content
+			}
 		}
 	}
-	return series, seriesIndex
+
+	if calibreSeries != "" {
+		return calibreSeries, calibreIdx
+	}
+	// Prefer collection explicitly typed as "series", then first named collection.
+	for _, c := range collections {
+		if c.name != "" && c.ctype == "series" {
+			pos := c.pos
+			if pos == "" {
+				pos = fallbackGroupPos
+			}
+			return c.name, pos
+		}
+	}
+	for _, c := range collections {
+		if c.name != "" {
+			pos := c.pos
+			if pos == "" {
+				pos = fallbackGroupPos
+			}
+			return c.name, pos
+		}
+	}
+	return fallbackCollection, fallbackGroupPos
 }
 
 func findImageManifestItemByHref(items []Item, href string) (Item, bool) {
 	target := strings.TrimLeft(resolveEPUBHref("", href), "/")
 	for _, item := range items {
-		if !strings.HasPrefix(item.MediaType, "image/") && !looksLikeImagePath(item.Href) {
+		if !isImageItem(item) {
 			continue
 		}
 		itemHref := strings.TrimLeft(resolveEPUBHref("", item.Href), "/")
@@ -425,16 +628,17 @@ func parseNCXTOCEntries(r *zip.ReadCloser, ncxPath string) []TOCItem {
 		return items
 	}
 	defer rc.Close()
+
 	var ncx NCX
-	if err := xml.NewDecoder(io.LimitReader(rc, constants.MaxArchiveAssetSize)).Decode(&ncx); err != nil {
+	if err := decodeXML(rc, &ncx); err != nil {
 		return items
 	}
-	ncxBaseDir := filepath.Dir(ncxPath)
+	ncxBaseDir := posixDir(ncxPath)
 	var walk func(points []NavPoint)
 	walk = func(points []NavPoint) {
-		for _, p := range points {
-			text := ebookparse.CleanChapterTitle(p.NavLabel.Text)
-			src := strings.TrimSpace(p.Content.Src)
+		for _, pt := range points {
+			text := ebookparse.CleanChapterTitle(pt.NavLabel.Text)
+			src := strings.TrimSpace(pt.Content.Src)
 			if text != "" && src != "" {
 				resolved := resolveEPUBHrefWithAnchor(ncxBaseDir, src)
 				items = append(items, TOCItem{
@@ -442,13 +646,81 @@ func parseNCXTOCEntries(r *zip.ReadCloser, ncxPath string) []TOCItem {
 					Href:  resolved,
 				})
 			}
-			if len(p.NavPoints) > 0 {
-				walk(p.NavPoints)
+			if len(pt.NavPoints) > 0 {
+				walk(pt.NavPoints)
 			}
 		}
 	}
 	walk(ncx.NavMap.NavPoints)
 	return items
+}
+
+// extractPrimaryTOCNavHTML locates only the primary <nav epub:type="toc"> (or fallback id="toc")
+// element so <nav epub:type="landmarks"> and <nav epub:type="page-list"> do not pollute TOC.
+func extractPrimaryTOCNavHTML(doc string) string {
+	matches := navTagRegex.FindAllStringIndex(doc, -1)
+	if len(matches) == 0 {
+		return doc
+	}
+
+	type navSpan struct {
+		start int
+		end   int
+		open  string
+	}
+	var stack []int
+	var navs []navSpan
+	for _, m := range matches {
+		token := doc[m[0]:m[1]]
+		if strings.HasPrefix(strings.ToLower(token), "</nav") {
+			if len(stack) > 0 {
+				startIdx := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				if len(stack) == 0 {
+					// Find end of opening tag for type inspection.
+					gt := strings.IndexByte(doc[startIdx:], '>')
+					openTag := ""
+					if gt >= 0 {
+						openTag = doc[startIdx : startIdx+gt+1]
+					}
+					navs = append(navs, navSpan{start: startIdx, end: m[1], open: openTag})
+				}
+			}
+		} else {
+			if !strings.HasSuffix(strings.TrimSpace(strings.TrimSuffix(token, ">")), "/") {
+				stack = append(stack, m[0])
+			}
+		}
+	}
+	if len(navs) == 0 {
+		return doc
+	}
+
+	// Pass 1: explicit epub:type="toc" (or type="toc")
+	for _, n := range navs {
+		if m := epubTypeAttrRegex.FindStringSubmatch(n.open); len(m) >= 2 && hasTokenCI(m[1], "toc") {
+			return doc[n.start:n.end]
+		}
+	}
+	// Pass 2: explicit id="toc"
+	for _, n := range navs {
+		if m := idAttrRegex.FindStringSubmatch(n.open); len(m) >= 2 && strings.EqualFold(strings.TrimSpace(m[1]), "toc") {
+			return doc[n.start:n.end]
+		}
+	}
+	// Pass 3: first <nav> that isn't landmarks/page-list/loi/lot
+	for _, n := range navs {
+		isAux := false
+		if m := epubTypeAttrRegex.FindStringSubmatch(n.open); len(m) >= 2 {
+			if hasTokenCI(m[1], "landmarks") || hasTokenCI(m[1], "page-list") {
+				isAux = true
+			}
+		}
+		if !isAux {
+			return doc[n.start:n.end]
+		}
+	}
+	return ""
 }
 
 func parseEPUB3NavTOCEntries(r *zip.ReadCloser, navPath string) []TOCItem {
@@ -457,73 +729,61 @@ func parseEPUB3NavTOCEntries(r *zip.ReadCloser, navPath string) []TOCItem {
 	if err != nil {
 		return items
 	}
-	rc, err := navFile.Open()
+	data, err := ebookparse.ReadZIPFileLimit(navFile, constants.MaxArchiveAssetSize)
 	if err != nil {
 		return items
 	}
-	defer rc.Close()
-	data, err := ebookparse.ReadAllLimit(rc, constants.MaxArchiveAssetSize)
-	if err != nil {
-		return items
-	}
-	navBaseDir := filepath.Dir(navPath)
-	aRegex := regexp.MustCompile(`(?i)<a[^>]+href=["']([^"']+)["'][^>]*>(.*?)</a>`)
-	matches := aRegex.FindAllStringSubmatch(string(data), -1)
-	tagRegexp := regexp.MustCompile(`<[^>]*>`)
-	for _, m := range matches {
-		if len(m) >= 3 {
-			href := strings.TrimSpace(m[1])
-			text := ebookparse.CleanChapterTitle(tagRegexp.ReplaceAllString(m[2], ""))
-			if text != "" && href != "" {
-				resolved := resolveEPUBHrefWithAnchor(navBaseDir, href)
-				items = append(items, TOCItem{
-					Title: text,
-					Href:  resolved,
-				})
-			}
+	navBaseDir := posixDir(navPath)
+	tocHTML := extractPrimaryTOCNavHTML(string(data))
+	for _, m := range tocHrefAnchorRegex.FindAllStringSubmatch(tocHTML, -1) {
+		if len(m) < 3 {
+			continue
+		}
+		href := strings.TrimSpace(m[1])
+		if href == "" || strings.HasPrefix(href, "#") {
+			continue
+		}
+		text := ebookparse.CleanChapterTitle(htmlTagRegexp.ReplaceAllString(m[2], ""))
+		if text != "" {
+			resolved := resolveEPUBHrefWithAnchor(navBaseDir, href)
+			items = append(items, TOCItem{
+				Title: text,
+				Href:  resolved,
+			})
 		}
 	}
 	return items
 }
 
 func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
-	r, err := zip.OpenReader(filePath)
+	r, err := openEPUBArchive(filePath)
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
+	return parseSpineFromZip(r)
+}
 
-	opfPath, err := findOPFPath(r)
+func parseSpineFromZip(r *zip.ReadCloser) ([]ebookparse.ChapterData, error) {
+	opfPath, pkg, err := parsePackageFromZip(r)
 	if err != nil {
 		return nil, err
 	}
-	opfFile, err := getZipFile(r, opfPath)
-	if err != nil {
-		return nil, err
-	}
-	rc, err := opfFile.Open()
-	if err != nil {
-		return nil, err
-	}
-	var pkg Package
-	_ = xml.NewDecoder(io.LimitReader(rc, constants.MaxArchiveAssetSize)).Decode(&pkg)
-	_ = rc.Close()
 
-	baseDir := filepath.Dir(opfPath)
-	if baseDir == "." {
-		baseDir = ""
-	}
-
+	baseDir := posixDir(opfPath)
 	itemsMap := make(map[string]Item)
 	var ncxPath string
 	var navPath string
 
 	for _, item := range pkg.Manifest.Items {
 		itemsMap[item.ID] = item
-		if item.MediaType == "application/x-dtbncx+xml" || item.ID == pkg.Spine.TOC {
-			ncxPath = resolveEPUBHref(baseDir, item.Href)
+		lowerMT := strings.ToLower(strings.TrimSpace(item.MediaType))
+		if lowerMT == "application/x-dtbncx+xml" || item.ID == pkg.Spine.TOC || strings.HasSuffix(strings.ToLower(item.Href), ".ncx") {
+			if ncxPath == "" || item.ID == pkg.Spine.TOC || lowerMT == "application/x-dtbncx+xml" {
+				ncxPath = resolveEPUBHref(baseDir, item.Href)
+			}
 		}
-		if strings.Contains(item.Properties, "nav") {
+		if hasTokenCI(item.Properties, "nav") {
 			navPath = resolveEPUBHref(baseDir, item.Href)
 		}
 	}
@@ -540,8 +800,7 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 	for _, ref := range pkg.Guide.References {
 		refType := strings.ToLower(ref.Type)
 		if refType == "cover" || refType == "title-page" || refType == "titlepage" {
-			resolved := resolveEPUBHref(baseDir, ref.Href)
-			coverHrefs[resolved] = struct{}{}
+			coverHrefs[resolveEPUBHref(baseDir, ref.Href)] = struct{}{}
 		}
 	}
 
@@ -549,11 +808,17 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 	index := 0
 
 	if len(tocEntries) > 0 {
+		coveredPaths := make(map[string]bool, len(tocEntries))
+		for _, tc := range tocEntries {
+			cleanPath, _, _ := strings.Cut(tc.Href, "#")
+			coveredPaths[cleanPath] = true
+		}
+
 		firstTOCHrefClean, _, _ := strings.Cut(tocEntries[0].Href, "#")
 		var coverPath string
 		for _, ref := range pkg.Spine.Itemrefs {
 			item, ok := itemsMap[ref.IDRef]
-			if !ok || !strings.Contains(item.MediaType, "html") {
+			if !ok || !isHTMLItem(item) {
 				continue
 			}
 			chPath := resolveEPUBHref(baseDir, item.Href)
@@ -566,57 +831,58 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 			}
 		}
 
-		if coverPath != "" {
+		if coverPath != "" && !coveredPaths[coverPath] {
 			chapters = append(chapters, ebookparse.ChapterData{
 				Title:       "Cover",
 				ContentPath: coverPath,
 				Index:       index,
 			})
+			coveredPaths[coverPath] = true
 			index++
 		}
 
-		for _, item := range tocEntries {
+		for _, tc := range tocEntries {
 			chapters = append(chapters, ebookparse.ChapterData{
-				Title:       item.Title,
-				ContentPath: item.Href,
+				Title:       tc.Title,
+				ContentPath: tc.Href,
 				Index:       index,
 			})
+			index++
+		}
+
+		// Preserve any linear OPF spine chapters missing from the TOC (excluding navigation docs).
+		for _, ref := range pkg.Spine.Itemrefs {
+			if strings.EqualFold(ref.Linear, "no") {
+				continue
+			}
+			item, ok := itemsMap[ref.IDRef]
+			if !ok || !isHTMLItem(item) || hasTokenCI(item.Properties, "nav") {
+				continue
+			}
+			chPath := resolveEPUBHref(baseDir, item.Href)
+			if coveredPaths[chPath] {
+				continue
+			}
+			title := extractChapterTitleFromZip(r, chPath, item, coverHrefs, index)
+			chapters = append(chapters, ebookparse.ChapterData{
+				Title:       title,
+				ContentPath: chPath,
+				Index:       index,
+			})
+			coveredPaths[chPath] = true
 			index++
 		}
 
 		return chapters, nil
 	}
 
-	genericSplitRegex := regexp.MustCompile(`(?i)^(index[_-]?)?split[_-]?\d+|(part|section|chunk|page|chapter|text)[_-]?\d+$`)
-
 	for _, ref := range pkg.Spine.Itemrefs {
 		item, ok := itemsMap[ref.IDRef]
-		if !ok || !strings.Contains(item.MediaType, "html") {
+		if !ok || !isHTMLItem(item) {
 			continue
 		}
-
 		chPath := resolveEPUBHref(baseDir, item.Href)
-		var title string
-
-		if _, isCover := coverHrefs[chPath]; isCover || strings.Contains(strings.ToLower(item.ID), "titlepage") || strings.Contains(strings.ToLower(item.Href), "titlepage") {
-			title = "Cover"
-		} else {
-			title = extractTitleFromZip(r, chPath)
-		}
-
-		if title == "" {
-			base := strings.TrimSuffix(filepath.Base(item.Href), filepath.Ext(item.Href))
-			if genericSplitRegex.MatchString(base) {
-				title = "Chương " + strconv.Itoa(index+1)
-			} else {
-				base = strings.ReplaceAll(base, "_", " ")
-				base = strings.ReplaceAll(base, "-", " ")
-				title = base
-			}
-		}
-
-		title = ebookparse.CleanChapterTitle(title)
-
+		title := extractChapterTitleFromZip(r, chPath, item, coverHrefs, index)
 		chapters = append(chapters, ebookparse.ChapterData{
 			Title:       title,
 			ContentPath: chPath,
@@ -628,73 +894,102 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 	return chapters, nil
 }
 
-var htmlTagRegexp = regexp.MustCompile(`<[^>]*>`)
+func extractChapterTitleFromZip(r *zip.ReadCloser, chPath string, item Item, coverHrefs map[string]struct{}, index int) string {
+	var title string
+	if _, isCover := coverHrefs[chPath]; isCover || strings.Contains(strings.ToLower(item.ID), "titlepage") || strings.Contains(strings.ToLower(item.Href), "titlepage") {
+		title = "Cover"
+	} else {
+		title = extractTitleFromZip(r, chPath)
+	}
+	if title == "" {
+		base := strings.TrimSuffix(filepath.Base(item.Href), filepath.Ext(item.Href))
+		if genericSplitRegex.MatchString(base) {
+			title = "Chương " + strconv.Itoa(index+1)
+		} else {
+			base = strings.ReplaceAll(base, "_", " ")
+			base = strings.ReplaceAll(base, "-", " ")
+			title = base
+		}
+	}
+	return ebookparse.CleanChapterTitle(title)
+}
 
-func extractTitleFromZip(r *zip.ReadCloser, path string) string {
-	f, err := getZipFile(r, path)
+func extractTitleFromZip(r *zip.ReadCloser, filePath string) string {
+	f, err := getZipFile(r, filePath)
 	if err != nil {
 		return ""
 	}
-	rc, err := f.Open()
-	if err != nil {
-		return ""
+	data, err := ebookparse.ReadZIPFileLimit(f, 32*1024)
+	if err != nil && len(data) == 0 {
+		// Read prefix if chapter is larger than 32KB? No, ReadZIPFileLimit rejects >32KB; instead stream 16KB safely.
+		rc, oerr := f.Open()
+		if oerr != nil {
+			return ""
+		}
+		buf := make([]byte, 16384)
+		n, _ := io.ReadFull(rc, buf)
+		_ = rc.Close()
+		data = buf[:n]
 	}
-	defer rc.Close()
-
-	buf := make([]byte, 8192)
-	n, _ := rc.Read(buf)
-	html := string(buf[:n])
+	doc := ebookparse.DecodeText(data, "utf-8")
+	lowerHTML := strings.ToLower(doc)
 
 	for _, tag := range []string{"h1", "h2", "h3"} {
-		lowerHtml := strings.ToLower(html)
 		openTag := "<" + tag
-		start := strings.Index(lowerHtml, openTag)
+		start := strings.Index(lowerHTML, openTag)
 		if start != -1 {
-			gt := strings.Index(lowerHtml[start:], ">")
+			gt := strings.Index(lowerHTML[start:], ">")
 			if gt != -1 {
 				startTagEnd := start + gt + 1
 				closeTag := "</" + tag + ">"
-				end := strings.Index(lowerHtml[startTagEnd:], closeTag)
+				end := strings.Index(lowerHTML[startTagEnd:], closeTag)
 				if end != -1 {
-					rawText := html[startTagEnd : startTagEnd+end]
-					cleanText := strings.TrimSpace(htmlTagRegexp.ReplaceAllString(rawText, ""))
-					if cleanText != "" {
-						return cleanText
+					rawText := doc[startTagEnd : startTagEnd+end]
+					cleaned := strings.TrimSpace(htmlTagRegexp.ReplaceAllString(rawText, ""))
+					if cleaned != "" {
+						return cleaned
 					}
 				}
 			}
 		}
 	}
 
-	start := strings.Index(strings.ToLower(html), "<title>")
+	start := strings.Index(lowerHTML, "<title>")
 	if start != -1 {
 		start += len("<title>")
-		end := strings.Index(strings.ToLower(html[start:]), "</title>")
+		end := strings.Index(lowerHTML[start:], "</title>")
 		if end != -1 {
-			title := strings.TrimSpace(html[start : start+end])
+			title := strings.TrimSpace(doc[start : start+end])
 			lower := strings.ToLower(title)
 			if title != "" && lower != "unknown" && lower != "untitled" && lower != "table of contents" {
 				return title
 			}
 		}
 	}
+
 	return ""
 }
 
 func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
-	meta, err := p.ParseMetadata(filePath)
+	r, err := openEPUBArchive(filePath)
 	if err != nil {
 		return nil, err
 	}
+	defer r.Close()
 
-	spine, err := p.ParseSpine(filePath)
+	meta, err := parseMetadataFromZip(r, filePath)
+	if err != nil {
+		return nil, err
+	}
+	spine, err := parseSpineFromZip(r)
 	if err != nil {
 		return nil, err
 	}
 
 	for i := range spine {
-		content, _ := p.GetChapterContent(filePath, spine[i].ContentPath)
-		spine[i].Content = content
+		if data, aerr := getAssetFromZip(r, spine[i].ContentPath); aerr == nil {
+			spine[i].Content = string(data)
+		}
 	}
 
 	return &ebookparse.BookData{
@@ -712,63 +1007,46 @@ func (p *Parser) GetChapterContent(filePath, contentPath string) (string, error)
 }
 
 func (p *Parser) GetAsset(filePath, assetPath string) ([]byte, error) {
-	r, err := zip.OpenReader(filePath)
+	r, err := openEPUBArchive(filePath)
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
+	return getAssetFromZip(r, assetPath)
+}
 
+func getAssetFromZip(r *zip.ReadCloser, assetPath string) ([]byte, error) {
 	assetPathClean, _, _ := strings.Cut(assetPath, "#")
 	assetPathClean, _, _ = strings.Cut(assetPathClean, "?")
-
 	f, err := getZipFile(r, assetPathClean)
 	if err != nil {
 		return nil, err
 	}
-
-	rc, err := f.Open()
-	if err != nil {
-		return nil, err
-	}
-	defer rc.Close()
-
-	return ebookparse.ReadAllLimit(rc, constants.MaxArchiveAssetSize)
+	return ebookparse.ReadZIPFileLimit(f, constants.MaxArchiveAssetSize)
 }
 
 func (p *Parser) ListImages(filePath string) ([]string, error) {
-	r, err := zip.OpenReader(filePath)
+	r, err := openEPUBArchive(filePath)
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
 
-	opfPath, err := findOPFPath(r)
+	opfPath, pkg, err := parsePackageFromZip(r)
 	if err != nil {
 		return nil, err
-	}
-	opfFile, err := getZipFile(r, opfPath)
-	if err != nil {
-		return nil, err
-	}
-	rc, err := opfFile.Open()
-	if err != nil {
-		return nil, err
-	}
-	var pkg Package
-	_ = xml.NewDecoder(io.LimitReader(rc, constants.MaxArchiveAssetSize)).Decode(&pkg)
-	_ = rc.Close()
-
-	baseDir := filepath.Dir(opfPath)
-	if baseDir == "." {
-		baseDir = ""
 	}
 
+	baseDir := posixDir(opfPath)
 	var images []string
+	seen := make(map[string]bool)
 	for _, item := range pkg.Manifest.Items {
 		if isImageManifestItem(r, baseDir, item) {
-			imgPath := filepath.Join(baseDir, item.Href)
-			imgPath = resolveEPUBHref(baseDir, item.Href)
-			images = append(images, imgPath)
+			imgPath := resolveEPUBHref(baseDir, item.Href)
+			if imgPath != "" && !seen[imgPath] {
+				seen[imgPath] = true
+				images = append(images, imgPath)
+			}
 		}
 	}
 
@@ -776,14 +1054,14 @@ func (p *Parser) ListImages(filePath string) ([]string, error) {
 }
 
 func isImageManifestItem(r *zip.ReadCloser, baseDir string, item Item) bool {
-	if strings.HasPrefix(item.MediaType, "image/") {
+	if strings.HasPrefix(strings.ToLower(item.MediaType), "image/") {
 		return true
 	}
-	if item.MediaType != "" {
+	if strings.TrimSpace(item.MediaType) != "" {
 		return false
 	}
-	path := resolveEPUBHref(baseDir, item.Href)
-	f, err := getZipFile(r, path)
+	p := resolveEPUBHref(baseDir, item.Href)
+	f, err := getZipFile(r, p)
 	if err != nil {
 		return false
 	}
@@ -799,41 +1077,63 @@ func isImageManifestItem(r *zip.ReadCloser, baseDir string, item Item) bool {
 
 func findOPFPath(r *zip.ReadCloser) (string, error) {
 	containerFile, err := getZipFile(r, "META-INF/container.xml")
-	if err != nil {
-		return "", errors.New("not a valid epub: missing container.xml")
-	}
-
-	rc, err := containerFile.Open()
-	if err != nil {
-		return "", err
-	}
-	defer rc.Close()
-
-	var container Container
-	if err := xml.NewDecoder(io.LimitReader(rc, constants.MaxArchiveAssetSize)).Decode(&container); err != nil {
-		return "", err
-	}
-
-	for _, rf := range container.Rootfiles {
-		if rf.MediaType == "application/oebps-package+xml" {
-			return rf.FullPath, nil
+	if err == nil {
+		rc, oerr := containerFile.Open()
+		if oerr == nil {
+			var container Container
+			derr := decodeXML(rc, &container)
+			_ = rc.Close()
+			if derr == nil {
+				for _, rf := range container.Rootfiles {
+					mt := strings.ToLower(strings.TrimSpace(rf.MediaType))
+					if mt == "application/oebps-package+xml" || (mt == "" && strings.HasSuffix(strings.ToLower(rf.FullPath), ".opf")) {
+						if norm, ok := ebookparse.NormalizeArchiveEntryPath(rf.FullPath); ok {
+							return norm, nil
+						}
+					}
+				}
+				if len(container.Rootfiles) > 0 {
+					if norm, ok := ebookparse.NormalizeArchiveEntryPath(container.Rootfiles[0].FullPath); ok {
+						return norm, nil
+					}
+				}
+			}
 		}
 	}
 
+	// Fallback: scan archive for any .opf file if container.xml is missing or malformed.
+	for _, f := range r.File {
+		if strings.HasSuffix(strings.ToLower(f.Name), ".opf") {
+			if norm, ok := ebookparse.NormalizeArchiveEntryPath(f.Name); ok {
+				return norm, nil
+			}
+		}
+	}
 	return "", errors.New("no OPF file found")
 }
 
 func getZipFile(r *zip.ReadCloser, name string) (*zip.File, error) {
+	if decoded, err := url.PathUnescape(name); err == nil {
+		name = decoded
+	}
+	normTarget, ok := ebookparse.NormalizeArchiveEntryPath(name)
 	for _, f := range r.File {
-		if f.Name == name {
+		if f.Name == name || (ok && f.Name == normTarget) {
 			return f, nil
+		}
+	}
+	if ok {
+		for _, f := range r.File {
+			if nf, nok := ebookparse.NormalizeArchiveEntryPath(f.Name); nok && (nf == normTarget || strings.EqualFold(nf, normTarget)) {
+				return f, nil
+			}
 		}
 	}
 	return nil, errors.New("file not found in zip: " + name)
 }
 
 func looksLikeImagePath(href string) bool {
-	ext := strings.ToLower(filepath.Ext(strings.SplitN(href, "?", 2)[0]))
+	ext := strings.ToLower(path.Ext(strings.SplitN(href, "?", 2)[0]))
 	switch ext {
 	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".avif":
 		return true
@@ -844,29 +1144,23 @@ func looksLikeImagePath(href string) bool {
 func resolveEPUBHref(baseDir string, href string) string {
 	href, _, _ = strings.Cut(strings.TrimSpace(href), "#")
 	href, _, _ = strings.Cut(href, "?")
+	href = strings.ReplaceAll(href, "\\", "/")
 	if decoded, err := url.PathUnescape(href); err == nil {
 		href = decoded
 	}
-	if baseDir == "." {
-		baseDir = ""
+	if strings.HasPrefix(href, "/") {
+		norm, _ := ebookparse.NormalizeArchiveEntryPath(strings.TrimLeft(href, "/"))
+		return norm
 	}
-	value := filepath.Join(baseDir, href)
-	return strings.ReplaceAll(value, "\\", "/")
+	joined := path.Join(baseDir, href)
+	norm, _ := ebookparse.NormalizeArchiveEntryPath(joined)
+	return norm
 }
 
 func resolveEPUBHrefWithAnchor(baseDir string, rawHref string) string {
 	rawHref = strings.TrimSpace(rawHref)
 	parts := strings.SplitN(rawHref, "#", 2)
-	pathPart := parts[0]
-	pathPart, _, _ = strings.Cut(pathPart, "?")
-	if decoded, err := url.PathUnescape(pathPart); err == nil {
-		pathPart = decoded
-	}
-	if baseDir == "." {
-		baseDir = ""
-	}
-	value := filepath.Join(baseDir, pathPart)
-	resolvedPath := strings.ReplaceAll(value, "\\", "/")
+	resolvedPath := resolveEPUBHref(baseDir, parts[0])
 	if len(parts) > 1 && parts[1] != "" {
 		return resolvedPath + "#" + parts[1]
 	}

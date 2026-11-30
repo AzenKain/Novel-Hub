@@ -231,3 +231,124 @@ func writeMobiFixture(t *testing.T, records [][]byte) string {
 	}
 	return path
 }
+
+func TestMobiHuffCDICAndCP1252AndTrailingFlags(t *testing.T) {
+	// Construct a valid HUFF + CDIC compressed MOBI with Windows-1252 encoding and ExtraDataFlags.
+	phrase0 := []byte("<html><body><p>Caf")
+	phrase0 = append(phrase0, 0xe9, ' ', 0x97, ' ') // 'é' and '—' in Windows-1252
+	phrase1 := []byte("HUFF/CDIC decompression decoded cleanly with full readable prose!</p></body></html>")
+	totalText := len(phrase0) + len(phrase1)
+
+	// Record 0: PalmDOC + MOBI header + EXTH Language (524)
+	r0 := make([]byte, 16+0xe4+24)
+	binary.BigEndian.PutUint16(r0[0:2], compressionHuff)
+	binary.BigEndian.PutUint32(r0[4:8], uint32(totalText))
+	binary.BigEndian.PutUint16(r0[8:10], 1) // 1 text record
+	binary.BigEndian.PutUint16(r0[10:12], 4096)
+	m := 16
+	copy(r0[m:], []byte("MOBI"))
+	binary.BigEndian.PutUint32(r0[m+4:m+8], 0xe4)   // headerLen
+	binary.BigEndian.PutUint32(r0[m+12:m+16], 1252) // CP1252 encoding
+	binary.BigEndian.PutUint32(r0[m+0x5c:m+0x60], 0xffffffff)
+	binary.BigEndian.PutUint32(r0[m+0x60:m+0x64], 2) // HuffOffset = record 2
+	binary.BigEndian.PutUint32(r0[m+0x64:m+0x68], 2) // HuffCount = 2 (HUFF + 1 CDIC)
+	binary.BigEndian.PutUint32(r0[m+0xe0:m+0xe4], 1) // ExtraDataFlags bit 0 (overlap)
+	exthOff := m + 0xe4
+	copy(r0[exthOff:], []byte("EXTH"))
+	binary.BigEndian.PutUint32(r0[exthOff+4:exthOff+8], 24)
+	binary.BigEndian.PutUint32(r0[exthOff+8:exthOff+12], 1)
+	binary.BigEndian.PutUint32(r0[exthOff+12:exthOff+16], 524) // Language
+	binary.BigEndian.PutUint32(r0[exthOff+16:exthOff+20], 10)
+	copy(r0[exthOff+20:exthOff+22], []byte("fr"))
+
+	// Record 1: 1 text record: bits 0 then 1 (byte 0x40), plus 2-byte trailing overlap marker (size=1 -> last byte & 3 = 1 -> 2 bytes trimmed)
+	rec1 := []byte{0x40, 0xaa, 0x01}
+
+	// Record 2: HUFF table
+	huff := make([]byte, 24+256*4+64*4)
+	copy(huff[:4], []byte("HUFF"))
+	binary.BigEndian.PutUint32(huff[16:20], 24)
+	binary.BigEndian.PutUint32(huff[20:24], 24+256*4)
+	for i := 0; i < 128; i++ {
+		binary.BigEndian.PutUint32(huff[24+i*4:28+i*4], (0<<8)|0x80|1)
+	}
+	for i := 128; i < 256; i++ {
+		binary.BigEndian.PutUint32(huff[24+i*4:28+i*4], (1<<8)|0x80|1)
+	}
+
+	// Record 3: CDIC table
+	cdicHdr := 16
+	offTableLen := 4 // 2 entries * 2 bytes
+	p0Start := offTableLen
+	p1Start := p0Start + 2 + len(phrase0)
+	cdic := make([]byte, cdicHdr+p1Start+2+len(phrase1))
+	copy(cdic[:4], []byte("CDIC"))
+	binary.BigEndian.PutUint32(cdic[4:8], 16)
+	binary.BigEndian.PutUint32(cdic[8:12], 2)
+	binary.BigEndian.PutUint32(cdic[12:16], 4)
+	binary.BigEndian.PutUint16(cdic[cdicHdr:cdicHdr+2], uint16(p0Start))
+	binary.BigEndian.PutUint16(cdic[cdicHdr+2:cdicHdr+4], uint16(p1Start))
+	binary.BigEndian.PutUint16(cdic[cdicHdr+p0Start:], uint16(0x8000|len(phrase0)))
+	copy(cdic[cdicHdr+p0Start+2:], phrase0)
+	binary.BigEndian.PutUint16(cdic[cdicHdr+p1Start:], uint16(0x8000|len(phrase1)))
+	copy(cdic[cdicHdr+p1Start+2:], phrase1)
+
+	path := writeMobiFixture(t, [][]byte{r0, rec1, huff, cdic})
+	book, err := NewParser().ParseBook(path)
+	if err != nil {
+		t.Fatalf("ParseBook huff: %v", err)
+	}
+	if book.Metadata.Language != "fr" {
+		t.Fatalf("Language = %q, want fr", book.Metadata.Language)
+	}
+	if len(book.Chapters) == 0 || !strings.Contains(book.Chapters[0].Content, "Café — HUFF/CDIC decompression decoded cleanly with full readable prose!") {
+		t.Fatalf("unexpected HUFF CP1252 output: %+v", book.Chapters)
+	}
+}
+
+func TestMobiRejectsDRMGracefully(t *testing.T) {
+	r0 := mobiHeaderRecord(0xffffffff)
+	binary.BigEndian.PutUint16(r0[0:2], compressionPalmDOC)
+	binary.BigEndian.PutUint16(r0[12:14], 2) // Kindle DRM
+	path := writeMobiFixture(t, [][]byte{r0, []byte("encrypted")})
+
+	book, err := NewParser().ParseBook(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(book.Chapters[0].Content, "DRM-protected") {
+		t.Fatalf("expected DRM explanation HTML, got: %s", book.Chapters[0].Content)
+	}
+}
+
+func TestMobiSampleAZW3RegressionCheck(t *testing.T) {
+	handPath := filepath.Join("..", "..", "..", "sample_file", "anna-katharine-green_hand-and-ring.azw3")
+	if _, err := os.Stat(handPath); err == nil {
+		book, err := NewParser().ParseBook(handPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if book.Metadata.Language != "en" || book.Metadata.Author != "Anna Katharine Green" {
+			t.Fatalf("unexpected hand-and-ring metadata: %+v", book.Metadata)
+		}
+		if len(book.Chapters) != 53 {
+			t.Fatalf("chapters = %d, want 53 (all KF8 chapters preserved)", len(book.Chapters))
+		}
+		if len(book.Chapters[3].Content) < 10000 {
+			t.Fatalf("chapter 1 content truncated (%d bytes)", len(book.Chapters[3].Content))
+		}
+	}
+
+	famousPath := filepath.Join("..", "..", "..", "sample_file", "famouspaintings.azw3")
+	if _, err := os.Stat(famousPath); err == nil {
+		book, err := NewParser().ParseBook(famousPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range book.Chapters {
+			if strings.Contains(ch.Content, "kindle:embed:") {
+				t.Fatalf("unresolved kindle:embed in chapter %q", ch.Title)
+			}
+		}
+	}
+}

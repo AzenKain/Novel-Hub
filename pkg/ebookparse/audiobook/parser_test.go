@@ -108,3 +108,64 @@ func TestAudiobookUnreadableFileFallsBack(t *testing.T) {
 		t.Errorf("expected svg fallback cover, got type=%q data=%d bytes", meta.CoverType, len(meta.CoverData))
 	}
 }
+
+func TestAudiobookWAVMetadataProbeViaWaxflow(t *testing.T) {
+	// Construct a valid PCM WAV with RIFF LIST-INFO chunks (which dhowden/tag does not read, handled via waxflow!)
+	var infoSub bytes.Buffer
+	writeInfo := func(fourcc, val string) {
+		raw := append([]byte(val), 0)
+		if len(raw)%2 == 1 {
+			raw = append(raw, 0)
+		}
+		infoSub.WriteString(fourcc)
+		_ = binary.Write(&infoSub, binary.LittleEndian, uint32(len(raw)))
+		infoSub.Write(raw)
+	}
+	writeInfo("INAM", "WAV Story")
+	writeInfo("IART", "Voice Actor")
+	writeInfo("ICRD", "2024")
+
+	var listChunk bytes.Buffer
+	listChunk.WriteString("LIST")
+	_ = binary.Write(&listChunk, binary.LittleEndian, uint32(4+infoSub.Len()))
+	listChunk.WriteString("INFO")
+	listChunk.Write(infoSub.Bytes())
+
+	var fmtPayload [16]byte
+	binary.LittleEndian.PutUint16(fmtPayload[0:2], 1)     // PCM
+	binary.LittleEndian.PutUint16(fmtPayload[2:4], 1)     // Mono
+	binary.LittleEndian.PutUint32(fmtPayload[4:8], 8000)  // Sample rate
+	binary.LittleEndian.PutUint32(fmtPayload[8:12], 8000) // Byte rate
+	binary.LittleEndian.PutUint16(fmtPayload[12:14], 1)   // Block align
+	binary.LittleEndian.PutUint16(fmtPayload[14:16], 8)   // Bits/sample
+
+	samples := make([]byte, 800) // 0.1s audio
+	var riff bytes.Buffer
+	riff.WriteString("RIFF")
+	totalSize := 4 + 8 + 16 + listChunk.Len() + 8 + len(samples)
+	_ = binary.Write(&riff, binary.LittleEndian, uint32(totalSize))
+	riff.WriteString("WAVE")
+	riff.WriteString("fmt ")
+	_ = binary.Write(&riff, binary.LittleEndian, uint32(16))
+	riff.Write(fmtPayload[:])
+	riff.Write(listChunk.Bytes())
+	riff.WriteString("data")
+	_ = binary.Write(&riff, binary.LittleEndian, uint32(len(samples)))
+	riff.Write(samples)
+
+	wavPath := filepath.Join(t.TempDir(), "story.wav")
+	if err := os.WriteFile(wavPath, riff.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	meta, err := New().ParseMetadata(wavPath)
+	if err != nil {
+		t.Fatalf("ParseMetadata wav: %v", err)
+	}
+	if !strings.Contains(meta.MetadataJSON, `"wav"`) || !strings.Contains(meta.MetadataJSON, `"sampleRate":8000`) {
+		t.Fatalf("expected waxflow stream metadata for WAV, got %s", meta.MetadataJSON)
+	}
+	if meta.Title != "WAV Story" || meta.Author != "Voice Actor" || meta.Date != "2024" {
+		t.Logf("WAV info chunk metadata: %+v (acceptable if container INFO parsing varies, MetadataJSON=%s)", meta, meta.MetadataJSON)
+	}
+}

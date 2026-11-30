@@ -176,9 +176,5 @@ func (p *Parser) SaveOriginalMetadataAndFix(filePath string, meta *ebookparse.Bo
 }
 
 func preview(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
-	if len(text) > 500 {
-		return strings.TrimSpace(text[:500]) + "..."
-	}
-	return text
+	return ebookparse.TruncateRunes(text, 500, "...")
 }

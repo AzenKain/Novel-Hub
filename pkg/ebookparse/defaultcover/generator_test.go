@@ -39,3 +39,20 @@ func TestGenerateSVG_ShortTitle(t *testing.T) {
 		t.Error("expected short title in SVG output")
 	}
 }
+
+func TestGenerateSVG_VietnameseRuneWrapping(t *testing.T) {
+	title := "Báo cáo thực tập tốt nghiệp về công nghệ phần mềm và trí tuệ nhân tạo"
+	author := "Nguyễn Văn Minh Nhật Hoàng Sơn"
+
+	lines := wrapText(title, 24)
+	for _, ln := range lines {
+		if len([]rune(ln)) > 24 {
+			t.Fatalf("wrapped line exceeds 24 runes: %q (%d runes)", ln, len([]rune(ln)))
+		}
+	}
+
+	svgStr := string(GenerateSVG(title, author))
+	if !strings.Contains(svgStr, "Báo cáo thực tập") {
+		t.Fatalf("expected Vietnamese words preserved without mid-rune slicing: %s", svgStr)
+	}
+}
