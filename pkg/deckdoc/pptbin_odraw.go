@@ -1,0 +1,1183 @@
+package deckdoc
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"unicode/utf16"
+)
+
+// [MS-PPT] / [MS-ODRAW] Record Type Constants
+const (
+	pptRecDocumentContainer      = 0x03E8
+	pptRecDocumentAtom           = 0x03E9
+	pptRecSlideContainer         = 0x03EE
+	pptRecSlideAtom              = 0x03EF
+	pptRecNotesContainer         = 0x03F0
+	pptRecNotesAtom              = 0x03F1
+	pptRecEnvironment            = 0x03F2
+	pptRecSlidePersistAtom       = 0x03F3
+	pptRecMainMasterContainer    = 0x03F8
+	pptRecSlideShowSlideInfoAtom = 0x03F9
+	pptRecDrawingGroup           = 0x040B
+	pptRecPPDrawing              = 0x040C
+	pptRecFontCollection         = 0x07D5
+	pptRecColorSchemeAtom        = 0x07F0
+	pptRecOEPlaceholderAtom      = 0x0BC3
+	pptRecOutlineTextRefAtom     = 0x0F9E
+	pptRecTextHeaderAtom         = 0x0F9F
+	pptRecTextCharsAtom          = 0x0FA0
+	pptRecStyleTextPropAtom      = 0x0FA1
+	pptRecTxMasterStyleAtom      = 0x0FA3
+	pptRecTextBytesAtom          = 0x0FA8
+	pptRecFontEntityAtom         = 0x0FB7
+	pptRecSlideListWithText      = 0x0FF0
+	pptRecUserEditAtom           = 0x0FF5
+	pptRecCurrentUserAtom        = 0x0FF6
+	pptRecPersistPtrFull         = 0x1771
+	pptRecPersistPtrIncremental  = 0x1772
+	pptRecCryptSession           = 0x2F14
+
+	odrawRecDggContainer    = 0xF000
+	odrawRecBStoreContainer = 0xF001
+	odrawRecDgContainer     = 0xF002
+	odrawRecSpgrContainer   = 0xF003
+	odrawRecSpContainer     = 0xF004
+	odrawRecFBSE            = 0xF007
+	odrawRecSpgr            = 0xF009
+	odrawRecSp              = 0xF00A
+	odrawRecOpt             = 0xF00B
+	odrawRecClientTextbox   = 0xF00D
+	odrawRecChildAnchor     = 0xF00F
+	odrawRecClientAnchor    = 0xF010
+	odrawRecClientData      = 0xF011
+	odrawRecBlipStart       = 0xF018
+	odrawRecBlipEnd         = 0xF117
+	odrawRecTertiaryOpt     = 0xF122
+)
+
+type pptOutlineBlock struct {
+	textType  uint32
+	fullText  string
+	styleData []byte
+}
+
+type pptRecHeader struct {
+	verInst uint16
+	recVer  uint8
+	recInst uint16
+	recType uint16
+	recLen  uint32
+	payload []byte
+	nextOff int
+}
+
+func readPPTHeader(data []byte, off int) (pptRecHeader, bool) {
+	if off < 0 || off+8 > len(data) {
+		return pptRecHeader{}, false
+	}
+	vi := binary.LittleEndian.Uint16(data[off : off+2])
+	rt := binary.LittleEndian.Uint16(data[off+2 : off+4])
+	rl := binary.LittleEndian.Uint32(data[off+4 : off+8])
+	end := off + 8 + int(rl)
+	if rl > uint32(len(data)) || end > len(data) || end < off+8 {
+		end = len(data)
+	}
+	return pptRecHeader{
+		verInst: vi,
+		recVer:  uint8(vi & 0x000F),
+		recInst: (vi >> 4) & 0x0FFF,
+		recType: rt,
+		recLen:  rl,
+		payload: data[off+8 : end],
+		nextOff: end,
+	}, true
+}
+
+func isPPTContainer(h pptRecHeader) bool {
+	return h.recVer == 0x0F
+}
+
+func iterPPTRecords(data []byte, fn func(h pptRecHeader) bool) {
+	off := 0
+	for off+8 <= len(data) {
+		h, ok := readPPTHeader(data, off)
+		if !ok {
+			break
+		}
+		if h.nextOff <= off {
+			break
+		}
+		if !fn(h) {
+			break
+		}
+		off = h.nextOff
+	}
+}
+
+// resolvePPTColor converts an MS-PPT COLORREF (4 bytes: R, G, B, index) to "#RRGGBB".
+func resolvePPTColor(raw uint32, scheme [8]string) (string, bool) {
+	r := uint8(raw & 0xFF)
+	g := uint8((raw >> 8) & 0xFF)
+	b := uint8((raw >> 16) & 0xFF)
+	idx := uint8((raw >> 24) & 0xFF)
+	switch {
+	case idx == 0xFE || idx == 0x00 && (r != 0 || g != 0 || b != 0):
+		return fmt.Sprintf("#%02X%02X%02X", r, g, b), true
+	case idx == 0x08:
+		slot := int(r)
+		if slot >= 0 && slot < len(scheme) && scheme[slot] != "" {
+			return scheme[slot], true
+		}
+		return "", false
+	case idx == 0xFF:
+		return "", false
+	case idx < 8 && scheme[idx] != "":
+		return scheme[idx], true
+	default:
+		return fmt.Sprintf("#%02X%02X%02X", r, g, b), true
+	}
+}
+
+func parseODrawOptProps(payload []byte, recInst uint16) map[uint16]uint32 {
+	out := make(map[uint16]uint32)
+	n := int(recInst)
+	if n*6 > len(payload) {
+		n = len(payload) / 6
+	}
+	for i := 0; i < n; i++ {
+		off := i * 6
+		pidFlag := binary.LittleEndian.Uint16(payload[off : off+2])
+		val := binary.LittleEndian.Uint32(payload[off+2 : off+6])
+		pid := pidFlag & 0x3FFF
+		isComplex := pidFlag&0x8000 != 0
+		// Complex properties store trailing byte length in `val`, NOT a scalar ID/color.
+		if !isComplex {
+			out[pid] = val
+		}
+	}
+	return out
+}
+
+func msosptToPreset(spType uint16) string {
+	switch spType {
+	case 0, 1, 75, 202:
+		return "rect"
+	case 2:
+		return "roundRect"
+	case 3:
+		return "ellipse"
+	case 4:
+		return "diamond"
+	case 5:
+		return "triangle"
+	case 6:
+		return "rtTriangle"
+	case 7:
+		return "parallelogram"
+	case 8:
+		return "trapezoid"
+	case 9:
+		return "hexagon"
+	case 10:
+		return "octagon"
+	case 11:
+		return "plus"
+	case 12:
+		return "star5"
+	case 13, 66:
+		return "rightArrow"
+	case 15:
+		return "homePlate"
+	case 19:
+		return "arc"
+	case 20, 32:
+		return "straightConnector1"
+	case 23:
+		return "donut"
+	case 33, 34, 35, 36:
+		return "bentConnector3"
+	case 37, 38, 39:
+		return "curvedConnector3"
+	case 55:
+		return "chevron"
+	case 56:
+		return "pentagon"
+	case 58:
+		return "star4"
+	case 59:
+		return "star8"
+	case 61, 62:
+		return "wedgeRectCallout"
+	case 63:
+		return "wedgeEllipseCallout"
+	case 67:
+		return "leftArrow"
+	case 68:
+		return "upArrow"
+	case 69:
+		return "downArrow"
+	case 70:
+		return "leftRightArrow"
+	case 71:
+		return "upDownArrow"
+	case 74:
+		return "heart"
+	case 87, 88:
+		return "bracketPair"
+	case 89, 90:
+		return "bracePair"
+	case 94:
+		return "notchedRightArrow"
+	case 109:
+		return "flowChartProcess"
+	case 110:
+		return "flowChartDecision"
+	case 111:
+		return "flowChartInputOutput"
+	case 114:
+		return "flowChartTerminator"
+	case 115:
+		return "flowChartDocument"
+	case 121:
+		return "flowChartPreparation"
+	default:
+		return "rect"
+	}
+}
+
+func parsePPTClientAnchor(payload []byte) (x, y, w, h float64, ok bool) {
+	if len(payload) == 8 {
+		// [MS-PPT] §2.7.2 SmallRect: top(i16), left(i16), right(i16), bottom(i16)
+		t := int64(int16(binary.LittleEndian.Uint16(payload[0:2])))
+		l := int64(int16(binary.LittleEndian.Uint16(payload[2:4])))
+		r := int64(int16(binary.LittleEndian.Uint16(payload[4:6])))
+		b := int64(int16(binary.LittleEndian.Uint16(payload[6:8])))
+		return masterToPt(l), masterToPt(t), math.Max(0, masterToPt(r-l)), math.Max(0, masterToPt(b-t)), true
+	}
+	if len(payload) >= 16 {
+		t := int64(int32(binary.LittleEndian.Uint32(payload[0:4])))
+		l := int64(int32(binary.LittleEndian.Uint32(payload[4:8])))
+		r := int64(int32(binary.LittleEndian.Uint32(payload[8:12])))
+		b := int64(int32(binary.LittleEndian.Uint32(payload[12:16])))
+		return masterToPt(l), masterToPt(t), math.Max(0, masterToPt(r-l)), math.Max(0, masterToPt(b-t)), true
+	}
+	return 0, 0, 0, 0, false
+}
+
+func parseODrawChildAnchor(payload []byte) (x, y, w, h float64, ok bool) {
+	if len(payload) >= 16 {
+		l := float64(int32(binary.LittleEndian.Uint32(payload[0:4])))
+		t := float64(int32(binary.LittleEndian.Uint32(payload[4:8])))
+		r := float64(int32(binary.LittleEndian.Uint32(payload[8:12])))
+		b := float64(int32(binary.LittleEndian.Uint32(payload[12:16])))
+		return l, t, math.Max(0, r-l), math.Max(0, b-t), true
+	}
+	return 0, 0, 0, 0, false
+}
+
+type pptParaStyle struct {
+	count        int
+	level        int
+	align        string
+	hasBullet    bool
+	hasBulSet    bool
+	bulletChar   string
+	marginLeftPt float64
+	indentPt     float64
+	spaceBefPt   float64
+	spaceAftPt   float64
+	lineMult     float64
+}
+
+type pptCharStyle struct {
+	count      int
+	bold       bool
+	italic     bool
+	underline  bool
+	fontFamily string
+	fontSizePt float64
+	color      string
+}
+
+func readPPTPFProps(data []byte, off int, indentLvl int, cnt int) (pptParaStyle, int, bool) {
+	if off+4 > len(data) {
+		return pptParaStyle{}, off, false
+	}
+	masks := binary.LittleEndian.Uint32(data[off : off+4])
+	off += 4
+	ps := pptParaStyle{count: cnt, level: indentLvl}
+	if masks&0x000F != 0 { // hasBullet / bulletFlags bits share a single 2-byte field
+		if off+2 > len(data) {
+			return ps, off, false
+		}
+		bulFlags := binary.LittleEndian.Uint16(data[off : off+2])
+		if masks&0x0001 != 0 {
+			ps.hasBulSet = true
+			ps.hasBullet = bulFlags&0x0001 != 0
+		}
+		off += 2
+	}
+	if masks&0x0080 != 0 && off+2 <= len(data) { // bulletChar
+		u := binary.LittleEndian.Uint16(data[off : off+2])
+		ps.bulletChar = string(rune(u))
+		off += 2
+	}
+	if masks&0x0010 != 0 && off+2 <= len(data) { // bulletFontRef
+		off += 2
+	}
+	if masks&0x0040 != 0 && off+2 <= len(data) { // bulletSize
+		off += 2
+	}
+	if masks&0x0020 != 0 && off+4 <= len(data) { // bulletColor
+		off += 4
+	}
+	if masks&0x0800 != 0 && off+2 <= len(data) { // alignment
+		al := binary.LittleEndian.Uint16(data[off : off+2])
+		off += 2
+		switch al {
+		case 0:
+			ps.align = "left"
+		case 1:
+			ps.align = "center"
+		case 2:
+			ps.align = "right"
+		case 3, 4:
+			ps.align = "justify"
+		}
+	}
+	if masks&0x1000 != 0 && off+2 <= len(data) { // lineSpacing
+		ls := int16(binary.LittleEndian.Uint16(data[off : off+2]))
+		if ls > 0 {
+			ps.lineMult = float64(ls) / 100.0
+		}
+		off += 2
+	}
+	if masks&0x2000 != 0 && off+2 <= len(data) { // spaceBefore
+		sb := int16(binary.LittleEndian.Uint16(data[off : off+2]))
+		if sb < 0 {
+			ps.spaceBefPt = masterToPt(int64(-sb))
+		}
+		off += 2
+	}
+	if masks&0x4000 != 0 && off+2 <= len(data) { // spaceAfter
+		sa := int16(binary.LittleEndian.Uint16(data[off : off+2]))
+		if sa < 0 {
+			ps.spaceAftPt = masterToPt(int64(-sa))
+		}
+		off += 2
+	}
+	if masks&0x0100 != 0 && off+2 <= len(data) { // leftMargin
+		ml := int16(binary.LittleEndian.Uint16(data[off : off+2]))
+		ps.marginLeftPt = masterToPt(int64(ml))
+		off += 2
+	}
+	if masks&0x0400 != 0 && off+2 <= len(data) { // indent
+		ind := int16(binary.LittleEndian.Uint16(data[off : off+2]))
+		ps.indentPt = masterToPt(int64(ind))
+		off += 2
+	}
+	if masks&0x8000 != 0 && off+2 <= len(data) { // defaultTabSize
+		off += 2
+	}
+	if masks&0x00100000 != 0 && off+2 <= len(data) { // tabStops array
+		cntTabs := int(binary.LittleEndian.Uint16(data[off : off+2]))
+		off += 2 + cntTabs*4
+	}
+	if masks&0x00010000 != 0 && off+2 <= len(data) { // fontAlign
+		off += 2
+	}
+	if masks&0x000E0000 != 0 && off+2 <= len(data) { // charWrap|wordWrap|overflow share ONE 2-byte wrapFlags field
+		off += 2
+	}
+	if masks&0x00200000 != 0 && off+2 <= len(data) { // textDirection
+		off += 2
+	}
+	return ps, off, true
+}
+
+func readPPTCFProps(data []byte, off int, cnt int, fonts []string, scheme [8]string) (pptCharStyle, int, bool) {
+	if off+4 > len(data) {
+		return pptCharStyle{}, off, false
+	}
+	masks := binary.LittleEndian.Uint32(data[off : off+4])
+	off += 4
+	cs := pptCharStyle{count: cnt}
+	if masks&0x0000FFFF != 0 && off+2 <= len(data) {
+		cf := binary.LittleEndian.Uint16(data[off : off+2])
+		off += 2
+		cs.bold = cf&0x0001 != 0
+		cs.italic = cf&0x0002 != 0
+		cs.underline = cf&0x0004 != 0
+	}
+	if masks&0x00010000 != 0 && off+2 <= len(data) { // bit 16: typeface
+		idx := int(binary.LittleEndian.Uint16(data[off : off+2]))
+		if idx >= 0 && idx < len(fonts) && fonts[idx] != "" {
+			cs.fontFamily = fonts[idx]
+		}
+		off += 2
+	}
+	if masks&0x00200000 != 0 && off+2 <= len(data) { // bit 21: oldEATypeface
+		off += 2
+	}
+	if masks&0x00400000 != 0 && off+2 <= len(data) { // bit 22: ansiTypeface
+		off += 2
+	}
+	if masks&0x00800000 != 0 && off+2 <= len(data) { // bit 23: symbolTypeface
+		off += 2
+	}
+	if masks&0x00020000 != 0 && off+2 <= len(data) { // bit 17: size
+		sz := binary.LittleEndian.Uint16(data[off : off+2])
+		if sz > 0 && sz < 400 {
+			cs.fontSizePt = float64(sz)
+		}
+		off += 2
+	}
+	if masks&0x00040000 != 0 && off+4 <= len(data) { // bit 18: color
+		rawC := binary.LittleEndian.Uint32(data[off : off+4])
+		if hex, ok := resolvePPTColor(rawC, scheme); ok {
+			cs.color = hex
+		}
+		off += 4
+	}
+	if masks&0x00080000 != 0 && off+2 <= len(data) { // bit 19: position
+		off += 2
+	}
+	// PPT 2002+ extended TextCFException fields in bit order:
+	if masks&0x00100000 != 0 && off+4 <= len(data) { // bit 20: pp10ext
+		off += 4
+	}
+	if masks&0x01000000 != 0 && off+2 <= len(data) { // bit 24: newEAFontRef
+		off += 2
+	}
+	if masks&0x02000000 != 0 && off+2 <= len(data) { // bit 25: csFontRef
+		off += 2
+	}
+	if masks&0x04000000 != 0 && off+4 <= len(data) { // bit 26: pp11ext
+		off += 4
+	}
+	return cs, off, true
+}
+
+func parseTxMasterStyleAtom(payload []byte, fonts []string, scheme [8]string) *TextLevelProps {
+	if len(payload) < 10 {
+		return nil
+	}
+	cLevels := int(binary.LittleEndian.Uint16(payload[0:2]))
+	if cLevels <= 0 {
+		return nil
+	}
+	off := 2
+	// Level 0 TextPFException (masks + props) followed immediately by Level 0 TextCFException (masks + props)
+	_, nextOff, ok := readPPTPFProps(payload, off, 0, 0)
+	if !ok {
+		return nil
+	}
+	off = nextOff
+	cs, _, ok := readPPTCFProps(payload, off, 0, fonts, scheme)
+	if !ok {
+		return nil
+	}
+	lvl := &TextLevelProps{Color: cs.color, FontFamily: cs.fontFamily}
+	if cs.fontSizePt > 0 {
+		sz := cs.fontSizePt
+		lvl.FontSizePt = &sz
+	}
+	if cs.bold {
+		b := true
+		lvl.Bold = &b
+	}
+	return lvl
+}
+
+// parsePPTClientTextbox extracts paragraphs from ClientTextbox atoms: TextHeaderAtom, OutlineTextRefAtom, TextCharsAtom/TextBytesAtom, StyleTextPropAtom.
+func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txMasters map[uint16]*TextLevelProps, outlineBlocks []pptOutlineBlock) (*TextBody, uint32) {
+	var textType uint32 = 4 // Other by default
+	var fullText string
+	var styleData []byte
+	var outlineIdx int = -1
+
+	iterPPTRecords(payload, func(h pptRecHeader) bool {
+		switch h.recType {
+		case pptRecTextHeaderAtom:
+			if len(h.payload) >= 4 {
+				textType = binary.LittleEndian.Uint32(h.payload[:4])
+			}
+		case pptRecOutlineTextRefAtom:
+			if len(h.payload) >= 4 {
+				outlineIdx = int(int32(binary.LittleEndian.Uint32(h.payload[:4])))
+			}
+		case pptRecTextCharsAtom:
+			fullText = decodePPTUTF16LE(h.payload)
+		case pptRecTextBytesAtom:
+			fullText = decodePPTCP1252(h.payload)
+		case pptRecStyleTextPropAtom:
+			styleData = h.payload
+		}
+		return true
+	})
+
+	if fullText == "" && outlineIdx >= 0 && outlineIdx < len(outlineBlocks) {
+		blk := outlineBlocks[outlineIdx]
+		textType = blk.textType
+		fullText = blk.fullText
+		if len(styleData) == 0 {
+			styleData = blk.styleData
+		}
+	}
+
+	if strings.TrimSpace(fullText) == "" {
+		return nil, textType
+	}
+
+	// Count MS-PPT UTF-16 code units BEFORE CRLF collapsing so StyleTextPropAtom character counts never drift.
+	totalUnits := len(utf16.Encode([]rune(fullText))) + 1
+
+	// Normalize CRLF / CR / VT to \n
+	fullText = strings.ReplaceAll(fullText, "\r\n", "\n")
+	fullText = strings.ReplaceAll(fullText, "\r", "\n")
+
+	var pRuns []pptParaStyle
+	var cRuns []pptCharStyle
+
+	if len(styleData) > 0 {
+		off := 0
+		coveredP := 0
+		for off+10 <= len(styleData) && coveredP < totalUnits {
+			cnt := int(binary.LittleEndian.Uint32(styleData[off : off+4]))
+			off += 4
+			if cnt <= 0 {
+				break
+			}
+			coveredP += cnt
+			indentLvl := int(binary.LittleEndian.Uint16(styleData[off : off+2]))
+			off += 2
+			ps, nextOff, ok := readPPTPFProps(styleData, off, indentLvl, cnt)
+			if !ok {
+				break
+			}
+			off = nextOff
+			pRuns = append(pRuns, ps)
+		}
+
+		// Character runs immediately follow paragraph runs
+		coveredC := 0
+		for off+8 <= len(styleData) && coveredC < totalUnits {
+			cnt := int(binary.LittleEndian.Uint32(styleData[off : off+4]))
+			off += 4
+			if cnt <= 0 {
+				break
+			}
+			coveredC += cnt
+			cs, nextOff, ok := readPPTCFProps(styleData, off, cnt, fonts, scheme)
+			if !ok {
+				break
+			}
+			off = nextOff
+			cRuns = append(cRuns, cs)
+		}
+	}
+
+	// Build Paragraphs & split Character runs cleanly across character offsets
+	defSz := 18.0
+	defBold := false
+	defColor := scheme[1]
+	if defColor == "" {
+		defColor = "#000000"
+	}
+	switch textType {
+	case 0, 6: // Title / CenterTitle
+		defSz = 32.0
+		if scheme[3] != "" {
+			defColor = scheme[3]
+		}
+	case 5: // CenterBody
+		defSz = 22.0
+	}
+	if tm := txMasters[uint16(textType)]; tm != nil {
+		if tm.FontSizePt != nil && *tm.FontSizePt > 0 {
+			defSz = *tm.FontSizePt
+		}
+		if tm.Bold != nil && *tm.Bold {
+			defBold = true
+		}
+		if tm.Color != "" {
+			defColor = tm.Color
+		}
+	}
+
+	paraAt := func(charPos int) pptParaStyle {
+		cur := 0
+		for _, p := range pRuns {
+			if charPos < cur+p.count {
+				return p
+			}
+			cur += p.count
+		}
+		return pptParaStyle{}
+	}
+	charAt := func(charPos int) pptCharStyle {
+		cur := 0
+		for _, c := range cRuns {
+			if charPos < cur+c.count {
+				return c
+			}
+			cur += c.count
+		}
+		return pptCharStyle{}
+	}
+
+	allRunes := []rune(fullText)
+	tb := &TextBody{Wrap: true, FontScale: 1.0, MarginLeftPt: 7.2, MarginRightPt: 7.2, MarginTopPt: 3.6, MarginBottomPt: 3.6}
+
+	start := 0
+	for start <= len(allRunes) {
+		end := start
+		for end < len(allRunes) && allRunes[end] != '\n' {
+			end++
+		}
+		lineRunes := allRunes[start:end]
+		if len(lineRunes) > 0 || start < len(allRunes) {
+			ps := paraAt(start)
+			tp := TextParagraph{
+				Align:           ps.align,
+				Level:           ps.level,
+				MarginLeftPt:    ps.marginLeftPt,
+				IndentPt:        ps.indentPt,
+				SpaceBeforePt:   ps.spaceBefPt,
+				SpaceAfterPt:    ps.spaceAftPt,
+				LineSpacingMult: ps.lineMult,
+			}
+			if ps.hasBulSet {
+				if ps.hasBullet {
+					tp.BulletType = "char"
+					if ps.bulletChar != "" {
+						tp.BulletChar = ps.bulletChar
+					} else {
+						tp.BulletChar = "•"
+					}
+				} else {
+					tp.BulletType = "none"
+				}
+			}
+
+			// Slice into styled TextRuns (handles internal \v soft line breaks cleanly)
+			i := 0
+			for i < len(lineRunes) {
+				if lineRunes[i] == '\v' {
+					tp.Runs = append(tp.Runs, TextRun{Break: true, Text: "\n"})
+					i++
+					continue
+				}
+				cs := charAt(start + i)
+				j := i + 1
+				for j < len(lineRunes) && lineRunes[j] != '\v' && charAt(start+j) == cs {
+					j++
+				}
+				sz := cs.fontSizePt
+				if sz == 0 {
+					sz = defSz
+				}
+				col := cs.color
+				if col == "" {
+					col = defColor
+				}
+				ff := cs.fontFamily
+				if ff == "" && len(fonts) > 0 {
+					ff = fonts[0]
+				}
+				b := cs.bold || defBold
+				tp.Runs = append(tp.Runs, TextRun{
+					Text:       string(lineRunes[i:j]),
+					FontFamily: ff,
+					FontSizePt: sz,
+					Bold:       b,
+					Italic:     cs.italic,
+					Underline:  cs.underline,
+					Color:      col,
+				})
+				i = j
+			}
+			if len(tp.Runs) > 0 {
+				tb.Paragraphs = append(tb.Paragraphs, tp)
+			}
+		}
+		if end >= len(allRunes) {
+			break
+		}
+		start = end + 1
+	}
+
+	if len(tb.Paragraphs) == 0 {
+		return nil, textType
+	}
+	return tb, textType
+}
+
+func parseODrawDgContainer(data []byte, assets []EmbeddedAsset, fonts []string, scheme [8]string, txMasters map[uint16]*TextLevelProps, outlineBlocks []pptOutlineBlock) (*Fill, []Element) {
+	var bgFill *Fill
+	var elems []Element
+
+	iterPPTRecords(data, func(h pptRecHeader) bool {
+		if h.recType == odrawRecDgContainer {
+			bg, els := parseODrawGroupPayload(h.payload, assets, fonts, scheme, txMasters, outlineBlocks, false, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+			if bg != nil {
+				bgFill = bg
+			}
+			elems = append(elems, els...)
+		}
+		return true
+	})
+	return bgFill, elems
+}
+
+func parseODrawGroupPayload(payload []byte, assets []EmbeddedAsset, fonts []string, scheme [8]string, txMasters map[uint16]*TextLevelProps, outlineBlocks []pptOutlineBlock, hasBox bool, pX, pY, pW, pH, chX, chY, chW, chH float64, grpDepth int) (*Fill, []Element) {
+	var bgFill *Fill
+	var elems []Element
+	if grpDepth > MaxGroupDepth {
+		return nil, nil
+	}
+
+	iterPPTRecords(payload, func(h pptRecHeader) bool {
+		switch h.recType {
+		case odrawRecSpgrContainer:
+			bg, childEls := parseODrawSpgr(h.payload, assets, fonts, scheme, txMasters, outlineBlocks, hasBox, pX, pY, pW, pH, chX, chY, chW, chH, grpDepth+1)
+			if bg != nil && bgFill == nil {
+				bgFill = bg
+			}
+			elems = append(elems, childEls...)
+		case odrawRecSpContainer:
+			bg, el, ok := parseODrawSp(h.payload, assets, fonts, scheme, txMasters, outlineBlocks, hasBox, pX, pY, pW, pH, chX, chY, chW, chH)
+			if bg != nil && bgFill == nil {
+				bgFill = bg
+			}
+			if ok && len(elems) < MaxElementsPerSlide {
+				elems = append(elems, el)
+			}
+		}
+		return true
+	})
+	return bgFill, elems
+}
+
+func parseODrawSpgr(payload []byte, assets []EmbeddedAsset, fonts []string, scheme [8]string, txMasters map[uint16]*TextLevelProps, outlineBlocks []pptOutlineBlock, parentHasBox bool, ppX, ppY, ppW, ppH, pchX, pchY, pchW, pchH float64, grpDepth int) (*Fill, []Element) {
+	var grpSpgrX, grpSpgrY, grpSpgrW, grpSpgrH float64
+	var boxX, boxY, boxW, boxH float64
+	var hasOwnBox, isTableGrp bool
+
+	// Peek group's first SpContainer to get group bounds (Spgr + ClientAnchor / ChildAnchor + fIsTable)
+	first := true
+	var subElems []Element
+	var bgFill *Fill
+
+	iterPPTRecords(payload, func(h pptRecHeader) bool {
+		if first && h.recType == odrawRecSpContainer {
+			first = false
+			var hasAnchor bool
+			iterPPTRecords(h.payload, func(sh pptRecHeader) bool {
+				switch sh.recType {
+				case odrawRecSpgr:
+					if x, y, w, hi, ok := parseODrawChildAnchor(sh.payload); ok {
+						grpSpgrX, grpSpgrY, grpSpgrW, grpSpgrH = x, y, w, hi
+					}
+				case odrawRecClientAnchor:
+					if x, y, w, hi, ok := parsePPTClientAnchor(sh.payload); ok {
+						boxX, boxY, boxW, boxH = x, y, w, hi
+						hasAnchor = true
+					}
+				case odrawRecChildAnchor:
+					if !hasAnchor {
+						if x, y, w, hi, ok := parseODrawChildAnchor(sh.payload); ok {
+							if parentHasBox {
+								boxX, boxY, boxW, boxH = composeGroupBox(ppX, ppY, ppW, ppH, pchX, pchY, pchW, pchH, x, y, w, hi)
+							} else {
+								boxX, boxY, boxW, boxH = masterToPt(int64(x)), masterToPt(int64(y)), masterToPt(int64(w)), masterToPt(int64(hi))
+							}
+							hasAnchor = true
+						}
+					}
+				case odrawRecTertiaryOpt:
+					props := parseODrawOptProps(sh.payload, sh.recInst)
+					if props[0x039F]&0x0001 != 0 {
+						isTableGrp = true
+					}
+				}
+				return true
+			})
+			hasOwnBox = hasAnchor && (grpSpgrW > 0 || grpSpgrH > 0)
+			return true
+		}
+
+		switch h.recType {
+		case odrawRecSpContainer:
+			b, el, ok := parseODrawSp(h.payload, assets, fonts, scheme, txMasters, outlineBlocks, hasOwnBox, boxX, boxY, boxW, boxH, grpSpgrX, grpSpgrY, grpSpgrW, grpSpgrH)
+			if b != nil && bgFill == nil {
+				bgFill = b
+			}
+			if ok {
+				subElems = append(subElems, el)
+			}
+		case odrawRecSpgrContainer:
+			if grpDepth < MaxGroupDepth {
+				b, nested := parseODrawSpgr(h.payload, assets, fonts, scheme, txMasters, outlineBlocks, hasOwnBox, boxX, boxY, boxW, boxH, grpSpgrX, grpSpgrY, grpSpgrW, grpSpgrH, grpDepth+1)
+				if b != nil && bgFill == nil {
+					bgFill = b
+				}
+				subElems = append(subElems, nested...)
+			}
+		}
+		return true
+	})
+
+	if isTableGrp && len(subElems) > 0 && hasOwnBox {
+		if tblEl, ok := reconstructPPTTable(subElems, boxX, boxY, boxW, boxH); ok {
+			return bgFill, []Element{tblEl}
+		}
+	}
+	return bgFill, subElems
+}
+
+func reconstructPPTTable(cells []Element, x, y, w, h float64) (Element, bool) {
+	// Filter cell rectangles with valid areas
+	var rects []Element
+	for _, el := range cells {
+		if el.Kind == ElementShape && el.Width > 1 && el.Height > 1 {
+			rects = append(rects, el)
+		}
+	}
+	if len(rects) < 2 {
+		return Element{}, false
+	}
+
+	// Cluster Y coordinates into rows (tolerance 2pt)
+	sort.Slice(rects, func(i, j int) bool {
+		if math.Abs(rects[i].Y-rects[j].Y) > 2.0 {
+			return rects[i].Y < rects[j].Y
+		}
+		return rects[i].X < rects[j].X
+	})
+
+	var rowBands [][]Element
+	for _, r := range rects {
+		if len(rowBands) == 0 || math.Abs(r.Y-rowBands[len(rowBands)-1][0].Y) > 2.5 {
+			rowBands = append(rowBands, []Element{r})
+		} else {
+			last := len(rowBands) - 1
+			rowBands[last] = append(rowBands[last], r)
+		}
+	}
+	if len(rowBands) < 1 {
+		return Element{}, false
+	}
+
+	tbl := &Table{HeaderRow: true}
+	for cIdx, c := range rowBands[0] {
+		_ = cIdx
+		tbl.ColWidthsPt = append(tbl.ColWidthsPt, c.Width)
+	}
+	for _, band := range rowBands {
+		sort.Slice(band, func(i, j int) bool { return band[i].X < band[j].X })
+		var tr TableRow
+		tr.HeightPt = band[0].Height
+		for _, cellEl := range band {
+			tc := TableCell{
+				ColSpan:   1,
+				RowSpan:   1,
+				Fill:      cellEl.Fill,
+				Text:      cellEl.Text,
+				VertAlign: "middle",
+			}
+			if cellEl.Stroke != nil {
+				s := *cellEl.Stroke
+				tc.BorderTop, tc.BorderRight, tc.BorderBottom, tc.BorderLeft = &s, &s, &s, &s
+			}
+			tr.Cells = append(tr.Cells, tc)
+		}
+		tbl.Rows = append(tbl.Rows, tr)
+	}
+	return Element{
+		Kind:   ElementTable,
+		X:      x,
+		Y:      y,
+		Width:  w,
+		Height: h,
+		Table:  tbl,
+	}, true
+}
+
+func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme [8]string, txMasters map[uint16]*TextLevelProps, outlineBlocks []pptOutlineBlock, grpHasBox bool, pX, pY, pW, pH, chX, chY, chW, chH float64) (*Fill, Element, bool) {
+	el := Element{Kind: ElementShape, Opacity: 1}
+	var spFlags uint32
+	var spType uint16
+	var props = make(map[uint16]uint32)
+	var hasClientAnchor bool
+	var hasChildAnchor bool
+
+	iterPPTRecords(payload, func(h pptRecHeader) bool {
+		switch h.recType {
+		case odrawRecSp:
+			if len(h.payload) >= 8 {
+				spid := binary.LittleEndian.Uint32(h.payload[0:4])
+				spFlags = binary.LittleEndian.Uint32(h.payload[4:8])
+				el.ID = fmt.Sprintf("sp%d", spid)
+				spType = h.recInst
+			}
+		case odrawRecOpt, odrawRecTertiaryOpt:
+			for k, v := range parseODrawOptProps(h.payload, h.recInst) {
+				props[k] = v
+			}
+		case odrawRecClientAnchor:
+			if x, y, w, hi, ok := parsePPTClientAnchor(h.payload); ok {
+				el.X, el.Y, el.Width, el.Height = x, y, w, hi
+				hasClientAnchor = true
+			}
+		case odrawRecChildAnchor:
+			if x, y, w, hi, ok := parseODrawChildAnchor(h.payload); ok {
+				if grpHasBox {
+					el.X, el.Y, el.Width, el.Height = composeGroupBox(pX, pY, pW, pH, chX, chY, chW, chH, x, y, w, hi)
+				} else {
+					el.X, el.Y, el.Width, el.Height = masterToPt(int64(x)), masterToPt(int64(y)), masterToPt(int64(w)), masterToPt(int64(hi))
+				}
+				hasChildAnchor = true
+			}
+		case odrawRecClientData:
+			iterPPTRecords(h.payload, func(cd pptRecHeader) bool {
+				if cd.recType == pptRecOEPlaceholderAtom && len(cd.payload) >= 6 {
+					phID := cd.payload[4]
+					// [MS-PPT] §2.13.20 PlaceholderEnum
+					switch phID {
+					case 1, 13: // MasterTitle, Title
+						el.PlaceholderType = "title"
+					case 2, 14, 18: // MasterBody, Body, VerticalBody
+						el.PlaceholderType = "body"
+					case 3, 15: // MasterCenterTitle, CenterTitle
+						el.PlaceholderType = "ctrTitle"
+					case 4, 16: // MasterSubTitle, Subtitle
+						el.PlaceholderType = "subTitle"
+					case 5, 11: // MasterNotesSlideImage, NotesSlideImage
+						el.PlaceholderType = "sldImg"
+					case 6, 12: // MasterNotesBody, NotesBody
+						el.PlaceholderType = "notesBody"
+					case 7: // MasterDate
+						el.PlaceholderType = "dt"
+					case 8: // MasterSlideNumber
+						el.PlaceholderType = "sldNum"
+					case 9: // MasterFooter
+						el.PlaceholderType = "ftr"
+					case 10: // MasterHeader
+						el.PlaceholderType = "hdr"
+					case 17: // VerticalTitle
+						el.PlaceholderType = "title"
+					case 21: // Table
+						el.PlaceholderType = "tbl"
+					case 24: // MediaClip
+						el.PlaceholderType = "media"
+					case 19, 22, 23, 25: // Object, ClipArt, OrgChart, VerticalObject
+						el.PlaceholderType = "obj"
+					case 20: // Graph (Chart)
+						el.PlaceholderType = "chart"
+					case 26: // Picture
+						el.Kind = ElementPicture
+						el.PlaceholderType = "pic"
+					default:
+						el.PlaceholderType = "ph"
+					}
+				}
+				return true
+			})
+		case odrawRecClientTextbox:
+			tb, _ := parsePPTClientTextbox(h.payload, fonts, scheme, txMasters, outlineBlocks)
+			if tb != nil {
+				el.Text = tb
+			}
+		}
+		return true
+	})
+
+	isBg := spFlags&0x0400 != 0
+	// [MS-ODRAW] §2.2.40 OfficeArtFSP: bit 3 (0x0008) = fDeleted, whereas bit 5 (0x0020) = fHaveMaster.
+	isDeleted := spFlags&0x0008 != 0
+	// GROUP_BOOLS (0x03BF): fUsefHidden (0x00020000) & fHidden (0x00000002)
+	isHidden := (props[0x03BF]&0x00020000 != 0) && (props[0x03BF]&0x00000002 != 0)
+	if isDeleted || isHidden {
+		return nil, Element{}, false
+	}
+	el.FlipH = spFlags&0x0040 != 0
+	el.FlipV = spFlags&0x0080 != 0
+
+	if rotRaw, ok := props[0x0004]; ok && rotRaw != 0 {
+		el.RotationDeg = float64(int32(rotRaw)) / 65536.0
+	}
+
+	// Fill resolution
+	var fill *Fill
+	fillFlags := props[0x01BF]
+	hasFill := (fillFlags&0x0010 != 0) || (fillFlags&0x00100000 == 0 && (props[0x0181] != 0 || props[0x0180] != 0))
+	if fBit, present := props[0x01BF]; present {
+		// In Opt boolean bitfield: upper word is fUseFlags mask, lower word is values!
+		fUseFilled := fBit & 0x00100000
+		fValFilled := fBit & 0x00000010
+		if fUseFilled != 0 {
+			hasFill = fValFilled != 0
+		}
+	}
+	if hasFill {
+		fillType := props[0x0180]
+		c1, ok1 := resolvePPTColor(props[0x0181], scheme)
+		if !ok1 && !isBg {
+			if fBit, ok := props[0x01BF]; ok && (fBit&0x00100000) == 0 {
+				hasFill = false
+			}
+		}
+		if hasFill {
+			op := 1.0
+			if opRaw, ok := props[0x0182]; ok && opRaw > 0 && opRaw <= 65536 {
+				op = float64(opRaw) / 65536.0
+			}
+			switch fillType {
+			case 3: // Blip / picture fill
+				if blipID, ok := props[0x0186]; ok && blipID >= 1 && int(blipID) <= len(assets) {
+					ap := assets[blipID-1].Path
+					fill = &Fill{Kind: "picture", AssetPath: ap, Opacity: op}
+				}
+			case 4, 5, 6, 7: // Gradient / Shade
+				c2, ok2 := resolvePPTColor(props[0x0183], scheme)
+				if !ok2 || c2 == "" {
+					c2 = "#FFFFFF"
+				}
+				if c1 == "" {
+					c1 = scheme[4]
+					if c1 == "" {
+						c1 = "#4472C4"
+					}
+				}
+				ang := 90.0
+				if angRaw, ok := props[0x018B]; ok && angRaw != 0 {
+					ang = float64(int32(angRaw)) / 65536.0
+				}
+				fill = &Fill{
+					Kind:     "linear",
+					Color:    c1,
+					Opacity:  op,
+					AngleDeg: ang,
+					Stops: []GradientStop{
+						{Position: 0, Color: c1, Opacity: op},
+						{Position: 1, Color: c2, Opacity: op},
+					},
+				}
+			default:
+				if c1 != "" {
+					fill = &Fill{Kind: "solid", Color: c1, Opacity: op}
+				}
+			}
+		}
+	}
+
+	if isBg {
+		return fill, Element{}, false
+	}
+
+	// Stroke resolution
+	lineFlags := props[0x01FF]
+	hasLine := (lineFlags&0x00080000 != 0 && lineFlags&0x00000008 != 0)
+	if !hasLine && (props[0x01C0] != 0 || spType == 20 || spType == 32 || spType == 33 || spType == 34) {
+		if lineFlags&0x00080000 == 0 {
+			hasLine = true
+		}
+	}
+	if hasLine {
+		lc, lok := resolvePPTColor(props[0x01C0], scheme)
+		if !lok || lc == "" {
+			lc = scheme[1]
+			if lc == "" {
+				lc = "#000000"
+			}
+		}
+		lw := 0.75
+		if wRaw, ok := props[0x01CB]; ok && wRaw > 0 {
+			lw = emuToPt(int64(wRaw))
+		}
+		el.Stroke = &Stroke{Color: lc, Opacity: 1, WidthPt: lw, Dash: "solid"}
+		if dash, ok := props[0x01CE]; ok && dash > 0 {
+			el.Stroke.Dash = "dash"
+		}
+		if props[0x01D0] > 0 {
+			el.Stroke.HeadArrow = "triangle"
+		}
+		if props[0x01D1] > 0 {
+			el.Stroke.TailArrow = "triangle"
+		}
+	}
+
+	el.Fill = fill
+	if pib, ok := props[0x0104]; ok && pib >= 1 && int(pib) <= len(assets) {
+		el.Kind = ElementPicture
+		el.AssetPath = assets[pib-1].Path
+		el.MediaKind = ClassifyMediaExt(el.AssetPath)
+	}
+
+	if !hasClientAnchor && !hasChildAnchor {
+		if el.Text == nil && el.AssetPath == "" {
+			return nil, Element{}, false
+		}
+	}
+	if el.Width <= 0 && el.Height <= 0 && el.Text == nil && el.AssetPath == "" {
+		return nil, Element{}, false
+	}
+
+	if spType == 20 || spType == 32 || spType == 33 || spType == 34 {
+		el.Kind = ElementConnector
+	}
+	el.PresetGeom = msosptToPreset(spType)
+	if el.Kind == ElementShape || el.Kind == ElementConnector {
+		el.SVGPath = PresetGeomSVGPath(el.PresetGeom, el.Width, el.Height, nil)
+		el.ViewBoxW = el.Width
+		el.ViewBoxH = el.Height
+	}
+	return nil, el, true
+}
+
+func decodePPTUTF16LE(b []byte) string {
+	n := len(b) / 2
+	u16 := make([]uint16, 0, n)
+	for i := 0; i+1 < len(b); i += 2 {
+		v := binary.LittleEndian.Uint16(b[i : i+2])
+		if v == 0 {
+			break
+		}
+		u16 = append(u16, v)
+	}
+	return string(utf16.Decode(u16))
+}
+
+func decodePPTCP1252(b []byte) string {
+	var sb strings.Builder
+	sb.Grow(len(b))
+	for _, ch := range b {
+		switch ch {
+		case 0x80:
+			sb.WriteRune('€')
+		case 0x85:
+			sb.WriteRune('…')
+		case 0x91:
+			sb.WriteRune('‘')
+		case 0x92:
+			sb.WriteRune('’')
+		case 0x93:
+			sb.WriteRune('“')
+		case 0x94:
+			sb.WriteRune('”')
+		case 0x95:
+			sb.WriteRune('•')
+		case 0x96:
+			sb.WriteRune('–')
+		case 0x97:
+			sb.WriteRune('—')
+		default:
+			sb.WriteRune(rune(ch))
+		}
+	}
+	return sb.String()
+}

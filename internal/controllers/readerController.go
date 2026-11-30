@@ -81,6 +81,32 @@ func (h *ReaderController) GetChapter(c fiber.Ctx) error {
 	return c.SendString(content)
 }
 
+func (h *ReaderController) GetDeck(c fiber.Ctx) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	bookID := c.Params("id")
+	book, err := h.bookService.GetBook(ctx, bookID)
+	if err != nil {
+		return apperrors.HandleError(c, err)
+	}
+	if !h.bookService.CanReadBook(ctx, book, getOptionalClaims(c)) {
+		return c.Status(fiber.StatusForbidden).JSON(response.CommonResponse{Status: false, Message: "You do not have access to this book"})
+	}
+
+	fileDto := &request.BookFileQueryDto{}
+	if err := validator.ValidateQueryDto(c, fileDto); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(response.CommonResponse{Status: false, Errors: err})
+	}
+	deck, err := h.bookService.GetPresentationDeck(ctx, bookID, fileDto.FileID)
+	if err != nil {
+		return apperrors.HandleError(c, err)
+	}
+
+	c.Set(fiber.HeaderCacheControl, "private, max-age=3600")
+	return c.JSON(response.CommonResponse{Status: true, Data: deck})
+}
+
 func (h *ReaderController) GetFile(c fiber.Ctx) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

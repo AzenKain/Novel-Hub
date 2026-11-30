@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"novelhub/pkg/deckdoc"
 )
 
 func TestPresentationParserWithRealFiles(t *testing.T) {
@@ -92,21 +94,36 @@ func TestPresentationParserWithRealFiles(t *testing.T) {
 }
 
 func TestPresentationMediaRendering(t *testing.T) {
-	var out strings.Builder
-	renderMediaElement(&out, "ppt/media/soundtrack.mp3")
-	if !strings.Contains(out.String(), "<audio controls") || !strings.Contains(out.String(), "soundtrack.mp3") {
-		t.Errorf("expected audio element, got: %s", out.String())
+	deck := deckdoc.NewDeck(deckdoc.FormatPPTX)
+	deck.Slides = []deckdoc.Slide{{
+		Number: 1,
+		Title:  "Media Slide",
+		Elements: []deckdoc.Element{
+			{Kind: deckdoc.ElementMedia, MediaKind: "audio", AssetPath: "ppt/media/soundtrack.mp3"},
+			{Kind: deckdoc.ElementMedia, MediaKind: "video", AssetPath: "ppt/media/clip.mp4"},
+			{Kind: deckdoc.ElementPicture, MediaKind: "image", AssetPath: "ppt/media/chart.png", AltText: "Chart"},
+		},
+	}}
+	out := deck.RenderSlideHTML(0, deckdoc.RenderOptions{ImagePrefix: "/assets/"})
+	if !strings.Contains(out, "<audio controls") || !strings.Contains(out, "soundtrack.mp3") {
+		t.Errorf("expected audio element, got: %s", out)
+	}
+	if !strings.Contains(out, "<video controls") || !strings.Contains(out, "clip.mp4") {
+		t.Errorf("expected video element, got: %s", out)
+	}
+	if !strings.Contains(out, "<img src=") || !strings.Contains(out, "chart.png") {
+		t.Errorf("expected image element, got: %s", out)
 	}
 
-	out.Reset()
-	renderMediaElement(&out, "ppt/media/clip.mp4")
-	if !strings.Contains(out.String(), "<video controls") || !strings.Contains(out.String(), "clip.mp4") {
-		t.Errorf("expected video element, got: %s", out.String())
-	}
-
-	out.Reset()
-	renderMediaElement(&out, "ppt/media/chart.png")
-	if !strings.Contains(out.String(), "<img src=") || !strings.Contains(out.String(), "chart.png") {
-		t.Errorf("expected image element, got: %s", out.String())
+	parser := NewParser()
+	pptxPath := filepath.Join("..", "..", "..", "sample_file", "sample-5.pptx")
+	if _, err := os.Stat(pptxPath); err == nil {
+		imgs, _ := parser.ListImages(pptxPath)
+		if len(imgs) > 0 {
+			data, err := parser.GetAsset(pptxPath, imgs[0])
+			if err != nil || len(data) == 0 {
+				t.Errorf("GetAsset fast-path(%s) failed: err=%v len=%d", imgs[0], err, len(data))
+			}
+		}
 	}
 }

@@ -34,6 +34,11 @@ const PdfReader = React.lazy(() =>
     default: m.PdfReader,
   })),
 );
+const DeckReader = React.lazy(() =>
+  import("@/components/reader/DeckReader").then((m) => ({
+    default: m.DeckReader,
+  })),
+);
 import React, {
   useCallback,
   useEffect,
@@ -480,7 +485,7 @@ const ReaderWorkspaceInner = () => {
   };
 
   const handleContentClickCapture = (e: React.MouseEvent) => {
-    if (isComicFormat) return;
+    if (isComicFormat || isPresentation) return;
 
     const target = e.target as HTMLElement;
     if (target && target.tagName.toLowerCase() === "img") {
@@ -602,6 +607,18 @@ const ReaderWorkspaceInner = () => {
   const [pdfCurrentPage, setPdfCurrentPage] = useState(1);
   const [pdfJumpPage, setPdfJumpPage] = useState<number | null>(null);
   const [pdfInitialPage, setPdfInitialPage] = useState(1);
+  const [deckJumpSlide, setDeckJumpSlide] = useState<number | null>(null);
+  const [deckInitialSlide, setDeckInitialSlide] = useState(1);
+  const deckProgressTimerRef = useRef<number | null>(null);
+  const deckLastReportedSlideRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (deckProgressTimerRef.current !== null) {
+        window.clearTimeout(deckProgressTimerRef.current);
+      }
+    };
+  }, []);
 
   const isMobileScreen =
     typeof window !== "undefined" &&
@@ -630,6 +647,10 @@ const ReaderWorkspaceInner = () => {
   );
   const isAudio = !!activeFile?.format.match(/^(mp3|m4a|m4b|flac)$/i);
   const isPdfAudio = isPdf || isAudio;
+  const isPresentation = !!activeFile?.format.match(
+    /^(pptx|pptm|potx|potm|ppsx|ppsm|ppt|pot|pps|odp|otp|fodp)$/i,
+  );
+  const isCustomStage = isPdfAudio || isPresentation;
   const rawFileUrl = `${API_BASE}/reader/${encodeURIComponent(book_id || "")}/file?file_id=${encodeURIComponent(activeFile?.id || file_id || "")}`;
 
   const comicImageTarget = useMemo(() => {
@@ -880,6 +901,9 @@ const ReaderWorkspaceInner = () => {
     setPdfCurrentPage(1);
     setPdfJumpPage(null);
     setPdfInitialPage(1);
+    setDeckJumpSlide(null);
+    setDeckInitialSlide(1);
+    deckLastReportedSlideRef.current = null;
     setLoading(true);
 
     const bootstrap = async () => {
@@ -953,6 +977,15 @@ const ReaderWorkspaceInner = () => {
                     progress.location_cfi
                   ) {
                     location_cfi = `audio:${progress.location_cfi}`;
+                  } else if (
+                    progress.location_type === "deck" &&
+                    progress.location_cfi
+                  ) {
+                    const deckSlide = Number.parseInt(progress.location_cfi, 10);
+                    if (Number.isFinite(deckSlide) && deckSlide >= 1) {
+                      setDeckInitialSlide(deckSlide);
+                    }
+                    location_cfi = `deck:${progress.location_cfi}`;
                   } else if (progress.location_cfi) {
                     location_cfi = progress.location_cfi;
                   }
@@ -970,6 +1003,17 @@ const ReaderWorkspaceInner = () => {
                     targetChapter = found;
                   }
                 }
+              }
+            }
+
+            if (
+              !location_cfi &&
+              targetChapter?.content_path?.startsWith("slide:")
+            ) {
+              const chapSlide =
+                Number.parseInt(targetChapter.content_path.slice(6), 10) + 1;
+              if (Number.isFinite(chapSlide) && chapSlide >= 1) {
+                setDeckInitialSlide(chapSlide);
               }
             }
 
@@ -1518,7 +1562,7 @@ const ReaderWorkspaceInner = () => {
       }
       return;
     }
-    if (scrollLayout || isPdfAudio || isComicFormat) return;
+    if (scrollLayout || isCustomStage || isComicFormat) return;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
       rtlPaging ? handlePageNext() : handlePagePrev();
@@ -1537,7 +1581,7 @@ const ReaderWorkspaceInner = () => {
     settingsOpen,
     sidebarOpen,
     scrollLayout,
-    isPdfAudio,
+    isCustomStage,
     isComicFormat,
     rtlPaging,
     pageIndex,
@@ -1661,7 +1705,7 @@ const ReaderWorkspaceInner = () => {
             <div
               ref={contentRef}
               className={`flex-1 min-h-0 ${
-                isPdfAudio
+                isCustomStage
                   ? "overflow-hidden flex flex-col p-0"
                   : effectiveReadingMode === "webtoon"
                     ? "overflow-y-auto p-0"
@@ -1680,11 +1724,11 @@ const ReaderWorkspaceInner = () => {
               <div
                 ref={pageFrameRef}
                 data-align={textAlign}
-                className={`w-full mx-auto ${isPdfAudio ? "h-full flex-1 min-h-0 flex flex-col" : scrollLayout ? "h-auto" : "flex-1 min-h-0 flex flex-col"}`}
+                className={`w-full mx-auto ${isCustomStage ? "h-full flex-1 min-h-0 flex flex-col" : scrollLayout ? "h-auto" : "flex-1 min-h-0 flex flex-col"}`}
                 style={
                   {
                     maxWidth:
-                      isPdfAudio ||
+                      isCustomStage ||
                       effectiveReadingMode === "webtoon" ||
                       isVisualContent
                         ? "100%"
@@ -1761,6 +1805,72 @@ const ReaderWorkspaceInner = () => {
                         setQuoteModalText(text);
                         setQuoteModalImageUrl(undefined);
                         setQuoteModalOpen(true);
+                      }}
+                    />
+                  </React.Suspense>
+                ) : isPresentation ? (
+                  <React.Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center opacity-70">
+                        <span className="loading loading-spinner loading-md text-primary" />
+                      </div>
+                    }
+                  >
+                    <DeckReader
+                      bookId={book_id || ""}
+                      fileId={activeFile?.id || file_id}
+                      title={book.title}
+                      theme={theme}
+                      initialSlide={deckInitialSlide}
+                      jumpToSlide={deckJumpSlide}
+                      onJumpHandled={() => setDeckJumpSlide(null)}
+                      onSlideChange={(slideNumber, total) => {
+                        pendingFragmentRef.current = `deck:${slideNumber}`;
+                        if (!user) return;
+                        if (deckLastReportedSlideRef.current === slideNumber) {
+                          return;
+                        }
+                        if (deckProgressTimerRef.current !== null) {
+                          window.clearTimeout(deckProgressTimerRef.current);
+                        }
+                        const slideChap =
+                          chapters.find(
+                            (ch) => ch.content_path === `slide:${slideNumber - 1}`,
+                          ) ||
+                          chapters[slideNumber - 1] ||
+                          currentChapter;
+                        const progress_percent =
+                          total > 0
+                            ? Math.min(
+                                100,
+                                Math.round((slideNumber / total) * 100),
+                              )
+                            : 0;
+                        deckProgressTimerRef.current = window.setTimeout(() => {
+                          deckLastReportedSlideRef.current = slideNumber;
+                          void featureService
+                            .recordReadingActivity({
+                              book_id: book_id || "",
+                              file_id: activeFile?.id || file_id || "",
+                              chapter_id: slideChap?.id || "",
+                              chapter_title: slideChap?.title || "",
+                              chapter_index: Math.max(0, slideNumber - 1),
+                              progress_percent,
+                              location_cfi: String(slideNumber),
+                              location_type: "deck",
+                              event_type: "progress_update",
+                            })
+                            .catch(() => {});
+                        }, 400);
+                      }}
+                      onImageClick={(target) => {
+                        setActiveImageTarget({
+                          image_url: target.image_url,
+                          chapter_id: currentChapter?.id,
+                          chapter_title: currentChapter?.title,
+                          x: target.x,
+                          y: target.y,
+                        });
                       }}
                     />
                   </React.Suspense>
@@ -1865,7 +1975,7 @@ const ReaderWorkspaceInner = () => {
                   </div>
                 )}
 
-                {!isPdf && !isAudio && scrollLayout && nextInReadList && (
+                {!isCustomStage && scrollLayout && nextInReadList && (
                   <button
                     className="reader-action-btn btn btn-sm mx-auto mt-6 flex gap-1.5 rounded-xl"
                     onClick={goToNextInReadList}
@@ -1876,8 +1986,7 @@ const ReaderWorkspaceInner = () => {
                   </button>
                 )}
 
-                {!isPdf &&
-                  !isAudio &&
+                {!isCustomStage &&
                   scrollLayout &&
                   !nextInReadList &&
                   nextInSeries && (
@@ -1920,8 +2029,7 @@ const ReaderWorkspaceInner = () => {
                     </div>
                   )}
 
-                {!isPdf &&
-                  !isAudio &&
+                {!isCustomStage &&
                   scrollLayout &&
                   effectiveReadingMode !== "webtoon" &&
                   !isVisualContent && (
@@ -1934,8 +2042,7 @@ const ReaderWorkspaceInner = () => {
                       onNext={handleNext}
                     />
                   )}
-                {!isPdf &&
-                  !isAudio &&
+                {!isCustomStage &&
                   scrollLayout &&
                   readerETA &&
                   readerETA.eta_minutes > 0 && (
@@ -1947,7 +2054,7 @@ const ReaderWorkspaceInner = () => {
                   )}
               </div>
 
-              {!isPdf && !isAudio && !scrollLayout && htmlContent && (
+              {!isCustomStage && !scrollLayout && htmlContent && (
                 <ReaderPageControls
                   t={t}
                   mode="floating"
@@ -1992,6 +2099,17 @@ const ReaderWorkspaceInner = () => {
         onBack={handleReaderBack}
         onGoToBookDetail={() => navigate(`/books/${book_id}`)}
         onSelectChapter={(chapter) => {
+          if (isPresentation) {
+            const slideNum = chapter.content_path?.startsWith("slide:")
+              ? Number.parseInt(chapter.content_path.slice(6), 10) + 1
+              : chapter.chapter_index + 1;
+            if (Number.isFinite(slideNum) && slideNum >= 1) {
+              setDeckJumpSlide(slideNum);
+            }
+            setSidebarOpen(false);
+            restoreFocus();
+            return;
+          }
           pendingTextOffsetRef.current = null;
           void loadChapter(chapter);
           setSidebarOpen(false);

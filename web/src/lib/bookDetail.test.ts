@@ -16,9 +16,24 @@ const WORD_FORMATS = [
   "rtf",
 ];
 
-describe("Word/ODF format support in bookDetail & constants", () => {
-  it("treats all supported Word and ODF formats as readable by format or extension", () => {
-    for (const fmt of WORD_FORMATS) {
+const PRESENTATION_FORMATS = [
+  "pptx",
+  "pptm",
+  "potx",
+  "potm",
+  "ppsx",
+  "ppsm",
+  "ppt",
+  "pot",
+  "pps",
+  "odp",
+  "otp",
+  "fodp",
+];
+
+describe("Word/ODF and Presentation format support in bookDetail & constants", () => {
+  it("treats all supported Word, ODF, and Presentation formats as readable by format or extension", () => {
+    for (const fmt of [...WORD_FORMATS, ...PRESENTATION_FORMATS]) {
       const byFormat = {
         id: `f-${fmt}`,
         book_id: "b1",
@@ -39,9 +54,9 @@ describe("Word/ODF format support in bookDetail & constants", () => {
     }
   });
 
-  it("includes every supported Word and ODF extension in BOOK_FILE_ACCEPT", () => {
+  it("includes every supported Word, ODF, and Presentation extension in BOOK_FILE_ACCEPT", () => {
     const accepted = new Set(BOOK_FILE_ACCEPT.split(","));
-    for (const fmt of WORD_FORMATS) {
+    for (const fmt of [...WORD_FORMATS, ...PRESENTATION_FORMATS]) {
       expect(accepted.has(`.${fmt}`)).toBe(true);
     }
   });

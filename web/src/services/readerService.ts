@@ -3,6 +3,7 @@ import { offlineStore } from "@/lib/offlineStore";
 import type {
   BootstrapResponse,
   CommonResponse,
+  DeckDocument,
   LibraryBreakdown,
   ReadingETA,
   ReadingGoal,
@@ -23,6 +24,21 @@ export const readerService = {
     } catch (error) {
       if (axios.isAxiosError(error) && error.response)
         return error.response.data as CommonResponse<BootstrapResponse>;
+      throw error;
+    }
+  },
+
+  async getDeck(
+    book_id: string,
+    file_id?: string,
+  ): Promise<CommonResponse<DeckDocument>> {
+    const query = file_id ? `?file_id=${encodeURIComponent(file_id)}` : "";
+    try {
+      const res = await api.get(`/reader/${book_id}/deck${query}`);
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response)
+        return error.response.data as CommonResponse<DeckDocument>;
       throw error;
     }
   },

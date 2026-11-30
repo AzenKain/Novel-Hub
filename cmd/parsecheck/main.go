@@ -86,7 +86,7 @@ func newParserRegistry() ebookparse.Registry {
 	registry.Register(audiobook.New(), "mp3", "m4a", "m4b", "flac")
 	registry.Register(csv.NewParser(), "csv", "tsv")
 	registry.Register(tex.NewParser(), "tex", "latex", "ltx")
-	registry.Register(presentation.NewParser(), "pptx", "ppt", "odp")
+	registry.Register(presentation.NewParser(), "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pot", "pps", "odp", "otp", "fodp")
 	registry.Register(spreadsheet.NewParser(), "xlsx", "xls", "ods")
 	return registry
 }

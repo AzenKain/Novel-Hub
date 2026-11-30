@@ -12,7 +12,9 @@ import (
 	"novelhub/pkg/ebookparse/epub"
 	"novelhub/pkg/ebookparse/fb2"
 	"novelhub/pkg/ebookparse/htmlfile"
+	"novelhub/pkg/ebookparse/odt"
 	"novelhub/pkg/ebookparse/plain"
+	"novelhub/pkg/ebookparse/presentation"
 	"novelhub/pkg/ebookparse/rtf"
 	"novelhub/pkg/constants"
 )
@@ -260,6 +262,10 @@ func parserForEntry(format string) ebookparse.Parser {
 		return rtf.NewParser()
 	case "docx", "docm", "dotx", "dotm":
 		return docx.NewParser()
+	case "odt", "ott", "fodt":
+		return odt.NewParser()
+	case "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pot", "pps", "odp", "otp", "fodp":
+		return presentation.NewParser()
 	default:
 		return nil
 	}

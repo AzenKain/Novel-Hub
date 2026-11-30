@@ -63,4 +63,5 @@ const (
 	CacheKeyKosyncUserPattern        = "kosync:user:*"
 	CacheKeyKosyncUsernamePattern    = "kosync:username:*"
 	CacheKeyBookFileKOReaderMD5Pattern = "book_file:koreader_md5:*"
+	CacheKeyReaderDeck                 = "reader:deck"
 )

@@ -1,0 +1,505 @@
+import React from "react";
+import type { DeckChartSvgProps } from "@/types";
+
+const PALETTE = [
+  "#2563EB",
+  "#EA580C",
+  "#16A34A",
+  "#EAB308",
+  "#0EA5E9",
+  "#9333EA",
+];
+
+function formatTick(v: number): string {
+  const abs = Math.abs(v);
+  if (abs >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+  if (abs > 0 && abs < 10 && Math.abs(v - Math.round(v)) > 0.01) {
+    return Number(v.toFixed(2)).toString();
+  }
+  return Math.round(v).toString();
+}
+
+export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
+  chart,
+  width,
+  height,
+}) => {
+  const w = Math.max(120, width);
+  const h = Math.max(80, height);
+  const series = chart.series || [];
+  const cats = chart.categories || [];
+  const hasTitle = Boolean(chart.title);
+  const hasLegend = Boolean(chart.show_legend && series.length > 0);
+
+  const isHorizontal = chart.chart_type === "bar";
+  const padTop = hasTitle ? 28 : 12;
+  const padBottom = hasLegend ? 38 : 24;
+  const padLeft = isHorizontal ? 54 : 38;
+  const padRight = 14;
+  const plotW = Math.max(20, w - padLeft - padRight);
+  const plotH = Math.max(20, h - padTop - padBottom);
+
+  const seriesColor = (idx: number) =>
+    series[idx]?.color || PALETTE[idx % PALETTE.length];
+
+  if (chart.chart_type === "pie" || chart.chart_type === "doughnut") {
+    const vals = series[0]?.values || [];
+    const total = vals.reduce((acc, v) => acc + Math.max(0, v), 0) || 1;
+    const cx = w / 2;
+    const cy = padTop + plotH / 2;
+    const r = Math.max(12, Math.min(plotW, plotH) * 0.44);
+    const innerR = chart.chart_type === "doughnut" ? r * 0.52 : 0;
+
+    let angle = -Math.PI / 2;
+    const slices = vals.map((rawV, idx) => {
+      const v = Math.max(0, rawV);
+      const frac = v / total;
+      const a0 = angle;
+      const a1 = angle + frac * Math.PI * 2;
+      angle = a1;
+
+      if (frac >= 0.9999) {
+        if (innerR > 0) {
+          const ringD =
+            `M ${cx - r} ${cy} a ${r} ${r} 0 1 0 ${r * 2} 0 a ${r} ${r} 0 1 0 ${-r * 2} 0 Z ` +
+            `M ${cx - innerR} ${cy} a ${innerR} ${innerR} 0 1 1 ${innerR * 2} 0 a ${innerR} ${innerR} 0 1 1 ${-innerR * 2} 0 Z`;
+          return (
+            <path
+              key={idx}
+              d={ringD}
+              fill={PALETTE[idx % PALETTE.length]}
+              fillRule="evenodd"
+            />
+          );
+        }
+        return (
+          <circle
+            key={idx}
+            cx={cx}
+            cy={cy}
+            r={r}
+            fill={PALETTE[idx % PALETTE.length]}
+          />
+        );
+      }
+
+      const large = frac > 0.5 ? 1 : 0;
+      const x0 = cx + r * Math.cos(a0);
+      const y0 = cy + r * Math.sin(a0);
+      const x1 = cx + r * Math.cos(a1);
+      const y1 = cy + r * Math.sin(a1);
+
+      let d: string;
+      if (innerR > 0) {
+        const ix0 = cx + innerR * Math.cos(a1);
+        const iy0 = cy + innerR * Math.sin(a1);
+        const ix1 = cx + innerR * Math.cos(a0);
+        const iy1 = cy + innerR * Math.sin(a0);
+        d = `M ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} L ${ix0} ${iy0} A ${innerR} ${innerR} 0 ${large} 0 ${ix1} ${iy1} Z`;
+      } else {
+        d = `M ${cx} ${cy} L ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} Z`;
+      }
+      return (
+        <path
+          key={idx}
+          d={d}
+          fill={PALETTE[idx % PALETTE.length]}
+          stroke="#FFFFFF"
+          strokeWidth={1}
+        />
+      );
+    });
+
+    return (
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className="w-full h-full select-none overflow-visible"
+      >
+        {hasTitle && (
+          <text
+            x={w / 2}
+            y={18}
+            textAnchor="middle"
+            fontSize={12}
+            fontWeight={600}
+            fill="#1F2937"
+          >
+            {chart.title}
+          </text>
+        )}
+        {slices}
+        {hasLegend && (
+          <g transform={`translate(${padLeft}, ${h - 12})`}>
+            {(cats.length > 0 ? cats : vals.map((_, i) => `#${i + 1}`))
+              .slice(0, 6)
+              .map((label, idx) => (
+                <g
+                  key={idx}
+                  transform={`translate(${idx * Math.min(82, plotW / Math.max(1, Math.min(6, vals.length)))}, 0)`}
+                >
+                  <rect
+                    x={0}
+                    y={-8}
+                    width={8}
+                    height={8}
+                    rx={1.5}
+                    fill={PALETTE[idx % PALETTE.length]}
+                  />
+                  <text x={11} y={0} fontSize={9} fill="#374151">
+                    {label.slice(0, 10)}
+                  </text>
+                </g>
+              ))}
+          </g>
+        )}
+      </svg>
+    );
+  }
+
+  // Cartesian & scatter charts
+  const isScatter = chart.chart_type === "scatter";
+  const count = Math.max(
+    cats.length,
+    ...series.map((s) => s.values?.length || 0),
+    1,
+  );
+  let minVal = 0;
+  let maxVal = 0;
+  for (const s of series) {
+    for (const v of s.values || []) {
+      if (v < minVal) minVal = v;
+      if (v > maxVal) maxVal = v;
+    }
+  }
+  if (maxVal === minVal) {
+    maxVal = minVal + 1;
+  }
+  const span = maxVal - minVal || 1;
+  const zeroFrac = clamp01Frac((0 - minVal) / span);
+  const zeroY = padTop + plotH * (1 - zeroFrac);
+  const zeroX = padLeft + plotW * zeroFrac;
+
+  let minX = 0;
+  let maxX = 1;
+  if (isScatter) {
+    const xs = series.flatMap((s) =>
+      s.x_values && s.x_values.length > 0
+        ? s.x_values
+        : (s.values || []).map((_, i) => i + 1),
+    );
+    if (xs.length > 0) {
+      minX = Math.min(0, ...xs);
+      maxX = Math.max(...xs);
+      if (maxX === minX) maxX = minX + 1;
+    }
+  }
+  const spanX = maxX - minX || 1;
+
+  const gridSteps = [0, 0.25, 0.5, 0.75, 1];
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-full select-none">
+      {hasTitle && (
+        <text
+          x={w / 2}
+          y={18}
+          textAnchor="middle"
+          fontSize={12}
+          fontWeight={600}
+          fill="#1F2937"
+        >
+          {chart.title}
+        </text>
+      )}
+
+      {/* Gridlines & value ticks */}
+      {!isHorizontal &&
+        gridSteps.map((step, i) => {
+          const valAt = minVal + span * step;
+          const y = padTop + plotH * (1 - step);
+          return (
+            <g key={i}>
+              <line
+                x1={padLeft}
+                y1={y}
+                x2={padLeft + plotW}
+                y2={y}
+                stroke="#E5E7EB"
+                strokeWidth={0.75}
+              />
+              <text
+                x={padLeft - 4}
+                y={y + 3}
+                textAnchor="end"
+                fontSize={8}
+                fill="#6B7280"
+              >
+                {formatTick(valAt)}
+              </text>
+            </g>
+          );
+        })}
+
+      {isHorizontal &&
+        gridSteps.map((step, i) => {
+          const valAt = minVal + span * step;
+          const x = padLeft + plotW * step;
+          return (
+            <g key={i}>
+              <line
+                x1={x}
+                y1={padTop}
+                x2={x}
+                y2={padTop + plotH}
+                stroke="#E5E7EB"
+                strokeWidth={0.75}
+              />
+              <text
+                x={x}
+                y={padTop + plotH + 11}
+                textAnchor="middle"
+                fontSize={8}
+                fill="#6B7280"
+              >
+                {formatTick(valAt)}
+              </text>
+            </g>
+          );
+        })}
+
+      {/* Axes */}
+      <line
+        x1={padLeft}
+        y1={padTop}
+        x2={padLeft}
+        y2={padTop + plotH}
+        stroke="#9CA3AF"
+        strokeWidth={1}
+      />
+      <line
+        x1={padLeft}
+        y1={isHorizontal ? padTop + plotH : zeroY}
+        x2={padLeft + plotW}
+        y2={isHorizontal ? padTop + plotH : zeroY}
+        stroke="#9CA3AF"
+        strokeWidth={1}
+      />
+      {isHorizontal && minVal < 0 && maxVal > 0 && (
+        <line
+          x1={zeroX}
+          y1={padTop}
+          x2={zeroX}
+          y2={padTop + plotH}
+          stroke="#6B7280"
+          strokeWidth={1}
+        />
+      )}
+
+      {/* Category / X-axis labels */}
+      {isScatter
+        ? gridSteps.map((step, i) => {
+            const x = padLeft + plotW * step;
+            const xv = minX + spanX * step;
+            return (
+              <text
+                key={i}
+                x={x}
+                y={padTop + plotH + 12}
+                textAnchor="middle"
+                fontSize={8}
+                fill="#4B5563"
+              >
+                {formatTick(xv)}
+              </text>
+            );
+          })
+        : isHorizontal
+          ? Array.from({ length: count }).map((_, ci) => {
+              const groupH = plotH / count;
+              const cy = padTop + groupH * (ci + 0.5) + 3;
+              const lbl = cats[ci] || `${ci + 1}`;
+              return (
+                <text
+                  key={ci}
+                  x={padLeft - 5}
+                  y={cy}
+                  textAnchor="end"
+                  fontSize={8.5}
+                  fill="#4B5563"
+                >
+                  {lbl.slice(0, 10)}
+                </text>
+              );
+            })
+          : Array.from({ length: count }).map((_, ci) => {
+              const slotW = plotW / count;
+              const cx = padLeft + slotW * (ci + 0.5);
+              const lbl = cats[ci] || `${ci + 1}`;
+              return (
+                <text
+                  key={ci}
+                  x={cx}
+                  y={padTop + plotH + 12}
+                  textAnchor="middle"
+                  fontSize={8.5}
+                  fill="#4B5563"
+                >
+                  {lbl.slice(0, 12)}
+                </text>
+              );
+            })}
+
+      {/* Series geometry */}
+      {isScatter
+        ? series.map((s, si) => {
+            const color = seriesColor(si);
+            const vals = s.values || [];
+            const xVals = s.x_values || [];
+            return (
+              <g key={si}>
+                {vals.map((val, pi) => {
+                  const xv = xVals[pi] ?? pi + 1;
+                  const cx = padLeft + ((xv - minX) / spanX) * plotW;
+                  const cy = padTop + plotH * (1 - (val - minVal) / span);
+                  return (
+                    <circle
+                      key={pi}
+                      cx={cx}
+                      cy={cy}
+                      r={3.5}
+                      fill={color}
+                      fillOpacity={0.88}
+                    />
+                  );
+                })}
+              </g>
+            );
+          })
+        : chart.chart_type === "line" || chart.chart_type === "area"
+          ? series.map((s, si) => {
+              const pts = Array.from({ length: count }).map((_, ci) => {
+                const x = padLeft + (plotW / count) * (ci + 0.5);
+                const val = s.values?.[ci] ?? 0;
+                const y = padTop + plotH * (1 - (val - minVal) / span);
+                return { x, y };
+              });
+              const poly = pts.map((p) => `${p.x},${p.y}`).join(" ");
+              const areaD =
+                pts.length > 0
+                  ? `M ${pts[0].x} ${zeroY} ` +
+                    pts.map((p) => `L ${p.x} ${p.y}`).join(" ") +
+                    ` L ${pts[pts.length - 1].x} ${zeroY} Z`
+                  : "";
+              const color = seriesColor(si);
+              return (
+                <g key={si}>
+                  {chart.chart_type === "area" && areaD && (
+                    <path d={areaD} fill={color} fillOpacity={0.22} />
+                  )}
+                  <polyline
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={2}
+                    points={poly}
+                  />
+                  {pts.map((p, pi) => (
+                    <circle key={pi} cx={p.x} cy={p.y} r={3} fill={color} />
+                  ))}
+                </g>
+              );
+            })
+          : isHorizontal
+            ? series.map((s, si) => {
+                const groupH = plotH / count;
+                const barH = Math.max(
+                  3,
+                  (groupH * 0.72) / Math.max(1, series.length),
+                );
+                const groupPad = (groupH - barH * series.length) / 2;
+                const color = seriesColor(si);
+                return (
+                  <g key={si}>
+                    {Array.from({ length: count }).map((_, ci) => {
+                      const val = s.values?.[ci] ?? 0;
+                      const vx = padLeft + ((val - minVal) / span) * plotW;
+                      const x = Math.min(zeroX, vx);
+                      const bw = Math.max(1, Math.abs(vx - zeroX));
+                      const y = padTop + ci * groupH + groupPad + si * barH;
+                      return (
+                        <rect
+                          key={ci}
+                          x={x}
+                          y={y}
+                          width={bw}
+                          height={barH}
+                          fill={color}
+                          rx={1.5}
+                        />
+                      );
+                    })}
+                  </g>
+                );
+              })
+            : series.map((s, si) => {
+                const groupW = plotW / count;
+                const barW = Math.max(
+                  4,
+                  (groupW * 0.7) / Math.max(1, series.length),
+                );
+                const groupPad = (groupW - barW * series.length) / 2;
+                const color = seriesColor(si);
+                return (
+                  <g key={si}>
+                    {Array.from({ length: count }).map((_, ci) => {
+                      const val = s.values?.[ci] ?? 0;
+                      const vy = padTop + plotH * (1 - (val - minVal) / span);
+                      const x = padLeft + ci * groupW + groupPad + si * barW;
+                      const y = Math.min(zeroY, vy);
+                      const bh = Math.max(1, Math.abs(vy - zeroY));
+                      return (
+                        <rect
+                          key={ci}
+                          x={x}
+                          y={y}
+                          width={barW}
+                          height={bh}
+                          fill={color}
+                          rx={1.5}
+                        />
+                      );
+                    })}
+                  </g>
+                );
+              })}
+
+      {/* Legend */}
+      {hasLegend && (
+        <g transform={`translate(${padLeft}, ${h - 10})`}>
+          {series.slice(0, 5).map((s, si) => (
+            <g
+              key={si}
+              transform={`translate(${si * Math.min(90, plotW / Math.max(1, Math.min(5, series.length)))}, 0)`}
+            >
+              <rect
+                x={0}
+                y={-8}
+                width={8}
+                height={8}
+                rx={1.5}
+                fill={seriesColor(si)}
+              />
+              <text x={11} y={0} fontSize={9} fill="#374151">
+                {(s.name || `Series ${si + 1}`).slice(0, 12)}
+              </text>
+            </g>
+          ))}
+        </g>
+      )}
+    </svg>
+  );
+};
+
+function clamp01Frac(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}

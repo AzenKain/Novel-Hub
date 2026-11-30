@@ -1,0 +1,636 @@
+package deckdoc
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
+
+const (
+	emuPerPoint    = 12700.0
+	emuPerInch     = 914400.0
+	masterPerPoint = 8.0 // MS-PPT master units: 576 units/inch = 8 units/point (72 pt/inch)
+)
+
+func emuToPt(v int64) float64 {
+	return float64(v) / emuPerPoint
+}
+
+func masterToPt(v int64) float64 {
+	return float64(v) / masterPerPoint
+}
+
+func angle60kToDeg(v int64) float64 {
+	return float64(v) / 60000.0
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// ParseCSSLengthPt converts ODF/CSS lengths ("28.002cm", "14pt", "2in", "10mm", "96px") to points.
+func ParseCSSLengthPt(raw string) (float64, bool) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return 0, false
+	}
+	var unit string
+	var mult float64
+	switch {
+	case strings.HasSuffix(s, "pt"):
+		unit, mult = "pt", 1.0
+	case strings.HasSuffix(s, "cm"):
+		unit, mult = "cm", 72.0/2.54
+	case strings.HasSuffix(s, "mm"):
+		unit, mult = "mm", 72.0/25.4
+	case strings.HasSuffix(s, "in"):
+		unit, mult = "in", 72.0
+	case strings.HasSuffix(s, "px"):
+		unit, mult = "px", 72.0/96.0
+	case strings.HasSuffix(s, "pc"):
+		unit, mult = "pc", 12.0
+	default:
+		// Bare number interpreted as pt in OOXML/SVG contexts when positive.
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return f, true
+		}
+		return 0, false
+	}
+	numStr := strings.TrimSpace(strings.TrimSuffix(s, unit))
+	v, err := strconv.ParseFloat(numStr, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v * mult, true
+}
+
+// ColorTransform stores DrawingML color modifier child tags (<a:lumMod>, <a:tint>, etc.).
+type ColorTransform struct {
+	Name  string // "lumMod", "lumOff", "tint", "shade", "satMod", "satOff", "alpha", "alphaMod", "alphaOff", "comp", "inv"
+	Value float64
+}
+
+// ResolveThemeColor resolves a DrawingML color token + modifier chain against theme + colorMap.
+func ResolveThemeColor(kind string, rawVal string, phClr string, theme Theme, clrMapOverride map[string]string, transforms []ColorTransform) (string, float64) {
+	var baseHex string
+	switch kind {
+	case "srgbClr":
+		baseHex = normalizeHex6(rawVal)
+	case "sysClr":
+		baseHex = normalizeHex6(rawVal) // lastClr attribute preferred
+		if baseHex == "" {
+			if strings.EqualFold(rawVal, "windowText") {
+				baseHex = "000000"
+			} else if strings.EqualFold(rawVal, "window") {
+				baseHex = "FFFFFF"
+			}
+		}
+	case "prstClr":
+		baseHex = presetColorHex(rawVal)
+	case "schemeClr":
+		if strings.EqualFold(rawVal, "phClr") {
+			baseHex = strings.TrimPrefix(phClr, "#")
+		} else {
+			slot := rawVal
+			if clrMapOverride != nil {
+				if mapped, ok := clrMapOverride[slot]; ok && mapped != "" {
+					slot = mapped
+				}
+			}
+			if slot == rawVal && theme.ColorMap != nil {
+				if mapped, ok := theme.ColorMap[slot]; ok && mapped != "" {
+					slot = mapped
+				}
+			}
+			if hex, ok := theme.Colors[slot]; ok {
+				baseHex = strings.TrimPrefix(hex, "#")
+			} else if hex, ok := theme.Colors[strings.ToLower(slot)]; ok {
+				baseHex = strings.TrimPrefix(hex, "#")
+			}
+		}
+	}
+
+	if baseHex == "" {
+		return "", 0
+	}
+	r, g, b := parseHexRGB(baseHex)
+	alpha := 1.0
+
+	for _, tr := range transforms {
+		v := tr.Value / 100000.0
+		switch tr.Name {
+		case "alpha":
+			alpha = clamp01(v)
+		case "alphaMod":
+			alpha = clamp01(alpha * v)
+		case "alphaOff":
+			alpha = clamp01(alpha + v)
+		case "lumMod":
+			h, s, l := rgbToHSL(r, g, b)
+			r, g, b = hslToRGB(h, s, clamp01(l*v))
+		case "lumOff":
+			h, s, l := rgbToHSL(r, g, b)
+			r, g, b = hslToRGB(h, s, clamp01(l+v))
+		case "satMod":
+			h, s, l := rgbToHSL(r, g, b)
+			r, g, b = hslToRGB(h, clamp01(s*v), l)
+		case "satOff":
+			h, s, l := rgbToHSL(r, g, b)
+			r, g, b = hslToRGB(h, clamp01(s+v), l)
+		case "tint":
+			r, g, b = applyLinearTintShade(r, g, b, v, true)
+		case "shade":
+			r, g, b = applyLinearTintShade(r, g, b, v, false)
+		case "inv":
+			r, g, b = 255-r, 255-g, 255-b
+		case "comp":
+			h, s, l := rgbToHSL(r, g, b)
+			r, g, b = hslToRGB(math.Mod(h+0.5, 1.0), s, l)
+		case "gray":
+			y := uint8(math.Round(0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)))
+			r, g, b = y, y, y
+		case "hueMod":
+			h, s, l := rgbToHSL(r, g, b)
+			nh := math.Mod(h*v, 1.0)
+			if nh < 0 {
+				nh += 1.0
+			}
+			r, g, b = hslToRGB(nh, s, l)
+		case "hueOff":
+			// OOXML angle in 60000ths of a degree: normalize to [0..1) turn
+			h, s, l := rgbToHSL(r, g, b)
+			deg := tr.Value / 60000.0
+			nh := math.Mod(h+deg/360.0, 1.0)
+			if nh < 0 {
+				nh += 1.0
+			}
+			r, g, b = hslToRGB(nh, s, l)
+		case "redMod":
+			r = uint8(math.Round(clamp01(float64(r)/255.0*v) * 255.0))
+		case "greenMod":
+			g = uint8(math.Round(clamp01(float64(g)/255.0*v) * 255.0))
+		case "blueMod":
+			b = uint8(math.Round(clamp01(float64(b)/255.0*v) * 255.0))
+		}
+	}
+
+	return fmt.Sprintf("#%02X%02X%02X", r, g, b), alpha
+}
+
+func normalizeHex6(s string) string {
+	s = strings.TrimSpace(strings.TrimPrefix(s, "#"))
+	if len(s) == 3 {
+		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
+	}
+	if len(s) != 6 {
+		return ""
+	}
+	for i := 0; i < 6; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return ""
+		}
+	}
+	return strings.ToUpper(s)
+}
+
+func parseHexRGB(hex6 string) (uint8, uint8, uint8) {
+	if len(hex6) != 6 {
+		return 0, 0, 0
+	}
+	rv, _ := strconv.ParseUint(hex6[0:2], 16, 8)
+	gv, _ := strconv.ParseUint(hex6[2:4], 16, 8)
+	bv, _ := strconv.ParseUint(hex6[4:6], 16, 8)
+	return uint8(rv), uint8(gv), uint8(bv)
+}
+
+func applyLinearTintShade(r, g, b uint8, factor float64, tint bool) (uint8, uint8, uint8) {
+	factor = clamp01(factor)
+	srgbToLin := func(u uint8) float64 {
+		c := float64(u) / 255.0
+		if c <= 0.04045 {
+			return c / 12.92
+		}
+		return math.Pow((c+0.055)/1.055, 2.4)
+	}
+	linToSrgb := func(l float64) uint8 {
+		l = clamp01(l)
+		var s float64
+		if l <= 0.0031308 {
+			s = l * 12.92
+		} else {
+			s = 1.055*math.Pow(l, 1.0/2.4) - 0.055
+		}
+		return uint8(math.Round(s * 255.0))
+	}
+	adjust := func(u uint8) uint8 {
+		lin := srgbToLin(u)
+		if tint {
+			return linToSrgb(lin*factor + (1.0 - factor))
+		}
+		return linToSrgb(lin * factor)
+	}
+	return adjust(r), adjust(g), adjust(b)
+}
+
+func rgbToHSL(ru, gu, bu uint8) (float64, float64, float64) {
+	r := float64(ru) / 255.0
+	g := float64(gu) / 255.0
+	b := float64(bu) / 255.0
+	maxV := math.Max(r, math.Max(g, b))
+	minV := math.Min(r, math.Min(g, b))
+	l := (maxV + minV) / 2.0
+	if maxV == minV {
+		return 0, 0, l
+	}
+	d := maxV - minV
+	var s float64
+	if l > 0.5 {
+		s = d / (2.0 - maxV - minV)
+	} else {
+		s = d / (maxV + minV)
+	}
+	var h float64
+	switch maxV {
+	case r:
+		h = (g - b) / d
+		if g < b {
+			h += 6.0
+		}
+	case g:
+		h = (b-r)/d + 2.0
+	default:
+		h = (r-g)/d + 4.0
+	}
+	h /= 6.0
+	return h, s, l
+}
+
+func hslToRGB(h, s, l float64) (uint8, uint8, uint8) {
+	if s == 0 {
+		u := uint8(math.Round(clamp01(l) * 255.0))
+		return u, u, u
+	}
+	hue2rgb := func(p, q, t float64) float64 {
+		if t < 0 {
+			t += 1
+		}
+		if t > 1 {
+			t -= 1
+		}
+		if t < 1.0/6.0 {
+			return p + (q-p)*6.0*t
+		}
+		if t < 0.5 {
+			return q
+		}
+		if t < 2.0/3.0 {
+			return p + (q-p)*(2.0/3.0-t)*6.0
+		}
+		return p
+	}
+	var q float64
+	if l < 0.5 {
+		q = l * (1.0 + s)
+	} else {
+		q = l + s - l*s
+	}
+	p := 2.0*l - q
+	r := uint8(math.Round(clamp01(hue2rgb(p, q, h+1.0/3.0)) * 255.0))
+	g := uint8(math.Round(clamp01(hue2rgb(p, q, h)) * 255.0))
+	b := uint8(math.Round(clamp01(hue2rgb(p, q, h-1.0/3.0)) * 255.0))
+	return r, g, b
+}
+
+var drawingMLPresetColors = map[string]string{
+	"aliceBlue": "F0F8FF", "antiqueWhite": "FAEBD7", "aqua": "00FFFF", "aquamarine": "7FFFD4",
+	"azure": "F0FFFF", "beige": "F5F5DC", "bisque": "FFE4C4", "black": "000000",
+	"blanchedAlmond": "FFEBCD", "blue": "0000FF", "blueViolet": "8A2BE2", "brown": "A52A2A",
+	"burlyWood": "DEB887", "cadetBlue": "5F9EA0", "chartreuse": "7FFF00", "chocolate": "D2691E",
+	"coral": "FF7F50", "cornflowerBlue": "6495ED", "cornsilk": "FFF8DC", "crimson": "DC143C",
+	"cyan": "00FFFF", "darkBlue": "00008B", "dkBlue": "00008B", "darkCyan": "008B8B",
+	"dkCyan": "008B8B", "darkGoldenrod": "B8860B", "darkGray": "A9A9A9", "dkGray": "A9A9A9",
+	"darkGreen": "006400", "dkGreen": "006400", "darkGrey": "A9A9A9", "dkGrey": "A9A9A9",
+	"darkKhaki": "BDB76B", "darkMagenta": "8B008B", "dkMagenta": "8B008B", "darkOliveGreen": "556B2F",
+	"darkOrange": "FF8C00", "darkOrchid": "9932CC", "darkRed": "8B0000", "dkRed": "8B0000",
+	"darkSalmon": "E9967A", "darkSeaGreen": "8FBC8F", "darkSlateBlue": "483D8B", "darkSlateGray": "2F4F4F",
+	"dkSlateGray": "2F4F4F", "darkTurquoise": "00CED1", "darkViolet": "9400D3", "dkViolet": "9400D3",
+	"deepPink": "FF1493", "deepSkyBlue": "00BFFF", "dimGray": "696969", "dimGrey": "696969",
+	"dodgerBlue": "1E90FF", "firebrick": "B22222", "floralWhite": "FFFAF0", "forestGreen": "228B22",
+	"fuchsia": "FF00FF", "gainsboro": "DCDCDC", "ghostWhite": "F8F8FF", "gold": "FFD700",
+	"goldenrod": "DAA520", "gray": "808080", "grey": "808080", "green": "008000",
+	"greenYellow": "ADFF2F", "honeydew": "F0FFF0", "hotPink": "FF69B4", "indianRed": "CD5C5C",
+	"indigo": "4B0082", "ivory": "FFFFF0", "khaki": "F0E68C", "lavender": "E6E6FA",
+	"lavenderBlush": "FFF0F5", "lawnGreen": "7CFC00", "lemonChiffon": "FFFACD", "lightBlue": "ADD8E6",
+	"ltBlue": "ADD8E6", "lightCoral": "F08080", "lightCyan": "E0FFFF", "ltCyan": "E0FFFF",
+	"lightGoldenrodYellow": "FAFAD2", "lightGray": "D3D3D3", "ltGray": "D3D3D3", "lightGreen": "90EE90",
+	"ltGreen": "90EE90", "lightGrey": "D3D3D3", "ltGrey": "D3D3D3", "lightPink": "FFB6C1",
+	"lightSalmon": "FFA07A", "lightSeaGreen": "20B2AA", "lightSkyBlue": "87CEFA", "lightSlateGray": "778899",
+	"ltSlateGray": "778899", "lightSteelBlue": "B0C4DE", "lightYellow": "FFFFE0", "ltYellow": "FFFFE0",
+	"lime": "00FF00", "limeGreen": "32CD32", "linen": "FAF0E6", "magenta": "FF00FF",
+	"maroon": "800000", "medAquamarine": "66CDAA", "medBlue": "0000CD", "medOrchid": "BA55D3",
+	"medPurple": "9370DB", "medSeaGreen": "3CB371", "medSlateBlue": "7B68EE", "medSpringGreen": "00FA9A",
+	"medTurquoise": "48D1CC", "medVioletRed": "C71585", "midnightBlue": "191970", "mintCream": "F5FFFA",
+	"mistyRose": "FFE4E1", "moccasin": "FFE4B5", "navajoWhite": "FFDEAD", "navy": "000080",
+	"oldLace": "FDF5E6", "olive": "808000", "oliveDrab": "6B8E23", "orange": "FFA500",
+	"orangeRed": "FF4500", "orchid": "DA70D6", "paleGoldenrod": "EEE8AA", "paleGreen": "98FB98",
+	"paleTurquoise": "AFEEEE", "paleVioletRed": "DB7093", "papayaWhip": "FFEFD5", "peachPuff": "FFDAB9",
+	"peru": "CD853F", "pink": "FFC0CB", "plum": "DDA0DD", "powderBlue": "B0E0E6",
+	"purple": "800080", "red": "FF0000", "rosyBrown": "BC8F8F", "royalBlue": "4169E1",
+	"saddleBrown": "8B4513", "salmon": "FA8072", "sandyBrown": "F4A460", "seaGreen": "2E8B57",
+	"seashell": "FFF5EE", "sienna": "A0522D", "silver": "C0C0C0", "skyBlue": "87CEEB",
+	"slateBlue": "6A5ACD", "slateGray": "708090", "snow": "FFFAFA", "springGreen": "00FF7F",
+	"steelBlue": "4682B4", "tan": "D2B48C", "teal": "008080", "thistle": "D8BFD8",
+	"tomato": "FF6347", "turquoise": "40E0D0", "violet": "EE82EE", "wheat": "F5DEB3",
+	"white": "FFFFFF", "whiteSmoke": "F5F5F5", "yellow": "FFFF00", "yellowGreen": "9ACD32",
+}
+
+func presetColorHex(name string) string {
+	if h, ok := drawingMLPresetColors[name]; ok {
+		return h
+	}
+	for k, v := range drawingMLPresetColors {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return "000000"
+}
+
+// composeGroupBox transforms a child bounding box from group-local coordinates into parent coordinates.
+func composeGroupBox(pX, pY, pW, pH, chX, chY, chW, chH, eX, eY, eW, eH float64) (float64, float64, float64, float64) {
+	if chW <= 0 || chH <= 0 {
+		return pX + (eX - chX), pY + (eY - chY), eW, eH
+	}
+	sx := pW / chW
+	sy := pH / chH
+	return pX + (eX-chX)*sx, pY + (eY-chY)*sy, eW * sx, eH * sy
+}
+
+func composeGroupElement(el *Element, pX, pY, pW, pH, chX, chY, chW, chH, grpRot float64, grpFlipH, grpFlipV bool) {
+	el.X, el.Y, el.Width, el.Height = composeGroupBox(pX, pY, pW, pH, chX, chY, chW, chH, el.X, el.Y, el.Width, el.Height)
+	gx, gy := pX+pW/2, pY+pH/2
+	cx, cy := el.X+el.Width/2, el.Y+el.Height/2
+	if grpFlipH {
+		cx = gx - (cx - gx)
+		el.FlipH = !el.FlipH
+		el.RotationDeg = -el.RotationDeg
+	}
+	if grpFlipV {
+		cy = gy - (cy - gy)
+		el.FlipV = !el.FlipV
+		el.RotationDeg = -el.RotationDeg
+	}
+	if grpRot != 0 {
+		rad := grpRot * math.Pi / 180.0
+		dx, dy := cx-gx, cy-gy
+		cos, sin := math.Cos(rad), math.Sin(rad)
+		cx = gx + dx*cos - dy*sin
+		cy = gy + dx*sin + dy*cos
+		el.RotationDeg += grpRot
+	}
+	el.X = cx - el.Width/2
+	el.Y = cy - el.Height/2
+}
+
+// PresetGeomSVGPath generates an SVG path `d` string in [0..w] x [0..h] for 45+ DrawingML preset shapes.
+func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string {
+	if w <= 0 {
+		w = 1
+	}
+	if h <= 0 {
+		h = 1
+	}
+	m := math.Min(w, h)
+	adj := func(key string, def float64) float64 {
+		if avs != nil {
+			if v, ok := avs[key]; ok {
+				return v
+			}
+		}
+		return def
+	}
+	f := func(x, y float64) string {
+		return fmt.Sprintf("%.2f %.2f", x, y)
+	}
+
+	switch prst {
+	case "", "rect", "rectangle":
+		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
+	case "roundRect", "round-rectangle":
+		ratio := clamp01(adj("adj", 16667.0) / 100000.0)
+		r := math.Min(m*ratio, m*0.48)
+		if r == 0 {
+			return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
+		}
+		return fmt.Sprintf("M %.2f 0 L %.2f 0 Q %.2f 0 %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f L %.2f %.2f Q 0 %.2f 0 %.2f L 0 %.2f Q 0 0 %.2f 0 Z",
+			r, w-r, w, w, r, w, h-r, w, h, w-r, h, r, h, h, h-r, r, r)
+	case "snip1Rect":
+		s := m * clamp01(adj("adj", 16667.0)/100000.0)
+		return fmt.Sprintf("M 0 0 L %s L %s L %s L %s Z", f(w-s, 0), f(w, s), f(w, h), f(0, h))
+	case "snip2SameRect":
+		s := m * clamp01(adj("adj1", 16667.0)/100000.0)
+		return fmt.Sprintf("M %s L %s L %s L %s L %s L %s Z", f(s, 0), f(w-s, 0), f(w, s), f(w, h), f(0, h), f(0, s))
+	case "ellipse":
+		rx, ry := w/2, h/2
+		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z",
+			rx, rx, ry, rx, h, rx, ry, rx)
+	case "donut", "ring":
+		rx, ry := w/2, h/2
+		thickRatio := clamp01(adj("adj", 25000.0) / 100000.0)
+		t := m * thickRatio
+		irx, iry := math.Max(0, rx-t), math.Max(0, ry-t)
+		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z M %.2f %.2f A %.2f %.2f 0 1 1 %.2f %.2f A %.2f %.2f 0 1 1 %.2f %.2f Z",
+			rx, rx, ry, rx, h, rx, ry, rx,
+			rx, ry-iry, irx, iry, rx, ry+iry, irx, iry, rx, ry-iry)
+	case "triangle", "isoscelesTriangle":
+		apex := clamp01(adj("adj", 50000.0)/100000.0) * w
+		return fmt.Sprintf("M %s L %s L %s Z", f(apex, 0), f(w, h), f(0, h))
+	case "rtTriangle":
+		return fmt.Sprintf("M 0 0 L %s L %s Z", f(w, h), f(0, h))
+	case "diamond":
+		return fmt.Sprintf("M %s L %s L %s L %s Z", f(w/2, 0), f(w, h/2), f(w/2, h), f(0, h/2))
+	case "parallelogram":
+		dx := w * clamp01(adj("adj", 25000.0)/100000.0)
+		return fmt.Sprintf("M %s L %s L %s L %s Z", f(dx, 0), f(w, 0), f(w-dx, h), f(0, h))
+	case "trapezoid":
+		dx := math.Min(w*0.49, m*clamp01(adj("adj", 25000.0)/100000.0))
+		return fmt.Sprintf("M %s L %s L %s L %s Z", f(dx, 0), f(w-dx, 0), f(w, h), f(0, h))
+	case "pentagon":
+		return regularPolyPath(5, w, h, -math.Pi/2)
+	case "hexagon":
+		return regularPolyPath(6, w, h, 0)
+	case "heptagon":
+		return regularPolyPath(7, w, h, -math.Pi/2)
+	case "octagon":
+		return regularPolyPath(8, w, h, math.Pi/8)
+	case "plus", "mathPlus":
+		t := m * clamp01(adj("adj", 25000.0)/100000.0)
+		if t <= 0 {
+			t = m * 0.25
+		}
+		x1, x2 := t, w-t
+		y1, y2 := t, h-t
+		return fmt.Sprintf("M %s L %s L %s L %s L %s L %s L %s L %s L %s L %s L %s L %s Z",
+			f(x1, 0), f(x2, 0), f(x2, y1), f(w, y1), f(w, y2), f(x2, y2), f(x2, h), f(x1, h), f(x1, y2), f(0, y2), f(0, y1), f(x1, y1))
+	case "rightArrow":
+		headW := math.Min(w, m*clamp01(adj("adj2", 50000.0)/100000.0))
+		shaftH := h * clamp01(adj("adj1", 50000.0)/100000.0)
+		yT, yB := (h-shaftH)/2, (h+shaftH)/2
+		return fmt.Sprintf("M 0 %.2f L %.2f %.2f L %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
+			yT, w-headW, yT, w-headW, w, h/2, w-headW, h, w-headW, yB, yB)
+	case "leftArrow":
+		headW := math.Min(w, m*clamp01(adj("adj2", 50000.0)/100000.0))
+		shaftH := h * clamp01(adj("adj1", 50000.0)/100000.0)
+		yT, yB := (h-shaftH)/2, (h+shaftH)/2
+		return fmt.Sprintf("M %.2f 0 L 0 %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f Z",
+			headW, h/2, headW, h, headW, yB, w, yB, w, yT, headW, yT)
+	case "upArrow":
+		headH := math.Min(h, m*clamp01(adj("adj2", 50000.0)/100000.0))
+		shaftW := w * clamp01(adj("adj1", 50000.0)/100000.0)
+		xL, xR := (w-shaftW)/2, (w+shaftW)/2
+		return fmt.Sprintf("M %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
+			w/2, w, headH, xR, headH, xR, h, xL, h, xL, headH, headH)
+	case "downArrow":
+		headH := math.Min(h, m*clamp01(adj("adj2", 50000.0)/100000.0))
+		shaftW := w * clamp01(adj("adj1", 50000.0)/100000.0)
+		xL, xR := (w-shaftW)/2, (w+shaftW)/2
+		return fmt.Sprintf("M %.2f 0 L %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f L %.2f %.2f Z",
+			xL, xR, xR, h-headH, w, h-headH, w/2, h, h-headH, xL, h-headH)
+	case "leftRightArrow":
+		headW := math.Min(w*0.48, m*clamp01(adj("adj2", 50000.0)/100000.0))
+		shaftH := h * clamp01(adj("adj1", 50000.0)/100000.0)
+		yT, yB := (h-shaftH)/2, (h+shaftH)/2
+		return fmt.Sprintf("M 0 %.2f L %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f Z",
+			h/2, headW, headW, yT, w-headW, yT, w-headW, w, h/2, w-headW, h, w-headW, yB, headW, yB, headW, h, 0.0, h/2)
+	case "upDownArrow":
+		headH := math.Min(h*0.48, m*clamp01(adj("adj2", 50000.0)/100000.0))
+		shaftW := w * clamp01(adj("adj1", 50000.0)/100000.0)
+		xL, xR := (w-shaftW)/2, (w+shaftW)/2
+		return fmt.Sprintf("M %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f Z",
+			w/2, w, headH, xR, headH, xR, h-headH, w, h-headH, w/2, h, h-headH, xL, h-headH, xL, headH, 0.0, headH)
+	case "chevron":
+		dx := math.Min(w, m*clamp01(adj("adj", 50000.0)/100000.0))
+		return fmt.Sprintf("M 0 0 L %s L %s L %s L 0 %.2f L %s Z", f(w-dx, 0), f(w, h/2), f(w-dx, h), h, f(dx, h/2))
+	case "homePlate":
+		dx := math.Min(w, m*clamp01(adj("adj", 50000.0)/100000.0))
+		return fmt.Sprintf("M 0 0 L %s L %s L %s L 0 %.2f Z", f(w-dx, 0), f(w, h/2), f(w-dx, h), h)
+	case "notchedRightArrow":
+		headW := math.Min(w, m*clamp01(adj("adj2", 50000.0)/100000.0))
+		shaftH := h * clamp01(adj("adj1", 50000.0)/100000.0)
+		yT, yB := (h-shaftH)/2, (h+shaftH)/2
+		notch := math.Min(w-headW, shaftH*0.5)
+		return fmt.Sprintf("M 0 %.2f L %s L %s L %s L %s L %s L 0 %.2f L %s Z",
+			yT, f(w-headW, yT), f(w-headW, 0), f(w, h/2), f(w-headW, h), f(w-headW, yB), yB, f(notch, h/2))
+	case "star4":
+		return starPolyPath(4, w, h, clamp01(adj("adj", 12500.0)/50000.0+0.1))
+	case "star5":
+		return starPolyPath(5, w, h, clamp01(adj("adj", 19098.0)/50000.0))
+	case "star6":
+		return starPolyPath(6, w, h, clamp01(adj("adj", 28868.0)/50000.0))
+	case "star8":
+		return starPolyPath(8, w, h, clamp01(adj("adj", 38268.0)/50000.0))
+	case "heart":
+		return fmt.Sprintf("M %.2f %.2f C %.2f %.2f 0 %.2f 0 %.2f C 0 %.2f %.2f %.2f %.2f %.2f C %.2f %.2f %.2f %.2f %.2f %.2f C %.2f %.2f %.2f %.2f %.2f %.2f Z",
+			w/2, h*0.95, w*0.1, h*0.65, h*0.5, h*0.3, h*0.05, w*0.4, h*0.02, w/2, h*0.25, w*0.6, h*0.02, w, h*0.05, w, h*0.3, w, h*0.5, w*0.9, h*0.65, w/2, h*0.95)
+	case "cloud":
+		return fmt.Sprintf("M %.2f %.2f C %.2f %.2f 0 %.2f 0 %.2f C 0 %.2f %.2f %.2f %.2f %.2f C %.2f 0 %.2f 0 %.2f %.2f C %.2f 0 %.2f 0 %.2f %.2f C %.2f %.2f %.2f %.2f %.2f %.2f C %.2f %.2f %.2f %.2f %.2f %.2f Z",
+			w*0.2, h*0.8, w*0.05, h*0.8, h*0.65, h*0.55, h*0.4, w*0.1, h*0.3, w*0.2, h*0.3,
+			w*0.28, w*0.45, w*0.52, h*0.18, w*0.6, w*0.8, w*0.82, h*0.32,
+			w, h*0.35, w, h*0.55, w*0.85, h*0.8, w*0.7, h*0.82, w*0.35, h*0.82, w*0.2, h*0.8)
+	case "wedgeRectCallout":
+		return fmt.Sprintf("M 0 0 L %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
+			w, w, h*0.78, w*0.4, h*0.78, w*0.22, h, w*0.25, h*0.78, h*0.78)
+	case "wedgeRoundRectCallout":
+		r := m * 0.08
+		b := h * 0.78
+		return fmt.Sprintf("M %.2f 0 L %.2f 0 Q %.2f 0 %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f Q 0 %.2f 0 %.2f L 0 %.2f Q 0 0 %.2f 0 Z",
+			r, w-r, w, w, r, w, b-r, w, b, w-r, b, w*0.4, b, w*0.22, h, w*0.25, b, r, b, b, b-r, r, r)
+	case "wedgeEllipseCallout":
+		rx, ry := w/2, h*0.4
+		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f L %.2f %.2f L %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z",
+			rx, rx, ry, w*0.25, h*0.72, w*0.15, h, w*0.36, h*0.78, rx, ry, rx)
+	case "line", "straightConnector1":
+		return fmt.Sprintf("M 0 0 L %s", f(w, h))
+	case "bentConnector2":
+		return fmt.Sprintf("M 0 0 L %s L %s", f(w, 0), f(w, h))
+	case "bentConnector3", "bentConnector4", "bentConnector5":
+		return fmt.Sprintf("M 0 0 L %s L %s L %s", f(w/2, 0), f(w/2, h), f(w, h))
+	case "curvedConnector2", "curvedConnector3", "curvedConnector4", "curvedConnector5":
+		return fmt.Sprintf("M 0 0 C %.2f 0 %.2f %.2f %.2f %.2f", w*0.5, w*0.5, h, w, h)
+	case "bracePair":
+		return fmt.Sprintf("M %.2f 0 Q 0 0 0 %.2f L 0 %.2f Q 0 %.2f %.2f %.2f M %.2f 0 Q %.2f 0 %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f",
+			w*0.15, h*0.12, h*0.88, h, w*0.15, h, w*0.85, w, w, h*0.12, w, h*0.88, w, h, w*0.85, h)
+	case "bracketPair":
+		return fmt.Sprintf("M %.2f 0 L 0 0 L 0 %.2f L %.2f %.2f M %.2f 0 L %.2f 0 L %.2f %.2f L %.2f %.2f",
+			w*0.15, h, w*0.15, h, w*0.85, w, w, h, w*0.85, h)
+	case "flowChartDecision":
+		return fmt.Sprintf("M %s L %s L %s L %s Z", f(w/2, 0), f(w, h/2), f(w/2, h), f(0, h/2))
+	case "flowChartTerminator":
+		r := math.Min(w, h) * 0.45
+		return fmt.Sprintf("M %.2f 0 L %.2f 0 A %.2f %.2f 0 0 1 %.2f %.2f L %.2f %.2f A %.2f %.2f 0 0 1 %.2f 0 Z",
+			r, w-r, r, h/2, w-r, h, r, h, r, h/2, r)
+	case "flowChartDocument":
+		return fmt.Sprintf("M 0 0 L %.2f 0 L %.2f %.2f Q %.2f %.2f %.2f %.2f T 0 %.2f Z",
+			w, w, h*0.85, w*0.75, h*0.7, w*0.5, h*0.88, h*0.88)
+	case "flowChartPreparation":
+		dx := math.Min(w*0.2, h*0.4)
+		return fmt.Sprintf("M %s L %s L %s L %s L %s L %s Z", f(dx, 0), f(w-dx, 0), f(w, h/2), f(w-dx, h), f(dx, h), f(0, h/2))
+	case "flowChartInputOutput":
+		dx := w * 0.2
+		return fmt.Sprintf("M %s L %s L %s L %s Z", f(dx, 0), f(w, 0), f(w-dx, h), f(0, h))
+	case "flowChartProcess":
+		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
+	default:
+		// Any unrecognized preset still renders cleanly as its bounding rectangle.
+		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
+	}
+}
+
+func regularPolyPath(sides int, w, h, startAngle float64) string {
+	cx, cy := w/2, h/2
+	rx, ry := w/2, h/2
+	var sb strings.Builder
+	for i := 0; i < sides; i++ {
+		ang := startAngle + 2*math.Pi*float64(i)/float64(sides)
+		x := cx + rx*math.Cos(ang)
+		y := cy + ry*math.Sin(ang)
+		if i == 0 {
+			sb.WriteString(fmt.Sprintf("M %.2f %.2f", x, y))
+		} else {
+			sb.WriteString(fmt.Sprintf(" L %.2f %.2f", x, y))
+		}
+	}
+	sb.WriteString(" Z")
+	return sb.String()
+}
+
+func starPolyPath(points int, w, h, innerRatio float64) string {
+	cx, cy := w/2, h/2
+	rx, ry := w/2, h/2
+	total := points * 2
+	var sb strings.Builder
+	for i := 0; i < total; i++ {
+		rScale := 1.0
+		if i%2 == 1 {
+			rScale = innerRatio
+		}
+		ang := -math.Pi/2 + math.Pi*float64(i)/float64(points)
+		x := cx + rx*rScale*math.Cos(ang)
+		y := cy + ry*rScale*math.Sin(ang)
+		if i == 0 {
+			sb.WriteString(fmt.Sprintf("M %.2f %.2f", x, y))
+		} else {
+			sb.WriteString(fmt.Sprintf(" L %.2f %.2f", x, y))
+		}
+	}
+	sb.WriteString(" Z")
+	return sb.String()
+}

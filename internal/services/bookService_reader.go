@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"html"
 	"net/http"
 	"net/url"
@@ -9,10 +10,52 @@ import (
 	"strconv"
 	"strings"
 
+	"novelhub/internal/dtos/response"
+	"novelhub/pkg/apperrors"
+	"novelhub/pkg/cache"
+	"novelhub/pkg/constants"
+	"novelhub/pkg/deckdoc"
 	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/jsonx"
 
 	nethtml "golang.org/x/net/html"
 )
+
+func (s *bookService) GetPresentationDeck(ctx context.Context, bookID string, fileID string) (*response.DeckDocumentResponse, error) {
+	file, err := s.GetBookFile(ctx, bookID, fileID)
+	if err != nil {
+		return nil, err
+	}
+
+	buildDTO := func() (*response.DeckDocumentResponse, error) {
+		deck, parseErr := deckdoc.Open(file.Path)
+		if parseErr != nil {
+			return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to parse presentation: "+parseErr.Error())
+		}
+		assetPrefix := `/api/v1/reader/` + url.PathEscape(bookID) + `/asset`
+		return deck.ToRenderDTO(assetPrefix, file.ID), nil
+	}
+
+	if s.assetCache != nil {
+		key := cache.BuildKey(constants.CacheKeyReaderDeck, bookID, file.ID, file.ModTime)
+		raw, cacheErr := s.assetCache.GetOrLoad(key, func() ([]byte, error) {
+			dto, derr := buildDTO()
+			if derr != nil {
+				return nil, derr
+			}
+			return jsonx.Marshal(dto)
+		})
+		if cacheErr != nil {
+			return nil, cacheErr
+		}
+		var out response.DeckDocumentResponse
+		if uerr := jsonx.Unmarshal(raw, &out); uerr == nil {
+			return &out, nil
+		}
+	}
+
+	return buildDTO()
+}
 
 func fileChapterIndex(fileID string, chapterID string) (int, bool) {
 	prefix := fileID + ":"
@@ -279,6 +322,16 @@ func readerAssetContentType(assetPath string) string {
 		return "audio/flac"
 	case ".ogg":
 		return "audio/ogg"
+	case ".wav":
+		return "audio/wav"
+	case ".aac":
+		return "audio/aac"
+	case ".mp4", ".m4v":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	case ".ogv":
+		return "video/ogg"
 	default:
 		return "application/octet-stream"
 	}

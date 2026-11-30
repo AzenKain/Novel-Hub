@@ -195,7 +195,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	parserRegistry.Register(audiobook.New(), "mp3", "m4a", "m4b", "flac")
 	parserRegistry.Register(csv.NewParser(), "csv", "tsv")
 	parserRegistry.Register(tex.NewParser(), "tex", "latex", "ltx")
-	parserRegistry.Register(presentation.NewParser(), "pptx", "ppt", "odp")
+	parserRegistry.Register(presentation.NewParser(), "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pot", "pps", "odp", "otp", "fodp")
 	parserRegistry.Register(spreadsheet.NewParser(), "xlsx", "xls", "ods")
 
 	featureRepo := repositories.NewFeatureRepository(db, ramCache)

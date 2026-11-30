@@ -276,32 +276,6 @@ func parsePieceTableClx(table []byte, fc uint32, lcb uint32) (*docPieceTable, er
 	return nil, fmt.Errorf("CLX ended without Pcdt")
 }
 
-// fcForCP translates a character position cp to its raw WordDocument FC
-// (using compressed rawOff+delta*2 so it directly matches FKP rgfc values, or byteOffset for UTF-16LE).
-func (pt *docPieceTable) fcForCP(cp uint32) (uint32, bool) {
-	lo, hi := 0, len(pt.pieces)-1
-	for lo <= hi {
-		mid := (lo + hi) / 2
-		p := pt.pieces[mid]
-		if cp < p.cpStart {
-			hi = mid - 1
-		} else if cp >= p.cpEnd {
-			lo = mid + 1
-		} else {
-			delta := cp - p.cpStart
-			if p.compressed {
-				// FKP stores byte offsets directly: p.byteOffset + delta.
-				// Wait: in MS-DOC FcCompressed! Bit 30 marks CP1252 compressed text at byte offset fc/2,
-				// and CHPX/PAPX FKPs index *either* fc/2 + delta OR raw fc depending on Word writer.
-				// In practice [MS-DOC] §2.9.73: rgfc in FKP holds FC values without the 0x40000000 bit, i.e. p.byteOffset + delta!
-				return p.byteOffset + delta, true
-			}
-			return p.byteOffset + delta*2, true
-		}
-	}
-	return 0, false
-}
-
 // decodeCPRange reads [cpFrom, cpTo) runes together with the byte FC and piece Prm of every rune.
 func (pt *docPieceTable) decodeCPRange(word []byte, cpFrom uint32, cpTo uint32) (runes []rune, fcs []uint32, prms []uint16) {
 	if cpTo <= cpFrom {
