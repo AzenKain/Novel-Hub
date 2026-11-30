@@ -96,7 +96,7 @@ data/
 ├── uploads/         in-progress chunked uploads
 ├── public/          uploaded site logo and favicon
 ├── logs/            rotating application logs
-└── backups/         database backups
+└── backups/         database backups & pre-migration snapshots
 ```
 
 备份了 `DATA_DIR`,就等于备份了整套安装。
@@ -139,6 +139,7 @@ data/
 | `DISABLE_RESPONSE_COMPRESSION` | `false` | |
 | `ENABLE_PREFORK` | `false` | 多进程 worker。会禁用令牌版本缓存 |
 | `RESTORE_AUTO_RESTART` | `false` | 暂存数据库恢复后退出进程,让 Docker 或 systemd 重启并应用它。Docker 中设为 `true` |
+| `SQLITE_PRE_MIGRATION_BACKUP` | `true` | 在对已有数据库执行待应用的迁移前，自动将一致的在线 SQLite 快照保存到 `$DATA_DIR/backups/pre-migrations/`（保留最新 10 份）。设为 `false` 可禁用 |
 
 ---
 

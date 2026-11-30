@@ -25,7 +25,7 @@ Danh sách các hạng mục cải thiện và tính năng mới cho dự án No
   - Nhóm Lưu trữ, Truyện tranh & Audiobook (`archivebook`, `comic`, `audiobook`, `registry`): bổ sung đọc `.rar` / `.7z` và `.tex` trong `archivebook`, tự động fallback gallery truyện tranh cho file nén chỉ chứa ảnh; hỗ trợ `.cbt` nén gzip, tìm `ComicInfo.xml` không phân biệt hoa/thường & `FrontCover`, so sánh số lớn không tràn số; tích hợp `waxflow` Probe trong `audiobook` (MP3/M4A/M4B/FLAC/OGG/WAV/AAC) và đồng bộ đăng ký `.ogg`, `.wav`, `.aac` trên server & CLI audit.
   - Xây dựng đầy đủ unit tests + regression suite trên 31 file mẫu `sample_file/` (`cmd/parsecheck/main_test.go`, `pkg/ebookparse/...`).
 
-- [ ] **4. Cơ chế Database Migration an toàn trước khi public**
+- [x] **4. Cơ chế Database Migration an toàn trước khi public**
   - Khóa lại các file schema nền trong `db/schema/` và chuyển sang quy trình versioned migrations chỉ-thêm-mới (`ALTER TABLE`, đánh số version rõ ràng).
   - Cập nhật `pkg/database/db.go` để tự động chụp SQLite snapshot backup trước khi áp dụng migration mới (đảm bảo `docker compose pull` nâng cấp không mất dữ liệu).
   - Cập nhật tài liệu hướng dẫn nâng cấp an toàn trong `docs/`.

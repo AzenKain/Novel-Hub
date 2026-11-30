@@ -55,7 +55,7 @@ ports:
 ├── uploads/         in-progress chunked uploads
 ├── public/          uploaded site logo and favicon
 ├── logs/            rotating application logs
-└── backups/         database backups
+└── backups/         database backups & pre-migration snapshots
 ```
 
 如果想用宿主机目录代替命名卷:
@@ -74,7 +74,17 @@ docker compose pull
 docker compose up -d
 ```
 
-新的结构定义会在启动时应用。先做备份 —— 见下文。
+重大版本升级前，请在 **管理后台 → 运维 → 备份** 创建完整备份（数据库 + 书籍文件）。
+
+当新版本对已有安装引入待执行的数据库迁移时:
+1. NovelHub 会校验已应用迁移与锁定基础结构定义的完整性。
+2. 在修改数据库前，会自动在 `/data/backups/pre-migrations/novelhub-pre-migrate-<timestamp>-<version>.db` 创建一份一致的在线 SQLite 快照（保留最新 10 份；设置 `SQLITE_PRE_MIGRATION_BACKUP=false` 可禁用）。若快照创建失败，程序会在改动数据库前安全中止启动。
+3. 每步迁移都在事务内执行，失败时会自动回滚。
+
+使用迁移前快照回滚升级的步骤:
+1. 停止 NovelHub（`docker compose down`）。
+2. 为安全起见先备份当前的 `/data/novelhub.db`，然后将 `/data/backups/pre-migrations/` 中所需的快照文件覆盖复制到 `/data/novelhub.db`。如有残留的 `novelhub.db-wal` 和 `novelhub.db-shm` 文件请一并删除。
+3. 在 `compose.yml` 中固定旧版本的镜像标签并运行 `docker compose up -d`。
 
 ### 健康检查
 
@@ -167,6 +177,7 @@ sudo journalctl -u novelhub -f
 
 从外部做备份:停掉服务器,然后复制 `DATA_DIR`。在服务器运行时复制 `novelhub.db` 可能
 拷到一个写入中途被撕裂的文件 —— 请改用管理后台的备份功能,它会正确处理这种情况。
+迁移前自动生成的快照也会保存在 `$DATA_DIR/backups/pre-migrations/` 中。
 
 ---
 

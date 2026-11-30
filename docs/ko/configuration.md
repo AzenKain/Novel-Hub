@@ -100,7 +100,7 @@ data/
 ├── uploads/         in-progress chunked uploads
 ├── public/          uploaded site logo and favicon
 ├── logs/            rotating application logs
-└── backups/         database backups
+└── backups/         database backups & pre-migration snapshots
 ```
 
 `DATA_DIR`만 백업하면 설치 전체를 백업한 것입니다.
@@ -143,6 +143,7 @@ data/
 | `DISABLE_RESPONSE_COMPRESSION` | `false` | |
 | `ENABLE_PREFORK` | `false` | 다중 프로세스 워커. 토큰 버전 캐시를 비활성화합니다 |
 | `RESTORE_AUTO_RESTART` | `false` | 데이터베이스 복원을 준비한 뒤 종료하여 Docker나 systemd가 재시작하면서 적용하도록 합니다. Docker에서는 `true`로 설정됩니다 |
+| `SQLITE_PRE_MIGRATION_BACKUP` | `true` | 기존 데이터베이스에 대기 중인 마이그레이션을 적용하기 전에 일관된 온라인 SQLite 스냅샷을 `$DATA_DIR/backups/pre-migrations/`(최신 10개 보관)에 자동 생성합니다. 비활성화하려면 `false`로 설정하십시오 |
 
 ---
 

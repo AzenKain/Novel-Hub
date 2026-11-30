@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"modernc.org/sqlite"
 
 	"novelhub/internal/dtos/response"
 	"novelhub/internal/gen/sqlc"
 	"novelhub/pkg/apperrors"
+	"novelhub/pkg/database"
 	"novelhub/pkg/jsonx"
 	"novelhub/pkg/localfs"
 	"novelhub/pkg/systemgate"
@@ -145,28 +145,7 @@ func (s *backupService) Create(ctx context.Context, includeBooks bool) (*respons
 }
 
 func sqliteSnapshot(ctx context.Context, db *sql.DB, destination string) error {
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	return conn.Raw(func(driverConn any) error {
-		backupConn, ok := driverConn.(interface {
-			NewBackup(string) (*sqlite.Backup, error)
-		})
-		if !ok {
-			return fmt.Errorf("sqlite backup API unavailable")
-		}
-		backup, err := backupConn.NewBackup(destination)
-		if err != nil {
-			return err
-		}
-		if _, err := backup.Step(-1); err != nil {
-			_ = backup.Finish()
-			return err
-		}
-		return backup.Finish()
-	})
+	return database.Snapshot(ctx, db, destination)
 }
 
 func fileSHA256(path string) (string, error) {

@@ -61,7 +61,7 @@ Everything lives in the `novelhub_data` volume, mounted at `/data`:
 ├── uploads/         in-progress chunked uploads
 ├── public/          uploaded site logo and favicon
 ├── logs/            rotating application logs
-└── backups/         database backups
+└── backups/         database backups & pre-migration snapshots
 ```
 
 To use a host directory instead of a named volume:
@@ -80,7 +80,17 @@ docker compose pull
 docker compose up -d
 ```
 
-New schema is applied at startup. Back up first — see below.
+Before major upgrades, create a full backup (database + book files) under **Admin → Operations → Backups**.
+
+When a new version introduces pending database migrations on an existing installation:
+1. NovelHub verifies the integrity of applied migrations and the locked baseline schema.
+2. Before modifying the database, it automatically captures a consistent online SQLite snapshot at `/data/backups/pre-migrations/novelhub-pre-migrate-<timestamp>-<version>.db` (retaining the 10 newest snapshots; set `SQLITE_PRE_MIGRATION_BACKUP=false` to disable). If creating the snapshot fails, startup aborts before making any schema changes.
+3. Each migration runs transactionally and rolls back cleanly on error.
+
+To roll back an upgrade using a pre-migration snapshot:
+1. Stop NovelHub (`docker compose down`).
+2. Copy `/data/novelhub.db` aside for safety and copy the desired snapshot from `/data/backups/pre-migrations/` over `/data/novelhub.db`. Remove any leftover `novelhub.db-wal` and `novelhub.db-shm` sidecar files.
+3. Pin the previous container image tag in `compose.yml` and run `docker compose up -d`.
 
 ### Health
 
@@ -176,7 +186,8 @@ the restore is ready.
 
 Backing up externally: stop the server and copy `DATA_DIR`. Copying `novelhub.db`
 while the server is running can capture a torn write — use the admin backup
-instead, which handles this correctly.
+instead, which handles this correctly. Automatic pre-migration snapshots are also
+kept in `$DATA_DIR/backups/pre-migrations/`.
 
 ---
 

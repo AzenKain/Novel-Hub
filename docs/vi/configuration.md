@@ -104,7 +104,7 @@ data/
 ├── uploads/         in-progress chunked uploads
 ├── public/          uploaded site logo and favicon
 ├── logs/            rotating application logs
-└── backups/         database backups
+└── backups/         database backups & pre-migration snapshots
 ```
 
 Backup `DATA_DIR` là backup toàn bộ bản cài đặt.
@@ -147,6 +147,7 @@ Chúng vẫn là biến môi trường vì hệ thống log khởi động trư�
 | `DISABLE_RESPONSE_COMPRESSION` | `false` | |
 | `ENABLE_PREFORK` | `false` | Worker đa tiến trình. Vô hiệu hóa cache token version |
 | `RESTORE_AUTO_RESTART` | `false` | Thoát sau khi chuẩn bị (stage) bản restore database để Docker hoặc systemd khởi động lại và áp dụng nó. Docker đặt `true` |
+| `SQLITE_PRE_MIGRATION_BACKUP` | `true` | Tự động chụp snapshot SQLite nhất quán vào `$DATA_DIR/backups/pre-migrations/` (giữ 10 bản mới nhất) trước khi chạy migration mới trên database sẵn có. Đặt `false` để tắt |
 
 ---
 

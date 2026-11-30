@@ -4,18 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"io/fs"
 	"log"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 
 	_ "modernc.org/sqlite"
 
-	novelhubdb "novelhub/db"
 	"novelhub/pkg/config"
 )
 
@@ -28,57 +25,6 @@ func defaultMaxOpenConns() int {
 		return 16
 	}
 	return conns
-}
-
-func ApplySchema(db *sql.DB) error {
-	if _, err := db.ExecContext(context.Background(), `CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY);`); err != nil {
-		return fmt.Errorf("create schema_migrations: %w", err)
-	}
-
-	entries, err := fs.ReadDir(novelhubdb.SchemaFS, "schema")
-	if err != nil {
-		return err
-	}
-	files := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".sql" {
-			continue
-		}
-		files = append(files, entry.Name())
-	}
-	sort.Strings(files)
-
-	for _, file := range files {
-		var count int
-		err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, file).Scan(&count)
-		if err != nil {
-			return err
-		}
-		if count > 0 {
-			continue
-		}
-
-		path := "schema/" + file
-		schema, err := fs.ReadFile(novelhubdb.SchemaFS, path)
-		if err != nil {
-			return err
-		}
-
-		if _, err := db.ExecContext(context.Background(), string(schema)); err != nil {
-			if strings.Contains(err.Error(), "duplicate column name") {
-				log.Printf("Warning: duplicate column in %s, marking as applied", file)
-			} else if strings.Contains(err.Error(), "already exists") {
-				log.Printf("Warning: object already exists in %s, marking as applied", file)
-			} else {
-				return fmt.Errorf("apply schema %s: %w", path, err)
-			}
-		}
-
-		if _, err := db.ExecContext(context.Background(), `INSERT INTO schema_migrations (version) VALUES (?)`, file); err != nil {
-			return fmt.Errorf("record migration %s: %w", file, err)
-		}
-	}
-	return nil
 }
 
 func autoSQLiteCacheKB(maxOpen int) int {

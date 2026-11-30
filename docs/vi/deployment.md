@@ -60,7 +60,7 @@ Mọi thứ nằm trong volume `novelhub_data`, mount tại `/data`:
 ├── uploads/         in-progress chunked uploads
 ├── public/          uploaded site logo and favicon
 ├── logs/            rotating application logs
-└── backups/         database backups
+└── backups/         database backups & pre-migration snapshots
 ```
 
 Để dùng một thư mục trên host thay cho named volume:
@@ -79,7 +79,17 @@ docker compose pull
 docker compose up -d
 ```
 
-Schema mới được áp dụng lúc khởi động. Hãy backup trước — xem bên dưới.
+Trước các bản nâng cấp lớn, hãy tạo bản backup đầy đủ (database + file sách) tại **Admin → Operations → Backups**.
+
+Khi phiên bản mới có database migration chưa chạy trên hệ thống đã cài sẵn:
+1. NovelHub kiểm tra tính toàn vẹn của các migration đã áp dụng và baseline schema đã khóa.
+2. Trước khi sửa đổi database, hệ thống tự động chụp một SQLite snapshot nhất quán tại `/data/backups/pre-migrations/novelhub-pre-migrate-<timestamp>-<version>.db` (giữ lại 10 bản mới nhất; đặt `SQLITE_PRE_MIGRATION_BACKUP=false` nếu muốn tắt). Nếu chụp snapshot thất bại, quá trình khởi động sẽ dừng lại trước khi thay đổi schema.
+3. Mỗi migration chạy trong transaction và tự rollback nếu gặp lỗi.
+
+Để rollback một bản nâng cấp bằng pre-migration snapshot:
+1. Dừng NovelHub (`docker compose down`).
+2. Sao lưu `/data/novelhub.db` hiện tại ra chỗ khác cho an toàn, rồi chép file snapshot mong muốn trong `/data/backups/pre-migrations/` đè lên `/data/novelhub.db`. Xóa các file sidecar `novelhub.db-wal` và `novelhub.db-shm` còn sót lại nếu có.
+3. Ghim lại tag Docker image phiên bản cũ trong `compose.yml` và chạy `docker compose up -d`.
 
 ### Sức khoẻ container
 
@@ -174,7 +184,8 @@ admin báo bản restore đã sẵn sàng.
 
 Backup từ bên ngoài: dừng server rồi copy `DATA_DIR`. Copy `novelhub.db` khi server
 đang chạy có thể chụp phải một lần ghi dở dang — hãy dùng chức năng backup trong
-admin, nó xử lý việc này đúng cách.
+admin, nó xử lý việc này đúng cách. Các bản snapshot tự động trước khi migrate
+cũng được lưu trong `$DATA_DIR/backups/pre-migrations/`.
 
 ---
 

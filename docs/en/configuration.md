@@ -103,7 +103,7 @@ data/
 ├── uploads/         in-progress chunked uploads
 ├── public/          uploaded site logo and favicon
 ├── logs/            rotating application logs
-└── backups/         database backups
+└── backups/         database backups & pre-migration snapshots
 ```
 
 Back up `DATA_DIR` and it is the whole installation.
@@ -146,6 +146,7 @@ opens — a database failure has to be loggable.
 | `DISABLE_RESPONSE_COMPRESSION` | `false` | |
 | `ENABLE_PREFORK` | `false` | Multi-process workers. Disables the token-version cache |
 | `RESTORE_AUTO_RESTART` | `false` | Exit after staging a database restore so Docker or systemd restarts and applies it. Docker sets `true` |
+| `SQLITE_PRE_MIGRATION_BACKUP` | `true` | Capture a consistent online SQLite snapshot under `$DATA_DIR/backups/pre-migrations/` (retains 10 newest) before applying pending migrations to an existing database. Set `false` to disable |
 
 ---
 

@@ -103,7 +103,7 @@ data/
 ├── uploads/         in-progress chunked uploads
 ├── public/          uploaded site logo and favicon
 ├── logs/            rotating application logs
-└── backups/         database backups
+└── backups/         database backups & pre-migration snapshots
 ```
 
 `DATA_DIR` をバックアップすれば、それがインストール全体になります。
@@ -147,6 +147,7 @@ data/
 | `DISABLE_RESPONSE_COMPRESSION` | `false` | |
 | `ENABLE_PREFORK` | `false` | マルチプロセスワーカー。トークンバージョンキャッシュは無効になります |
 | `RESTORE_AUTO_RESTART` | `false` | データベースのリストアをステージングした後に終了し、Docker や systemd が再起動して適用できるようにします。Docker では `true` |
+| `SQLITE_PRE_MIGRATION_BACKUP` | `true` | 既存データベースに未適用のマイグレーションを実行する前に、一貫性のあるオンライン SQLite スナップショットを `$DATA_DIR/backups/pre-migrations/`（最新 10 件を保持）に自動作成します。無効にする場合は `false` を設定してください |
 
 ---
 

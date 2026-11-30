@@ -464,6 +464,18 @@ type RolePermission struct {
 	UpdatedAt      string `json:"updated_at"`
 }
 
+type SchemaMigration struct {
+	Version string `json:"version"`
+}
+
+type SchemaMigrationHistory struct {
+	ID         int64     `json:"id"`
+	Version    string    `json:"version"`
+	Checksum   string    `json:"checksum"`
+	BackupPath string    `json:"backup_path"`
+	AppliedAt  time.Time `json:"applied_at"`
+}
+
 type Series struct {
 	ID        string       `json:"id"`
 	Name      string       `json:"name"`

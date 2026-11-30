@@ -60,7 +60,7 @@ ports:
 ├── uploads/         in-progress chunked uploads
 ├── public/          uploaded site logo and favicon
 ├── logs/            rotating application logs
-└── backups/         database backups
+└── backups/         database backups & pre-migration snapshots
 ```
 
 명명된 볼륨 대신 호스트 디렉터리를 사용하려면:
@@ -79,7 +79,17 @@ docker compose pull
 docker compose up -d
 ```
 
-새 스키마는 시작 시 적용됩니다. 먼저 백업하십시오. 아래를 참고하십시오.
+주요 업그레이드 전에는 **관리자 → 운영 → 백업**에서 전체 백업(데이터베이스 + 도서 파일)을 생성하십시오.
+
+기존 설치 환경에 새 버전의 대기 중인 데이터베이스 마이그레이션이 포함된 경우:
+1. NovelHub는 적용된 마이그레이션과 잠긴 기본 스키마의 무결성을 검증합니다.
+2. 데이터베이스를 수정하기 전에 `/data/backups/pre-migrations/novelhub-pre-migrate-<timestamp>-<version>.db` 경로에 일관된 온라인 SQLite 스냅샷을 자동으로 생성합니다(최신 10개 보관, `SQLITE_PRE_MIGRATION_BACKUP=false`로 비활성화 가능). 스냅샷 생성에 실패하면 스키마를 변경하지 않고 시작을 중단합니다.
+3. 각 마이그레이션은 트랜잭션 내에서 실행되며 오류 발생 시 깔끔하게 롤백됩니다.
+
+사전 마이그레이션 스냅샷으로 업그레이드를 롤백하려면:
+1. NovelHub를 중지합니다(`docker compose down`).
+2. 안전을 위해 현재 `/data/novelhub.db`를 다른 곳에 복사해 둔 뒤 `/data/backups/pre-migrations/`의 원하는 스냅샷을 `/data/novelhub.db`에 덮어씁니다. 남아 있는 `novelhub.db-wal` 및 `novelhub.db-shm` 파일도 삭제하십시오.
+3. `compose.yml`에서 이전 이미지 태그를 지정하고 `docker compose up -d`를 실행합니다.
 
 ### 헬스체크
 
@@ -175,7 +185,8 @@ sudo journalctl -u novelhub -f
 
 외부에서 백업하려면 서버를 중지하고 `DATA_DIR`을 복사하십시오. 서버가 실행되는 중에
 `novelhub.db`를 복사하면 쓰기가 중간에 끊긴 상태를 담을 수 있습니다. 이를 올바르게
-처리하는 관리자 백업을 사용하십시오.
+처리하는 관리자 백업을 사용하십시오. 자동 마이그레이션 전 스냅샷도
+`$DATA_DIR/backups/pre-migrations/`에 보관됩니다.
 
 ---
 
