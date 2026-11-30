@@ -13,7 +13,7 @@ Entries follow this format:
 > apodization defaults, precision-15 coefficient quantization with error
 > feedback, mean-based Rice parameter estimation, and the level presets'
 > block/order/partition shape) was studied from *libFLAC* (BSD-3-Clause),
-> https://github.com/xiph/flac, as permitted for Tier A sources. The
+> <https://github.com/xiph/flac>, as permitted for Tier A sources. The
 > implementation is original code written against RFC 9639; no source
 > was ported line-by-line.
 
@@ -21,10 +21,10 @@ Entries follow this format:
 > table data (the Huffman tree tables in huffman.go and the ISO Table
 > B.3 synthesis window in synthwin.go) derive from the public-domain
 > PDMP3 via *hajimehoshi/go-mp3* (Apache-2.0),
-> https://github.com/hajimehoshi/go-mp3, v0.3.4. The low sampling
+> <https://github.com/hajimehoshi/go-mp3>, v0.3.4. The low sampling
 > frequency handling (MPEG-2/2.5 scalefactor decoding, intensity stereo,
 > band tables, and band-edge behavior) was ported from *minimp3* (CC0),
-> https://github.com/lieff/minimp3. go-mp3 also serves as a test-only
+> <https://github.com/lieff/minimp3>. go-mp3 also serves as a test-only
 > differential oracle per the testing policy; it is never imported by
 > the public tree or the runtime pipeline.
 
@@ -37,7 +37,7 @@ Entries follow this format:
 > oracle through `ffmpeg -c:a libshine`; its source was not consulted.
 
 > **codec/alac decoder**: a clean-room port of Apple's *ALAC* reference
-> decoder (Apache-2.0), https://github.com/macosforge/alac. The adaptive
+> decoder (Apache-2.0), <https://github.com/macosforge/alac>. The adaptive
 > Golomb decode (ag_dec.c), the cascaded adaptive-FIR predictor
 > (dp_dec.c / unpc_block), and the lossless middle-side matrix
 > (matrix_dec.c / unmix) are ported faithfully so decodes are bit-exact;
@@ -80,11 +80,11 @@ Entries follow this format:
 > **codec/vorbis decoder**: original code written against the Xiph
 > *Vorbis I specification*. The codebook Huffman codeword assignment
 > (`assignCodewords`) follows the algorithm in the public-domain
-> *stb_vorbis*, https://github.com/nothings/stb, and the overall decode
+> *stb_vorbis*, <https://github.com/nothings/stb>, and the overall decode
 > structure (floor 1 curve synthesis, residue partition passes, channel
 > coupling, the MDCT/overlap-add) was cross-checked for shape against
 > *stb_vorbis* and *jfreymuth/oggvorbis* (MIT),
-> https://github.com/jfreymuth/oggvorbis, both Tier A. No source was
+> <https://github.com/jfreymuth/oggvorbis>, both Tier A. No source was
 > ported line-by-line; the floor1 inverse-dB table is computed rather
 > than transcribed, and the IMDCT reuses WaxFlow's own transform.
 
@@ -104,7 +104,7 @@ Entries follow this format:
 
 > **codec/opus range decoder**: `codec/opus/rangedec.go` is a clean-room
 > port of the Opus entropy decoder from *libopus* `entdec.c`
-> (BSD-3-Clause), https://gitlab.xiph.org/xiph/opus, per RFC 6716
+> (BSD-3-Clause), <https://gitlab.xiph.org/xiph/opus>, per RFC 6716
 > section 4.1. The range coder must be bit-exact with the reference, so
 > the arithmetic (renormalization, `ec_decode`/`ec_dec_update`, the
 > inverse-CDF and raw-bit readers, and the `ec_tell` accounting) is
@@ -113,7 +113,7 @@ Entries follow this format:
 
 > **codec/opus CELT decoder**: `codec/opus/celt_*.go` is a clean-room port
 > of the *libopus* CELT float decoder (BSD-3-Clause),
-> https://gitlab.xiph.org/xiph/opus, per RFC 6716 section 4.3. The band
+> <https://gitlab.xiph.org/xiph/opus>, per RFC 6716 section 4.3. The band
 > energy dequantization (`quant_bands.c`), bit allocation (`rate.c`), PVQ
 > shape decoding (`cwrs.c`, `vq.c`), Laplace decode (`laplace.c`), band
 > synthesis (`bands.c`), and the top-level decode loop, comb filter, and
@@ -127,7 +127,7 @@ Entries follow this format:
 >
 > **codec/opus SILK decoder**: `codec/opus/silk_*.go` is a clean-room port
 > of the *libopus* SILK decoder (BSD-3-Clause),
-> https://gitlab.xiph.org/xiph/opus, per RFC 6716 section 4.2. SILK's
+> <https://gitlab.xiph.org/xiph/opus>, per RFC 6716 section 4.2. SILK's
 > decoder is integer-only in the reference, so the fixed-point arithmetic
 > macros (`macros.h`, `SigProc_FIX.h`, `Inlines.h`), the index and
 > parameter decode (`decode_indices.c`, `decode_parameters.c`,
@@ -149,7 +149,7 @@ Entries follow this format:
 > `celt_encode.go`, `celt_encanalysis.go`, `celt_encpitch.go`, and the
 > encode branches of the shared band/energy/PVQ/allocation code are a
 > clean-room port of the *libopus* CELT float encoder (BSD-3-Clause),
-> https://gitlab.xiph.org/xiph/opus: the entropy encoder (`entenc.c`), the
+> <https://gitlab.xiph.org/xiph/opus>: the entropy encoder (`entenc.c`), the
 > analysis stages, rate control (CBR, VBR, constrained VBR), theta RDO, and
 > the pitch pre-filter with its pitch estimator and tone detection
 > (`celt_encoder.c`, `bands.c`, `quant_bands.c`, `vq.c`, `pitch.c`,
@@ -163,7 +163,7 @@ Entries follow this format:
 > integration**: `codec/opus/silk_enc_*.go`, `silk_nsq.go`,
 > `silk_encode.go`, `analysis.go`, `mlp.go`, and `opus_encode.go` are a
 > clean-room port of the *libopus* 1.6.1 encoder side (BSD-3-Clause),
-> https://gitlab.xiph.org/xiph/opus: the SILK float analysis chain
+> <https://gitlab.xiph.org/xiph/opus>: the SILK float analysis chain
 > (`silk/float/*_FLP.c`: pitch analysis, Burg LPC, noise shaping, gain
 > processing), the shared fixed-point quantization core (NSQ, NLSF VQ,
 > gain and LTP quantizers, shell coder) so the bitstream side mirrors
@@ -182,7 +182,7 @@ Entries follow this format:
 
 > **internal/testutil opus_compare**: `internal/testutil/opuscompare.go` is
 > a Go port of *libopus*'s `src/opus_compare.c` (BSD-3-Clause),
-> https://gitlab.xiph.org/xiph/opus, the RFC 6716 section 6 decoder
+> <https://gitlab.xiph.org/xiph/opus>, the RFC 6716 section 6 decoder
 > conformance metric. Test-support code only: it is compiled into test
 > binaries, never into release builds. Validated bit-for-bit against the C
 > tool on the official test vectors.
@@ -192,6 +192,6 @@ Entries follow this format:
 > center frequencies, Q values, and gain, used to derive biquad
 > coefficients at any sample rate) follows the published
 > de-quantification also used by *libebur128* (MIT),
-> https://github.com/jiixyj/libebur128. The meter itself (gating, LRA,
+> <https://github.com/jiixyj/libebur128>. The meter itself (gating, LRA,
 > true peak) is original code written against ITU-R BS.1770-4 and EBU
 > Tech 3341/3342; no source was ported.

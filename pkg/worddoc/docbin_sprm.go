@@ -34,30 +34,30 @@ const (
 	sprmCFDStrike   = 0x2A53
 
 	// Paragraph SPRMs
-	sprmPJc            = 0x2461
-	sprmPJc80          = 0x2403
-	sprmPDxaLeft       = 0x845E
-	sprmPDxaLeft80     = 0x840F
-	sprmPDxaRight      = 0x845D
-	sprmPDxaRight80    = 0x840E
-	sprmPDxaLeft1      = 0x8460
-	sprmPDxaLeft1_80   = 0x8411
-	sprmPDyaBefore     = 0xA413
-	sprmPDyaAfter      = 0xA414
-	sprmPDyaLine       = 0x6412
-	sprmPKeep          = 0x2405
-	sprmPKeepFollow    = 0x2406
-	sprmPPageBreak     = 0x2407
-	sprmPOutLvl        = 0x2640
-	sprmPIlvl          = 0x260A
-	sprmPIlfo          = 0x460B
-	sprmPFInTable      = 0x2416
-	sprmPFTtp          = 0x2417
-	sprmPItap          = 0x6649
-	sprmPShd80         = 0x442D
-	sprmPShd           = 0xC64D
-	sprmPBrcLeft80     = 0x6425
-	sprmPBrcLeft       = 0xC64F
+	sprmPJc          = 0x2461
+	sprmPJc80        = 0x2403
+	sprmPDxaLeft     = 0x845E
+	sprmPDxaLeft80   = 0x840F
+	sprmPDxaRight    = 0x845D
+	sprmPDxaRight80  = 0x840E
+	sprmPDxaLeft1    = 0x8460
+	sprmPDxaLeft1_80 = 0x8411
+	sprmPDyaBefore   = 0xA413
+	sprmPDyaAfter    = 0xA414
+	sprmPDyaLine     = 0x6412
+	sprmPKeep        = 0x2405
+	sprmPKeepFollow  = 0x2406
+	sprmPPageBreak   = 0x2407
+	sprmPOutLvl      = 0x2640
+	sprmPIlvl        = 0x260A
+	sprmPIlfo        = 0x460B
+	sprmPFInTable    = 0x2416
+	sprmPFTtp        = 0x2417
+	sprmPItap        = 0x6649
+	sprmPShd80       = 0x442D
+	sprmPShd         = 0xC64D
+	sprmPBrcLeft80   = 0x6425
+	sprmPBrcLeft     = 0xC64F
 
 	// Table SPRMs
 	sprmTJc            = 0x5400
@@ -100,7 +100,8 @@ func iterSprms(grpprl []byte) []sprmPrl {
 		case 7:
 			opLen = 3
 		case 6:
-			if op == sprmPChgTabs {
+			switch op {
+			case sprmPChgTabs:
 				if i >= len(grpprl) {
 					return out
 				}
@@ -119,13 +120,13 @@ func iterSprms(grpprl []byte) []sprmPrl {
 				} else {
 					opLen = 1 + cb
 				}
-			} else if op == sprmTDefTbl {
+			case sprmTDefTbl:
 				if i+2 > len(grpprl) {
 					return out
 				}
 				cb := int(binary.LittleEndian.Uint16(grpprl[i : i+2]))
 				opLen = 1 + cb
-			} else {
+			default:
 				if i >= len(grpprl) {
 					return out
 				}
@@ -426,7 +427,7 @@ func parsePapxBinTable(word []byte, table []byte, fc uint32, lcb uint32) []docPa
 	var runs []docPapxRun
 
 	for i := 0; i < n; i++ {
-		pn := binary.LittleEndian.Uint32(table[pnBase+i*4 : pnBase+i*4+4]) & 0x003FFFFF
+		pn := binary.LittleEndian.Uint32(table[pnBase+i*4:pnBase+i*4+4]) & 0x003FFFFF
 		pageOff := int(pn) * 512
 		if pageOff < 0 || pageOff+512 > len(word) {
 			continue
@@ -485,7 +486,7 @@ func parseChpxBinTable(word []byte, table []byte, fc uint32, lcb uint32) []docCh
 	var runs []docChpxRun
 
 	for i := 0; i < n; i++ {
-		pn := binary.LittleEndian.Uint32(table[pnBase+i*4 : pnBase+i*4+4]) & 0x003FFFFF
+		pn := binary.LittleEndian.Uint32(table[pnBase+i*4:pnBase+i*4+4]) & 0x003FFFFF
 		pageOff := int(pn) * 512
 		if pageOff < 0 || pageOff+512 > len(word) {
 			continue

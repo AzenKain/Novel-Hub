@@ -195,7 +195,9 @@ func parseFlatOPC(data []byte) (docxPackage, error) {
 					pkg.names = append(pkg.names, curName)
 				}
 			} else if captureXML && xmlDepth > 0 {
-				xmlBuf.WriteString("</");xmlBuf.WriteString(t.Name.Local);xmlBuf.WriteString(">")
+				xmlBuf.WriteString("</")
+				xmlBuf.WriteString(t.Name.Local)
+				xmlBuf.WriteString(">")
 				xmlDepth--
 			} else if t.Name.Local == "part" {
 				curName = ""
@@ -810,9 +812,10 @@ func (sp *docxStoryParser) readSimpleFieldRuns(p *Paragraph, linkStack *[]string
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			if t.Name.Local == "r" {
+			switch t.Name.Local {
+			case "r":
 				p.Runs = append(p.Runs, sp.readRun(href)...)
-			} else if t.Name.Local == "del" {
+			case "del":
 				skipElement(sp.dec)
 			}
 		case xml.EndElement:

@@ -73,9 +73,10 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 		lengthBits = 256
 	}
 	keyLen := int(lengthBits) / 8
-	if v == 1 {
+	switch v {
+	case 1:
 		keyLen = 5
-	} else if v == 2 || v == 4 {
+	case 2, 4:
 		if lengthBits%8 != 0 || keyLen < 5 || keyLen > 16 {
 			return nil, fmt.Errorf("%w: invalid key length %d bits", ErrEncryptedPDF, lengthBits)
 		}

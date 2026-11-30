@@ -326,16 +326,18 @@ func parseODTParaProps(attrs []xml.Attr, p *ParaProps) {
 
 func parseODTCharProps(attrs []xml.Attr, c *CharProps, fontFaces map[string]string) {
 	if fw := strings.ToLower(attrVal(attrs, "font-weight")); fw != "" {
-		if fw == "bold" || fw == "700" || fw == "800" || fw == "900" {
+		switch fw {
+		case "bold", "700", "800", "900":
 			c.Bold = TriTrue
-		} else if fw == "normal" || fw == "400" {
+		case "normal", "400":
 			c.Bold = TriFalse
 		}
 	}
 	if fs := strings.ToLower(attrVal(attrs, "font-style")); fs != "" {
-		if fs == "italic" || fs == "oblique" {
+		switch fs {
+		case "italic", "oblique":
 			c.Italic = TriTrue
-		} else if fs == "normal" {
+		case "normal":
 			c.Italic = TriFalse
 		}
 	}

@@ -668,9 +668,10 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 			chunk = `<span style="` + strings.Join(cssProps, "; ") + `">` + chunk + `</span>`
 		}
 
-		if res.VertAlign == "superscript" {
+		switch res.VertAlign {
+		case "superscript":
 			chunk = "<sup>" + chunk + "</sup>"
-		} else if res.VertAlign == "subscript" {
+		case "subscript":
 			chunk = "<sub>" + chunk + "</sub>"
 		}
 		if res.SmallCaps {
@@ -734,7 +735,9 @@ func (rc *renderContext) writeNotesSection(out *strings.Builder) {
 				continue
 			}
 			escID := html.EscapeString(id)
-			out.WriteString(`<li id="fn-`);out.WriteString(escID);out.WriteString(`">`)
+			out.WriteString(`<li id="fn-`)
+			out.WriteString(escID)
+			out.WriteString(`">`)
 			rc.writeResolvedBlocks(out, rc.resolveSlice(blks), true)
 			out.WriteString(`</li>`)
 		}
@@ -746,7 +749,9 @@ func (rc *renderContext) writeNotesSection(out *strings.Builder) {
 				continue
 			}
 			escID := html.EscapeString(id)
-			out.WriteString(`<li id="en-`);out.WriteString(escID);out.WriteString(`">`)
+			out.WriteString(`<li id="en-`)
+			out.WriteString(escID)
+			out.WriteString(`">`)
 			rc.writeResolvedBlocks(out, rc.resolveSlice(blks), true)
 			out.WriteString(`</li>`)
 		}
@@ -837,12 +842,16 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 				cellStyles = append(cellStyles, "text-align: "+a)
 			}
 			if len(cellStyles) > 0 {
-				out.WriteString(` style="`);out.WriteString(strings.Join(cellStyles, "; "));out.WriteString(`"`)
+				out.WriteString(` style="`)
+				out.WriteString(strings.Join(cellStyles, "; "))
+				out.WriteString(`"`)
 			}
 			out.WriteByte('>')
 
 			rc.writeResolvedBlocks(out, rc.resolveSlice(cell.Blocks), true)
-			out.WriteString("</");out.WriteString(cellTag);out.WriteString(">")
+			out.WriteString("</")
+			out.WriteString(cellTag)
+			out.WriteString(">")
 			colIdx += colSpan
 		}
 		out.WriteString("</tr>")

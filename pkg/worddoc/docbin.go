@@ -497,9 +497,10 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 			}
 		case sprmTDefTableShd, sprmTDefTableShd2, sprmTDefTableShd3, sprmTDefTableRaw, sprmTDefTableRaw2, sprmTDefTableRaw3:
 			baseCell := 0
-			if prl.op == sprmTDefTableShd2 || prl.op == sprmTDefTableRaw2 {
+			switch prl.op {
+			case sprmTDefTableShd2, sprmTDefTableRaw2:
 				baseCell = 22
-			} else if prl.op == sprmTDefTableShd3 || prl.op == sprmTDefTableRaw3 {
+			case sprmTDefTableShd3, sprmTDefTableRaw3:
 				baseCell = 44
 			}
 			for k := 0; k*10+10 <= len(prl.operand); k++ {

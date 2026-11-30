@@ -285,13 +285,14 @@ func applyDocxSettingsClrMap(theme *docxTheme, data []byte) {
 		}
 		for _, p := range pairs {
 			if slot := attrVal(se.Attr, p[0]); slot != "" {
-				if slot == "light1" {
+				switch slot {
+				case "light1":
 					slot = "lt1"
-				} else if slot == "dark1" {
+				case "dark1":
 					slot = "dk1"
-				} else if slot == "light2" {
+				case "light2":
 					slot = "lt2"
-				} else if slot == "dark2" {
+				case "dark2":
 					slot = "dk2"
 				}
 				if col, exists := theme.Colors[slot]; exists {
@@ -394,8 +395,8 @@ func parseDocxNumberingXML(doc *Document, theme *docxTheme, data []byte) {
 	var curLvl *NumLevel
 	var curNum *NumInstance
 	var overrideLvl *int
-	numStyleLinks := make(map[int]string) // abstractNumId -> styleId
-	styleLinks := make(map[string]int)    // styleId -> abstractNumId
+	numStyleLinks := make(map[int]string)    // abstractNumId -> styleId
+	styleLinks := make(map[string]int)       // styleId -> abstractNumId
 	lvlParaStyles := make(map[string][2]int) // styleId -> [abstractId, ilvl]
 
 	for {

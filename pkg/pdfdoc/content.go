@@ -523,9 +523,10 @@ func (ci *contentInterpreter) skipInlineImage(lex *lexer) {
 		if tok.kind == tokKeyword && tok.str == "ID" {
 			break
 		}
-		if tok.kind == tokArrayStart {
+		switch tok.kind {
+		case tokArrayStart:
 			_ = ci.readInlineArray(lex, 1)
-		} else if tok.kind == tokDictStart {
+		case tokDictStart:
 			_ = ci.readInlineDict(lex, 1)
 		}
 	}

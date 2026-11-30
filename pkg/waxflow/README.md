@@ -5,7 +5,7 @@ This directory is a **trimmed vendor copy** of the core of
 
 ## Source & license
 
-- **Upstream**: https://github.com/colespringer/waxflow
+- **Upstream**: <https://github.com/colespringer/waxflow>
 - **Version**: `v0.0.0-20260807051046-647ecd7841ce` (pseudo-version, commit `647ecd7`)
 - **License**: MIT, Copyright (c) 2026 Cole Springer — see `LICENSE` (preserved verbatim)
 - **Copied on**: 2026-08-12
