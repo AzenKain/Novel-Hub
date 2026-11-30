@@ -3,27 +3,20 @@ import React, { useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "react-toastify";
 
-import { useBulkConvertBookMutation } from "@/hooks";
+import { useBulkConvertBookMutation, useConvertTargetsQuery } from "@/hooks";
 import { getMediaUrl } from "@/config/api";
-import type { Book, BookFile } from "@/types";
+import {
+  DEFAULT_CONVERT_TARGETS,
+  isConvertibleBookFile,
+  normalizeBookFormat,
+  type Book,
+} from "@/types";
 
 type BulkConvertModalProps = {
   open: boolean;
   books: Book[];
   onClose: () => void;
 };
-
-const CONVERT_TARGETS = [
-  "epub",
-  "fb2",
-  "txt",
-  "docx",
-  "cbz",
-  "kepub.epub",
-  "mobi",
-  "azw",
-  "pdf",
-];
 
 const formatBytes = (n: number) => {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
@@ -37,6 +30,10 @@ interface BookConvertState {
   overwriteChecked: boolean;
 }
 
+function pickFallbackTarget(targets: string[], sourceFormat: string): string {
+  return targets.find((fmt) => fmt !== sourceFormat) || targets[0] || "epub";
+}
+
 export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
   open,
   books,
@@ -44,14 +41,22 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
 }) => {
   const { t } = useTranslation();
   const bulkConvertMutation = useBulkConvertBookMutation();
+  const { data: convertTargets = [...DEFAULT_CONVERT_TARGETS] } =
+    useConvertTargetsQuery();
 
   const [states, setStates] = useState<Record<string, BookConvertState>>(() => {
     const initial: Record<string, BookConvertState> = {};
     books.forEach((book) => {
+      const convertible = (book.files || []).filter(isConvertibleBookFile);
+      const firstFile = convertible[0];
+      const firstFmt = normalizeBookFormat(firstFile?.format);
       initial[book.id] = {
         bookId: book.id,
-        selectedFileId: book.files?.[0]?.id || "",
-        targetFormat: "epub",
+        selectedFileId: firstFile?.id || "",
+        targetFormat: pickFallbackTarget(
+          [...DEFAULT_CONVERT_TARGETS],
+          firstFmt,
+        ),
         overwriteChecked: false,
       };
     });
@@ -74,9 +79,28 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
   const handleSetGlobalFormat = (format: string) => {
     setStates((prev) => {
       const next = { ...prev };
-      for (const id in next) {
-        next[id] = {
-          ...next[id],
+      for (const book of books) {
+        const current = next[book.id];
+        if (!current) continue;
+        const convertible = (book.files || []).filter(isConvertibleBookFile);
+        if (convertible.length === 0) continue;
+
+        let chosenFileId = current.selectedFileId;
+        const chosenFile = convertible.find((f) => f.id === chosenFileId);
+        if (!chosenFile || normalizeBookFormat(chosenFile.format) === format) {
+          const alt = convertible.find(
+            (f) => normalizeBookFormat(f.format) !== format,
+          );
+          if (alt) {
+            chosenFileId = alt.id;
+          } else {
+            // Only file already matches this global target; leave current target valid.
+            continue;
+          }
+        }
+        next[book.id] = {
+          ...current,
+          selectedFileId: chosenFileId,
           targetFormat: format,
           overwriteChecked: false,
         };
@@ -85,26 +109,15 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
     });
   };
 
-  const needsConfirmation = useMemo(() => {
-    return books.some((book) => {
-      const state = states[book.id];
-      if (!state) return false;
-      const hasFiles = book.files && book.files.length > 0;
-      if (!hasFiles) return false;
-      const hasDuplicate =
-        book.files?.some(
-          (f) => f.format.toLowerCase() === state.targetFormat.toLowerCase(),
-        ) || false;
-      return hasDuplicate && !state.overwriteChecked;
-    });
-  }, [books, states]);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const items = books
+  const validItems = useMemo(() => {
+    return books
       .map((book) => {
         const state = states[book.id];
-        if (!state || !state.selectedFileId) return null;
+        const convertible = (book.files || []).filter(isConvertibleBookFile);
+        const selected = convertible.find((f) => f.id === state?.selectedFileId);
+        if (!state || !selected) return null;
+        const srcFmt = normalizeBookFormat(selected.format);
+        if (!state.targetFormat || state.targetFormat === srcFmt) return null;
         return {
           book_id: book.id,
           file_id: state.selectedFileId,
@@ -116,17 +129,37 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
       file_id: string;
       target_format: string;
     }[];
+  }, [books, states]);
 
-    if (items.length === 0) {
+  const needsConfirmation = useMemo(() => {
+    return books.some((book) => {
+      const state = states[book.id];
+      if (!state) return false;
+      const convertible = (book.files || []).filter(isConvertibleBookFile);
+      const selected = convertible.find((f) => f.id === state.selectedFileId);
+      if (!selected) return false;
+      const srcFmt = normalizeBookFormat(selected.format);
+      if (srcFmt === state.targetFormat) return false;
+      const hasDuplicate =
+        book.files?.some(
+          (f) => normalizeBookFormat(f.format) === state.targetFormat,
+        ) || false;
+      return hasDuplicate && !state.overwriteChecked;
+    });
+  }, [books, states]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (validItems.length === 0) {
       toast.error(t("book.no_files_convert", "No files available to convert"));
       return;
     }
 
     bulkConvertMutation.mutate(
-      { items },
+      { items: validItems },
       {
         onSuccess: (res) => {
-          const count = res?.job_ids?.length || items.length;
+          const count = res?.job_ids?.length || validItems.length;
           toast.success(
             t(
               "book.bulk_convert_success",
@@ -185,7 +218,7 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
               )}
             </label>
             <div className="flex flex-wrap gap-1.5 sm:gap-2">
-              {CONVERT_TARGETS.map((target) => (
+              {convertTargets.map((target) => (
                 <button
                   key={target}
                   type="button"
@@ -204,12 +237,21 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
               const state = states[book.id];
               if (!state) return null;
 
-              const hasFiles = book.files && book.files.length > 0;
+              const convertibleFiles = (book.files || []).filter(
+                isConvertibleBookFile,
+              );
+              const hasFiles = convertibleFiles.length > 0;
+              const selectedFile = convertibleFiles.find(
+                (f) => f.id === state.selectedFileId,
+              );
+              const sourceFormat = normalizeBookFormat(selectedFile?.format);
+              const isSameFormat =
+                sourceFormat !== "" && state.targetFormat === sourceFormat;
               const hasDuplicate =
                 hasFiles &&
+                !isSameFormat &&
                 (book.files?.some(
-                  (f) =>
-                    f.format.toLowerCase() === state.targetFormat.toLowerCase(),
+                  (f) => normalizeBookFormat(f.format) === state.targetFormat,
                 ) ||
                   false);
 
@@ -255,14 +297,24 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
                         </label>
                         <select
                           value={state.selectedFileId}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextId = e.target.value;
+                            const nextFile = convertibleFiles.find(
+                              (f) => f.id === nextId,
+                            );
+                            const nextFmt = normalizeBookFormat(nextFile?.format);
                             updateBookState(book.id, {
-                              selectedFileId: e.target.value,
-                            })
-                          }
+                              selectedFileId: nextId,
+                              targetFormat:
+                                state.targetFormat === nextFmt
+                                  ? pickFallbackTarget(convertTargets, nextFmt)
+                                  : state.targetFormat,
+                              overwriteChecked: false,
+                            });
+                          }}
                           className="select select-bordered select-xs sm:select-sm w-full font-medium rounded-lg text-xs"
                         >
-                          {book.files?.map((f) => (
+                          {convertibleFiles.map((f) => (
                             <option key={f.id} value={f.id}>
                               {f.format.toUpperCase()} ({formatBytes(f.size_bytes)})
                             </option>
@@ -285,9 +337,13 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
                           }
                           className="select select-bordered select-xs sm:select-sm w-full font-bold uppercase text-primary rounded-lg text-xs"
                         >
-                          {CONVERT_TARGETS.map((t) => (
-                            <option key={t} value={t}>
-                              {t.toUpperCase()}
+                          {convertTargets.map((target) => (
+                            <option
+                              key={target}
+                              value={target}
+                              disabled={target === sourceFormat}
+                            >
+                              {target.toUpperCase()}
                             </option>
                           ))}
                         </select>
@@ -346,7 +402,11 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
             <button
               type="submit"
               className="btn btn-primary btn-sm sm:btn-md gap-1.5 sm:gap-2 font-bold rounded-lg sm:rounded-xl px-4 sm:px-6 shadow-md shadow-primary/20 text-xs sm:text-sm whitespace-nowrap"
-              disabled={bulkConvertMutation.isPending || needsConfirmation}
+              disabled={
+                bulkConvertMutation.isPending ||
+                needsConfirmation ||
+                validItems.length === 0
+              }
             >
               {bulkConvertMutation.isPending ? (
                 <>

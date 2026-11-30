@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -22,6 +23,20 @@ var (
 
 func writeKEPUB(book *ebookparse.BookData, images []Image) ([]byte, error) {
 	return writeEPUBWithKobo(book, images, true)
+}
+
+func isSafeZipEntryName(name string) bool {
+	if name == "" || strings.HasPrefix(name, "/") || strings.HasPrefix(name, `\`) || strings.Contains(name, "\x00") {
+		return false
+	}
+	slash := strings.ReplaceAll(name, "\\", "/")
+	for _, seg := range strings.Split(slash, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	cleaned := path.Clean(slash)
+	return cleaned != "." && cleaned != ".." && !strings.HasPrefix(cleaned, "../")
 }
 
 // InjectKoboSpans wraps readable text inside Kobo span elements while
@@ -81,6 +96,9 @@ func ConvertEPUBToKePub(epubReader io.ReaderAt, size int64, out io.Writer) (err 
 
 	var actualTotal int64
 	for _, file := range zr.File {
+		if !isSafeZipEntryName(file.Name) {
+			return fmt.Errorf("unsafe zip entry name %q", file.Name)
+		}
 		rc, openErr := file.Open()
 		if openErr != nil {
 			return fmt.Errorf("failed to open file %s in epub: %w", file.Name, openErr)
@@ -267,61 +285,5 @@ func koboWord(word, uuid string, n int) *nethtml.Node {
 			{Key: "id", Val: fmt.Sprintf("kobo.%s.%d", uuid, n)},
 		},
 		FirstChild: &nethtml.Node{Type: nethtml.TextNode, Data: word},
-	}
-}
-
-func renderXHTMLNode(b *strings.Builder, n *nethtml.Node, rawText bool) {
-	switch n.Type {
-	case nethtml.TextNode:
-		if rawText {
-			b.WriteString(n.Data)
-		} else {
-			b.WriteString(escapeXML(n.Data))
-		}
-	case nethtml.CommentNode:
-		b.WriteString("<!--")
-		b.WriteString(n.Data)
-		b.WriteString("-->")
-	case nethtml.ElementNode:
-		tag := n.Data
-		b.WriteByte('<')
-		b.WriteString(tag)
-		for _, a := range n.Attr {
-			b.WriteByte(' ')
-			if a.Namespace != "" && !strings.Contains(a.Key, ":") {
-				b.WriteString(a.Namespace)
-				b.WriteByte(':')
-			}
-			b.WriteString(a.Key)
-			b.WriteString(`="`)
-			b.WriteString(escapeXML(a.Val))
-			b.WriteByte('"')
-		}
-		if isVoidXHTMLElement(tag) && n.FirstChild == nil {
-			b.WriteString("/>")
-			return
-		}
-		b.WriteByte('>')
-		childRaw := rawText || strings.EqualFold(tag, "script") || strings.EqualFold(tag, "style")
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			renderXHTMLNode(b, c, childRaw)
-		}
-		b.WriteString("</")
-		b.WriteString(tag)
-		b.WriteByte('>')
-	case nethtml.DocumentNode:
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			renderXHTMLNode(b, c, rawText)
-		}
-	}
-}
-
-func isVoidXHTMLElement(tag string) bool {
-	switch strings.ToLower(tag) {
-	case "area", "base", "br", "col", "embed", "hr", "img", "input",
-		"link", "meta", "param", "source", "track", "wbr":
-		return true
-	default:
-		return false
 	}
 }

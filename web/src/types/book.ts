@@ -112,6 +112,48 @@ export interface MergeBooksPayload {
   target_id: string;
 }
 
+export const DEFAULT_CONVERT_TARGETS = [
+  "epub",
+  "fb2",
+  "txt",
+  "docx",
+  "cbz",
+  "kepub.epub",
+  "mobi",
+  "azw",
+  "pdf",
+] as const;
+
+export const AUDIO_BOOK_FORMATS = new Set([
+  "mp3",
+  "m4a",
+  "m4b",
+  "flac",
+  "ogg",
+  "opus",
+  "wav",
+  "aac",
+  "wma",
+]);
+
+export function normalizeBookFormat(format?: string | null): string {
+  return (format || "").trim().toLowerCase().replace(/^\./, "");
+}
+
+export function isConvertibleBookFile(file: Pick<BookFile, "format">): boolean {
+  const fmt = normalizeBookFormat(file.format);
+  return fmt !== "" && !AUDIO_BOOK_FORMATS.has(fmt);
+}
+
+export interface ConvertTargetsResult {
+  targets: string[];
+}
+
+export interface ConvertJobEntry {
+  jobId: string;
+  bookId?: string;
+}
+
 export interface ConvertBookPayload {
   file_id: string;
   target_format: string;

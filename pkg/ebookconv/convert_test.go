@@ -316,8 +316,12 @@ func TestEPUBtoCBZ(t *testing.T) {
 	reg := testRegistry(t)
 	out := convert(t, reg, "epub", writeSourceEPUB(t, true), "cbz")
 	entries := zipEntries(t, out)
+	if len(entries["ComicInfo.xml"]) == 0 {
+		t.Fatalf("cbz missing ComicInfo.xml metadata")
+	}
+	delete(entries, "ComicInfo.xml")
 	if len(entries) != 1 {
-		t.Fatalf("cbz entries = %d, want 1: %v", len(entries), entries)
+		t.Fatalf("cbz image entries = %d, want 1: %v", len(entries), entries)
 	}
 	for name, data := range entries {
 		if string(data) != "\x89PNG\r\n\x1a\nfake-png-bytes" {

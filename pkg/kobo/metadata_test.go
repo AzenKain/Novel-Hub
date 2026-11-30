@@ -282,6 +282,12 @@ func TestKoboFormatsMapping(t *testing.T) {
 	if got := KoboFormats["KEPUB"]; len(got) != 1 || got[0] != "KEPUB" {
 		t.Errorf("KoboFormats[KEPUB] = %v, want [KEPUB]", got)
 	}
+	if got := KoboFormats["KEPUB.EPUB"]; len(got) != 1 || got[0] != "KEPUB" {
+		t.Errorf("KoboFormats[KEPUB.EPUB] = %v, want [KEPUB]", got)
+	}
+	if !IsKePubFormat("kepub.epub") || !IsKePubFormat("KEPUB") || IsKePubFormat("epub") {
+		t.Error("IsKePubFormat failed to recognize kepub/kepub.epub vs epub")
+	}
 	if _, ok := KoboFormats["PDF"]; ok {
 		t.Error("PDF must not be offered: the device cannot open it through the sync API")
 	}

@@ -179,13 +179,18 @@ function GuestGuard() {
   return <Outlet />;
 }
 
-import { useCurrentUserQuery, usePodcastDownloadWatcher } from "@/hooks";
+import {
+  useConvertJobWatcher,
+  useCurrentUserQuery,
+  usePodcastDownloadWatcher,
+} from "@/hooks";
 import { initOfflineSyncManager } from "@/lib/offlineSyncManager";
 
 function App() {
   const { isLoading: isAuthLoading } = useCurrentUserQuery();
   const booted = useAuthStore((state) => state.booted);
   usePodcastDownloadWatcher();
+  useConvertJobWatcher();
 
   useEffect(() => {
     const handleUnauthorized = () => {

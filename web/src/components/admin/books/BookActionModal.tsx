@@ -19,6 +19,7 @@ import { useNavigate } from "react-router-dom";
 import { bookService } from "@/services/bookService";
 
 import type { Book } from "@/types";
+import { isConvertibleBookFile } from "@/types";
 
 type BookActionModalProps = {
   book: Book | null;
@@ -208,7 +209,7 @@ export const BookActionModal: React.FC<BookActionModalProps> = ({
           <button
             type="button"
             className="btn btn-outline btn-sm sm:btn-md gap-1.5 sm:gap-2 text-xs sm:text-sm px-2 sm:px-4 h-auto min-h-9 py-2"
-            disabled={!book || !book.files?.length}
+            disabled={!book || !book.files?.some(isConvertibleBookFile)}
             onClick={() => book && onConvert(book)}
           >
             <FileText className="h-4 w-4 shrink-0" />

@@ -12,3 +12,4 @@ export * from "./guestStore";
 export * from "./soundscapeStore";
 export * from "./podcastDownloadStore";
 export * from "./downloadManagerStore";
+export * from "./convertJobStore";

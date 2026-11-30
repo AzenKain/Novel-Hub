@@ -16,6 +16,7 @@ import (
 	"novelhub/pkg/apperrors"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/convert"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/jsonx"
 	"novelhub/pkg/opds"
 )
@@ -833,10 +834,7 @@ func (s *opdsService) GetBookFileForDownload(ctx context.Context, bookID, fileID
 		file = files[0]
 	}
 
-	ext := strings.ToLower(filepath.Ext(file.Path))
-	if ext == "" {
-		ext = "." + strings.ToLower(file.Format)
-	}
+	ext := ebookparse.FileExtension(file.Format, file.Path)
 	downloadName := s.books.SafeDownloadFilename(book.Title, ext)
 	return file.Path, downloadName, nil
 }

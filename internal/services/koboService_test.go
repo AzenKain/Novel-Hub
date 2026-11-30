@@ -314,3 +314,38 @@ func TestKoboService_GetBookMetadata(t *testing.T) {
 		t.Errorf("unexpected metadata title: %s", meta.Title)
 	}
 }
+
+func TestKoboService_ConvertedKepubEpubRecognized(t *testing.T) {
+	koboSvc, db, _, claims, tempDir := setupKoboTestEnv(t)
+	ctx := context.Background()
+
+	kepubPath := filepath.Join(tempDir, "book.kepub.epub")
+	createSampleEPUBFile(t, kepubPath)
+
+	if _, err := db.Exec(`INSERT INTO books (id, library_id, title, status) VALUES ('kobo-kepub-1', 'lib-1', 'KePub Book', 'active')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO book_files (id, book_id, format, size_bytes, path, mod_time) VALUES ('fk-1', 'kobo-kepub-1', 'kepub.epub', 1024, ?, CURRENT_TIMESTAMP)`, kepubPath); err != nil {
+		t.Fatal(err)
+	}
+
+	metaList, err := koboSvc.GetBookMetadata(ctx, "kobo-kepub-1", "http://localhost:3434/kobo", claims)
+	if err != nil {
+		t.Fatalf("GetBookMetadata: %v", err)
+	}
+	if len(metaList) != 1 || len(metaList[0].DownloadUrls) == 0 || metaList[0].DownloadUrls[0].Format != "KEPUB" {
+		t.Fatalf("expected KEPUB download URL for converted kepub.epub, got %+v", metaList)
+	}
+
+	var streamed bytes.Buffer
+	if err := koboSvc.GetBookKePubStream(ctx, "kobo-kepub-1", claims, &streamed); err != nil {
+		t.Fatalf("GetBookKePubStream: %v", err)
+	}
+	origBytes, err := os.ReadFile(kepubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(streamed.Bytes(), origBytes) {
+		t.Error("expected kepub.epub to stream directly without re-converting")
+	}
+}

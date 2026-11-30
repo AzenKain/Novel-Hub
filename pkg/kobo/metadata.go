@@ -26,8 +26,14 @@ const (
 
 // KoboFormats maps a stored file format to the format names the device understands.
 var KoboFormats = map[string][]string{
-	"KEPUB": {"KEPUB"},
-	"EPUB":  {"EPUB3", "EPUB"},
+	"KEPUB":      {"KEPUB"},
+	"KEPUB.EPUB": {"KEPUB"},
+	"EPUB":       {"EPUB3", "EPUB"},
+}
+
+// IsKePubFormat reports whether format is already a KePub package ("kepub" or "kepub.epub").
+func IsKePubFormat(format string) bool {
+	return strings.EqualFold(strings.TrimSpace(format), "KEPUB") || strings.EqualFold(strings.TrimSpace(format), "KEPUB.EPUB")
 }
 
 const defaultCategoryGUID = "00000000-0000-0000-0000-000000000001"

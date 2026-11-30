@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"strings"
 
 	nethtml "golang.org/x/net/html"
@@ -17,6 +18,14 @@ const (
 )
 
 func writeMOBI(book *ebookparse.BookData, images []Image) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := writeMOBIToWriter(book, images, &buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeMOBIToWriter(book *ebookparse.BookData, images []Image, w io.Writer) error {
 	html := mobiHTML(book, images)
 	compressed := palmDOCCompress(html)
 	title := strings.TrimSpace(fallbackTitle(book))
@@ -24,22 +33,32 @@ func writeMOBI(book *ebookparse.BookData, images []Image) ([]byte, error) {
 		title = "Untitled"
 	}
 
+	coverOffset := -1
+	for i, img := range images {
+		if img.IsCover {
+			coverOffset = i
+			break
+		}
+	}
+	exth := buildEXTHHeader(book, title, coverOffset)
+
 	chunks := splitRecords(compressed)
-	record0 := make([]byte, 0, 16+mobiHeaderLen+len(title))
+	firstImageIndex := uint32(len(chunks) + 1)
+	fullNameOffset := uint32(16 + mobiHeaderLen + len(exth))
+	record0 := make([]byte, 0, int(fullNameOffset)+len(title))
 	record0 = append(record0, palmDOCHeader(uint16(len(chunks)), uint32(len(html)))...)
-	record0 = append(record0, mobiHeader(title, uint32(len(chunks)+1))...)
+	record0 = append(record0, mobiHeader(title, book.Metadata.Language, firstImageIndex, fullNameOffset, len(exth) > 0)...)
+	record0 = append(record0, exth...)
 	record0 = append(record0, title...)
 
 	records := make([][]byte, 0, len(chunks)+1+len(images))
 	records = append(records, record0)
-	for _, chunk := range chunks {
-		records = append(records, chunk)
-	}
+	records = append(records, chunks...)
 	for _, img := range images {
 		records = append(records, img.Data)
 	}
 
-	return buildPDB(title, records), nil
+	return writePDB(title, records, w)
 }
 
 func palmDOCHeader(recordCount uint16, textLength uint32) []byte {
@@ -51,25 +70,117 @@ func palmDOCHeader(recordCount uint16, textLength uint32) []byte {
 	return h
 }
 
-func mobiHeader(title string, firstImageIndex uint32) []byte {
+func mobiHeader(title string, lang string, firstImageIndex uint32, fullNameOffset uint32, hasEXTH bool) []byte {
 	h := make([]byte, mobiHeaderLen)
 	copy(h[0:4], "MOBI")
-	binary.BigEndian.PutUint32(h[28:32], 65001)
-	binary.BigEndian.PutUint32(h[0x54:0x58], 16+mobiHeaderLen)
+	binary.BigEndian.PutUint32(h[4:8], mobiHeaderLen)
+	binary.BigEndian.PutUint32(h[8:12], 2)      // MOBI type: Book
+	binary.BigEndian.PutUint32(h[12:16], 65001) // TextEncoding: UTF-8
+	binary.BigEndian.PutUint32(h[16:20], 1)     // Unique ID
+	binary.BigEndian.PutUint32(h[20:24], 6)     // File version
+	binary.BigEndian.PutUint32(h[28:32], firstImageIndex)
+	binary.BigEndian.PutUint32(h[0x4c:0x50], isoToMobiLocale(lang))
+	binary.BigEndian.PutUint32(h[0x54:0x58], fullNameOffset)
 	binary.BigEndian.PutUint32(h[0x58:0x5c], uint32(len(title)))
 	binary.BigEndian.PutUint32(h[0x5c:0x60], firstImageIndex)
+	if hasEXTH {
+		binary.BigEndian.PutUint32(h[0x70:0x74], 0x50) // EXTH flags (0x40 present)
+	}
 	return h
 }
 
-func buildPDB(name string, records [][]byte) []byte {
+type exthRecord struct {
+	code uint32
+	data []byte
+}
+
+func buildEXTHHeader(book *ebookparse.BookData, title string, coverOffset int) []byte {
+	var recs []exthRecord
+	addStr := func(code uint32, val string) {
+		val = strings.TrimSpace(val)
+		if val != "" {
+			recs = append(recs, exthRecord{code: code, data: []byte(val)})
+		}
+	}
+	addStr(100, book.Metadata.Author)
+	addStr(101, book.Metadata.Publisher)
+	addStr(103, book.Metadata.Description)
+	for _, subj := range book.Metadata.Subjects {
+		addStr(105, subj)
+	}
+	addStr(106, book.Metadata.Date)
+	if coverOffset >= 0 {
+		b := make([]byte, 4)
+		binary.BigEndian.PutUint32(b, uint32(coverOffset))
+		recs = append(recs, exthRecord{code: 201, data: b})
+	}
+	addStr(503, title)
+	lang := strings.TrimSpace(book.Metadata.Language)
+	if lang == "" {
+		lang = "en"
+	}
+	addStr(524, lang)
+
+	if len(recs) == 0 {
+		return nil
+	}
+	var body bytes.Buffer
+	for _, r := range recs {
+		var hdr [8]byte
+		binary.BigEndian.PutUint32(hdr[0:4], r.code)
+		binary.BigEndian.PutUint32(hdr[4:8], uint32(8+len(r.data)))
+		body.Write(hdr[:])
+		body.Write(r.data)
+	}
+	rawLen := 12 + body.Len()
+	pad := (4 - (rawLen % 4)) % 4
+	totalLen := rawLen + pad
+
+	out := make([]byte, totalLen)
+	copy(out[0:4], "EXTH")
+	binary.BigEndian.PutUint32(out[4:8], uint32(totalLen))
+	binary.BigEndian.PutUint32(out[8:12], uint32(len(recs)))
+	copy(out[12:], body.Bytes())
+	return out
+}
+
+func isoToMobiLocale(lang string) uint32 {
+	base := strings.ToLower(strings.TrimSpace(lang))
+	if idx := strings.IndexAny(base, "-_"); idx > 0 {
+		base = base[:idx]
+	}
+	switch base {
+	case "vi":
+		return 0x042a
+	case "ja":
+		return 0x0411
+	case "ko":
+		return 0x0412
+	case "zh":
+		return 0x0804
+	case "fr":
+		return 0x040c
+	case "de":
+		return 0x0407
+	case "es":
+		return 0x040a
+	case "ru":
+		return 0x0419
+	default:
+		return 0x0409
+	}
+}
+
+func writePDB(name string, records [][]byte, w io.Writer) error {
 	total := len(records)
-	out := make([]byte, 0, 78+total*8)
 	hdr := make([]byte, 78)
-	copy(hdr[0:32], name)
+	copy(hdr[0:31], name)
 	copy(hdr[60:64], "BOOK")
 	copy(hdr[64:68], "MOBI")
 	binary.BigEndian.PutUint16(hdr[76:78], uint16(total))
-	out = append(out, hdr...)
+	if _, err := w.Write(hdr); err != nil {
+		return err
+	}
 
 	table := make([]byte, total*8)
 	offset := 78 + total*8
@@ -77,11 +188,15 @@ func buildPDB(name string, records [][]byte) []byte {
 		binary.BigEndian.PutUint32(table[i*8:i*8+4], uint32(offset))
 		offset += len(rec)
 	}
-	out = append(out, table...)
-	for _, rec := range records {
-		out = append(out, rec...)
+	if _, err := w.Write(table); err != nil {
+		return err
 	}
-	return out
+	for _, rec := range records {
+		if _, err := w.Write(rec); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func splitRecords(data []byte) [][]byte {
@@ -97,11 +212,24 @@ func splitRecords(data []byte) [][]byte {
 }
 
 func mobiHTML(book *ebookparse.BookData, images []Image) []byte {
+	resolver := newImageResolver(images)
+	chapterIdxByPath := make(map[string]int, len(book.Chapters))
+	for i, ch := range book.Chapters {
+		if k := normAssetKey(ch.ContentPath); k != "" {
+			if _, exists := chapterIdxByPath[k]; !exists {
+				chapterIdxByPath[k] = i
+			}
+		}
+	}
+
 	var b strings.Builder
 	b.WriteString("<html><head><title>")
 	b.WriteString(escapeXML(fallbackTitle(book)))
 	b.WriteString("</title></head><body>\n")
-	for _, ch := range book.Chapters {
+	for i, ch := range book.Chapters {
+		if i > 0 {
+			b.WriteString("<mbp:pagebreak/>\n")
+		}
 		title := strings.TrimSpace(ch.Title)
 		if title == "" {
 			title = fallbackTitle(book)
@@ -110,17 +238,19 @@ func mobiHTML(book *ebookparse.BookData, images []Image) []byte {
 		b.WriteString(escapeXML(title))
 		b.WriteString("</h1>\n")
 		body := rebaseChapterLinks(ch.Content, ch.ContentPath, book.Chapters, func(c ebookparse.ChapterData) string {
+			if idx, ok := chapterIdxByPath[normAssetKey(c.ContentPath)]; ok {
+				return fmt.Sprintf("mobi-section:%d", idx)
+			}
 			return fmt.Sprintf("mobi-section:%d", c.Index)
 		})
-		b.WriteString(demoteMobiHeadings(rebaseImagesToKindle(body, images)))
+		b.WriteString(demoteMobiHeadings(rebaseImagesToKindle(body, ch.ContentPath, images, resolver)))
 		b.WriteString("\n")
 	}
 	b.WriteString("</body></html>")
 	return []byte(b.String())
 }
 
-func rebaseImagesToKindle(content string, images []Image) string {
-	imgIndex := imageLookup(images)
+func rebaseImagesToKindle(content string, chapterPath string, images []Image, resolver imageResolver) string {
 	nodes := fragmentNodes(content)
 	if len(nodes) == 0 {
 		return ""
@@ -128,19 +258,20 @@ func rebaseImagesToKindle(content string, images []Image) string {
 	var rewrite func(n *nethtml.Node)
 	rewrite = func(n *nethtml.Node) {
 		if n.Type == nethtml.ElementNode {
-			switch n.Data {
+			switch strings.ToLower(n.Data) {
 			case "img":
 				for i, a := range n.Attr {
 					if a.Key == "src" {
-						if idx, ok := imgIndex[base(a.Val)]; ok {
-							n.Attr[i].Val = fmt.Sprintf("images/kindle-%04X.%s", idx+1, mobiImageExt(images[idx]))
+						if idx, ok := resolver.resolve(chapterPath, a.Val); ok {
+							// Standard MOBI6 recindex attribute; stripped of stale src so parsers rewrite cleanly without duplicates.
+							n.Attr[i] = nethtml.Attribute{Key: "recindex", Val: fmt.Sprintf("%05d", idx+1)}
 						}
 					}
 				}
 			case "image":
 				for i, a := range n.Attr {
 					if (a.Namespace == "xlink" && a.Key == "href") || a.Key == "xlink:href" {
-						if idx, ok := imgIndex[base(a.Val)]; ok {
+						if idx, ok := resolver.resolve(chapterPath, a.Val); ok {
 							n.Attr[i].Val = fmt.Sprintf("images/kindle-%04X.%s", idx+1, mobiImageExt(images[idx]))
 						}
 					}

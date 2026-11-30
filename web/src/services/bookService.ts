@@ -6,6 +6,7 @@ import type {
   Chapter,
   ConvertBookPayload,
   ConvertBookResult,
+  ConvertTargetsResult,
   CursorPaginatedResponse,
   CommonResponse,
   DuplicateGroupResult,
@@ -148,6 +149,17 @@ export const bookService = {
     } catch (error) {
       if (axios.isAxiosError(error) && error.response)
         return error.response.data as CommonResponse<null>;
+      throw error;
+    }
+  },
+
+  async getConvertTargets(): Promise<CommonResponse<ConvertTargetsResult>> {
+    try {
+      const res = await api.get("/books/convert-targets");
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response)
+        return error.response.data as CommonResponse<ConvertTargetsResult>;
       throw error;
     }
   },

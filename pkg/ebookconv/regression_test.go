@@ -3,10 +3,13 @@ package ebookconv
 import (
 	"archive/zip"
 	"bytes"
+	"compress/zlib"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -257,15 +260,26 @@ func TestPDFBasicStructure(t *testing.T) {
 	if !bytes.HasPrefix(out, []byte("%PDF")) {
 		t.Fatalf("output is not a PDF: %.16s", out)
 	}
-	start := bytes.Index(out, []byte("\x00\x01\x00\x00"))
-	if start < 0 {
+	marker := []byte(fmt.Sprintf("/Length1 %d >>\nstream\n", len(embeddedPDFFont)))
+	pos := bytes.Index(out, marker)
+	if pos < 0 {
 		t.Fatal("no embedded TrueType font stream")
 	}
-	end := bytes.Index(out[start:], []byte("endstream"))
+	streamStart := pos + len(marker)
+	end := bytes.Index(out[streamStart:], []byte("\nendstream"))
 	if end < 0 {
 		t.Fatal("font stream not terminated")
 	}
-	if _, err := sfnt.Parse(out[start : start+end]); err != nil {
+	zr, err := zlib.NewReader(bytes.NewReader(out[streamStart : streamStart+end]))
+	if err != nil {
+		t.Fatalf("zlib font reader: %v", err)
+	}
+	rawFont, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil {
+		t.Fatalf("decompress font stream: %v", err)
+	}
+	if _, err := sfnt.Parse(rawFont); err != nil {
 		t.Fatalf("embedded font is not a valid TTF: %v", err)
 	}
 }
@@ -477,7 +491,7 @@ func TestConvertedTOCTargetsChapterKeys(t *testing.T) {
 		{"kepub.epub", `href="chapter_2.xhtml"`},
 		{"mobi", `href="mobi-section:1"`},
 		{"azw", `href="mobi-section:1"`},
-		{"fb2", `href="section:1"`},
+		{"fb2", `href="section:1#sec_1"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.target, func(t *testing.T) {
@@ -762,7 +776,7 @@ func TestFB2SingleTitlePerSection(t *testing.T) {
 	if got := strings.Count(text, "<title>"); got != 1 {
 		t.Errorf("fb2 output has %d <title> elements, want exactly 1:\n%s", got, text)
 	}
-	if !strings.Contains(text, "<section><title><p>Mục lục</p></title>") {
+	if !strings.Contains(text, `<section id="sec_0"><title><p>Mục lục</p></title>`) {
 		t.Errorf("writer's own section title missing:\n%s", text)
 	}
 }

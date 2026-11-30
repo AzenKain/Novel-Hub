@@ -8,7 +8,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"novelhub/pkg/database"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,6 +120,7 @@ type bookService struct {
 	gridWbMu       sync.Mutex
 	gridWbLRU      []cachedGridWorkbook
 	gridWbSFG      singleflight.Group
+	convertMu      sync.Map
 }
 
 func NewBookService(repo repositories.BookDBRepository, featureRepo repositories.FeatureRepository, libraryRepo repositories.LibraryRepository, fileRepo repositories.BookFileRepository, parsers ebookparse.Registry, txManager database.TxManager, settings SettingsService, permissions PermissionCache, jobQueue *worker.Queue, assetCache cache.ByteCache) BookService {
@@ -329,10 +329,7 @@ func (s *bookService) GetBookFileForDownload(ctx context.Context, bookID string,
 	}
 	_ = s.featureRepo.UpsertBookDownloadStats(ctx, bookID, 1)
 
-	ext := strings.ToLower(filepath.Ext(file.Path))
-	if ext == "" {
-		ext = ".epub"
-	}
+	ext := ebookparse.FileExtension(file.Format, file.Path)
 	downloadName := s.SafeDownloadFilename(book.Title, ext)
 	return file.Path, downloadName, nil
 }

@@ -1,10 +1,15 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "react-toastify";
 import { FileText, X, Loader2 } from "lucide-react";
 
-import { useConvertBookMutation } from "@/hooks";
-import type { BookFile } from "@/types";
+import { useConvertBookMutation, useConvertTargetsQuery } from "@/hooks";
+import {
+  DEFAULT_CONVERT_TARGETS,
+  isConvertibleBookFile,
+  normalizeBookFormat,
+  type BookFile,
+} from "@/types";
 
 type ConvertBookModalProps = {
   open: boolean;
@@ -14,17 +19,9 @@ type ConvertBookModalProps = {
   onClose: () => void;
 };
 
-const CONVERT_TARGETS = [
-  "epub",
-  "fb2",
-  "txt",
-  "docx",
-  "cbz",
-  "kepub.epub",
-  "mobi",
-  "azw",
-  "pdf",
-];
+function pickFallbackTarget(targets: string[], sourceFormat: string): string {
+  return targets.find((fmt) => fmt !== sourceFormat) || targets[0] || "epub";
+}
 
 export const ConvertBookModal: React.FC<ConvertBookModalProps> = ({
   open,
@@ -35,17 +32,57 @@ export const ConvertBookModal: React.FC<ConvertBookModalProps> = ({
 }) => {
   const { t } = useTranslation();
   const convertMutation = useConvertBookMutation();
-  const [selectedFileId, setSelectedFileId] = useState(
-    initialFileId || files[0]?.id || "",
+  const { data: convertTargets = [...DEFAULT_CONVERT_TARGETS] } =
+    useConvertTargetsQuery();
+
+  const convertibleFiles = useMemo(
+    () => files.filter(isConvertibleBookFile),
+    [files],
   );
-  const [targetFormat, setTargetFormat] = useState(CONVERT_TARGETS[0]);
+
+  const [selectedFileId, setSelectedFileId] = useState(() => {
+    if (
+      initialFileId &&
+      convertibleFiles.some((file) => file.id === initialFileId)
+    ) {
+      return initialFileId;
+    }
+    return convertibleFiles[0]?.id || "";
+  });
+
+  const initialSourceFormat = useMemo(() => {
+    const initialFile = convertibleFiles.find((f) => f.id === selectedFileId);
+    return normalizeBookFormat(initialFile?.format);
+  }, [convertibleFiles, selectedFileId]);
+
+  const [targetFormat, setTargetFormat] = useState(() =>
+    pickFallbackTarget(convertTargets, initialSourceFormat),
+  );
   const [overwriteChecked, setOverwriteChecked] = useState(false);
 
-  const hasDuplicateFormat = files.some(
-    (file) => file.format.toLowerCase() === targetFormat.toLowerCase(),
+  const selectedFile = useMemo(
+    () => convertibleFiles.find((file) => file.id === selectedFileId),
+    [convertibleFiles, selectedFileId],
   );
+  const sourceFormat = normalizeBookFormat(selectedFile?.format);
+  const isSameFormat = sourceFormat !== "" && targetFormat === sourceFormat;
+
+  const hasDuplicateFormat =
+    !isSameFormat &&
+    files.some((file) => normalizeBookFormat(file.format) === targetFormat);
+
+  const handleSourceFileChange = (nextFileId: string) => {
+    setSelectedFileId(nextFileId);
+    const nextFile = convertibleFiles.find((file) => file.id === nextFileId);
+    const nextSourceFmt = normalizeBookFormat(nextFile?.format);
+    if (targetFormat === nextSourceFmt) {
+      setTargetFormat(pickFallbackTarget(convertTargets, nextSourceFmt));
+    }
+    setOverwriteChecked(false);
+  };
 
   const handleFormatChange = (format: string) => {
+    if (format === sourceFormat) return;
     setTargetFormat(format);
     setOverwriteChecked(false);
   };
@@ -54,7 +91,7 @@ export const ConvertBookModal: React.FC<ConvertBookModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFileId) {
+    if (!selectedFileId || isSameFormat) {
       toast.error(t("book.convert_no_file", "Please select a file to convert"));
       return;
     }
@@ -115,77 +152,87 @@ export const ConvertBookModal: React.FC<ConvertBookModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-4 sm:p-6 overflow-y-auto flex-1 min-h-0 space-y-4">
-          <div>
-            <label className="label label-text">
-              {t("book.select_source_file", "Source file")}
-            </label>
-            <select
-              className="select select-bordered w-full font-medium"
-              value={selectedFileId}
-              onChange={(e) => setSelectedFileId(e.target.value)}
-            >
-              {files.map((file) => (
-                <option key={file.id} value={file.id}>
-                  {file.path.split("/").pop()} ({file.format.toUpperCase()})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="label label-text">
-              {t("book.select_target_format", "Target format")}
-            </label>
-            <div className="grid grid-cols-3 gap-2">
-              {CONVERT_TARGETS.map((target) => {
-                const isActive = targetFormat === target;
-                return (
-                  <button
-                    key={target}
-                    type="button"
-                    onClick={() => handleFormatChange(target)}
-                    className={`btn btn-md font-bold uppercase transition-all duration-200 ${
-                      isActive
-                        ? "btn-primary shadow-md border-primary"
-                        : "btn-outline btn-ghost border-base-300 hover:border-primary/50"
-                    }`}
-                  >
-                    {target}
-                  </button>
-                );
-              })}
+          {convertibleFiles.length === 0 ? (
+            <div className="alert bg-base-200 text-sm text-base-content/80">
+              <span>{t("book.no_files_convert", "No files available to convert")}</span>
             </div>
-          </div>
-
-          {hasDuplicateFormat && (
-            <div className="alert bg-warning/10 border border-warning/30 text-xs p-3 flex flex-col items-start gap-2 rounded-lg">
-              <div className="flex items-start gap-2 text-base-content">
-                <span className="font-bold text-warning">
-                  ⚠️ {t("common.warning", "Warning")}
-                </span>
-                <span>
-                  {t(
-                    "book.convert_replace_warning",
-                    "This book already has a {{format}} file. Proceeding will replace the existing file.",
-                    { format: targetFormat.toUpperCase() },
-                  )}
-                </span>
+          ) : (
+            <>
+              <div>
+                <label className="label label-text">
+                  {t("book.select_source_file", "Source file")}
+                </label>
+                <select
+                  className="select select-bordered w-full font-medium"
+                  value={selectedFileId}
+                  onChange={(e) => handleSourceFileChange(e.target.value)}
+                >
+                  {convertibleFiles.map((file) => (
+                    <option key={file.id} value={file.id}>
+                      {file.path.split(/[\\/]/).pop()} ({file.format.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
               </div>
-              <label className="flex items-center gap-2 cursor-pointer mt-1 font-semibold select-none text-base-content">
-                <input
-                  type="checkbox"
-                  className="checkbox checkbox-xs checkbox-warning"
-                  checked={overwriteChecked}
-                  onChange={(e) => setOverwriteChecked(e.target.checked)}
-                />
-                <span>
-                  {t(
-                    "book.convert_confirm_replace",
-                    "Yes, replace the existing file",
-                  )}
-                </span>
-              </label>
-            </div>
+
+              <div>
+                <label className="label label-text">
+                  {t("book.select_target_format", "Target format")}
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {convertTargets.map((target) => {
+                    const disabled = target === sourceFormat;
+                    const isActive = targetFormat === target && !disabled;
+                    return (
+                      <button
+                        key={target}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => handleFormatChange(target)}
+                        className={`btn btn-md font-bold uppercase transition-all duration-200 ${
+                          isActive
+                            ? "btn-primary shadow-md border-primary"
+                            : "btn-outline btn-ghost border-base-300 hover:border-primary/50"
+                        }`}
+                      >
+                        {target}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {hasDuplicateFormat && (
+                <div className="alert bg-warning/10 border border-warning/30 text-xs p-3 flex flex-col items-start gap-2 rounded-lg">
+                  <div className="flex items-start gap-2 text-base-content">
+                    <span className="font-bold text-warning">
+                      ⚠️ {t("common.warning", "Warning")}
+                    </span>
+                    <span>
+                      {t(
+                        "book.convert_replace_warning",
+                        "This book already has a {{format}} file. Proceeding will replace the existing file.",
+                        { format: targetFormat.toUpperCase() },
+                      )}
+                    </span>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer mt-1 font-semibold select-none text-base-content">
+                    <input
+                      type="checkbox"
+                      className="checkbox checkbox-xs checkbox-warning"
+                      checked={overwriteChecked}
+                      onChange={(e) => setOverwriteChecked(e.target.checked)}
+                    />
+                    <span>
+                      {t(
+                        "book.convert_confirm_replace",
+                        "Yes, replace the existing file",
+                      )}
+                    </span>
+                  </label>
+                </div>
+              )}
+            </>
           )}
 
           <div className="modal-action border-t border-base-200 pt-4 mt-6">
@@ -197,7 +244,9 @@ export const ConvertBookModal: React.FC<ConvertBookModalProps> = ({
               className="btn btn-primary min-w-[120px]"
               disabled={
                 convertMutation.isPending ||
+                convertibleFiles.length === 0 ||
                 !selectedFileId ||
+                isSameFormat ||
                 (hasDuplicateFormat && !overwriteChecked)
               }
             >

@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 	"novelhub/internal/models"
 	"novelhub/pkg/apperrors"
 	"novelhub/pkg/constants"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/webdav"
 )
 
@@ -175,10 +175,7 @@ func (s *webdavService) ResolvePath(ctx context.Context, relativePath string, cl
 			}
 
 			for _, file := range files {
-				ext := filepath.Ext(file.Path)
-				if ext == "" {
-					ext = "." + file.Format
-				}
+				ext := ebookparse.FileExtension(file.Format, file.Path)
 				fileName := s.bookService.SafeDownloadFilename(book.Title, ext)
 				fileHref := fmt.Sprintf("%s/%s/%s", basePrefix, targetLib.Name, fileName)
 
@@ -223,10 +220,7 @@ func (s *webdavService) ResolvePath(ctx context.Context, relativePath string, cl
 		}
 
 		for _, file := range files {
-			ext := filepath.Ext(file.Path)
-			if ext == "" {
-				ext = "." + file.Format
-			}
+			ext := ebookparse.FileExtension(file.Format, file.Path)
 			expectedName := s.bookService.SafeDownloadFilename(book.Title, ext)
 
 			if strings.EqualFold(expectedName, fileName) || strings.EqualFold(file.ID, fileName) {
@@ -305,10 +299,7 @@ func (s *webdavService) GetBookFile(ctx context.Context, relativePath string, cl
 		}
 
 		for _, file := range files {
-			ext := filepath.Ext(file.Path)
-			if ext == "" {
-				ext = "." + file.Format
-			}
+			ext := ebookparse.FileExtension(file.Format, file.Path)
 			expectedName := s.bookService.SafeDownloadFilename(book.Title, ext)
 
 			if strings.EqualFold(expectedName, fileName) || strings.EqualFold(file.ID, fileName) {
@@ -321,13 +312,10 @@ func (s *webdavService) GetBookFile(ctx context.Context, relativePath string, cl
 }
 
 func guessWebDAVMimeType(filePath, format string) string {
-	ext := strings.ToLower(filepath.Ext(filePath))
-	if ext == "" {
-		ext = "." + strings.ToLower(format)
-	}
+	ext := ebookparse.FileExtension(format, filePath)
 
 	switch ext {
-	case ".epub":
+	case ".epub", ".kepub.epub":
 		return "application/epub+zip"
 	case ".pdf":
 		return "application/pdf"

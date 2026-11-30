@@ -14,6 +14,27 @@ import (
 var ErrQueueStopped = errors.New("job queue stopped")
 var ErrQueueFull = errors.New("job queue full")
 
+// PermanentError marks a job failure as deterministic so the worker does not retry it.
+type PermanentError interface {
+	Permanent() bool
+}
+
+type nonRetryableError struct {
+	err error
+}
+
+func (e nonRetryableError) Error() string   { return e.err.Error() }
+func (e nonRetryableError) Unwrap() error   { return e.err }
+func (e nonRetryableError) Permanent() bool { return true }
+
+// NonRetryable wraps err so worker.Queue skips retries when it fails.
+func NonRetryable(err error) error {
+	if err == nil {
+		return nil
+	}
+	return nonRetryableError{err: err}
+}
+
 type JobFunc func(ctx context.Context, jobID string, payload string) error
 
 type Lifecycle interface {
@@ -183,6 +204,11 @@ func (q *Queue) process(job Job) {
 			return
 		}
 		lastErr = err
+		var perm PermanentError
+		if errors.As(err, &perm) && perm.Permanent() {
+			log.Warn().Err(err).Int("attempt", attempt).Str("job_id", job.ID).Msg("Job failed with permanent error; skipping retries")
+			break
+		}
 		log.Warn().Err(err).Int("attempt", attempt).Str("job_id", job.ID).Msg("Job failed, retrying...")
 		if attempt < 3 {
 			select {

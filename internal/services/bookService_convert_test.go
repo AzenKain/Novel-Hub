@@ -209,10 +209,15 @@ func TestExecuteConvertBookJobInvalidPayload(t *testing.T) {
 }
 
 func TestExecuteConvertBookJobUnsupportedTarget(t *testing.T) {
-	svc, _, _ := newConvertTestService(t, t.TempDir())
-	payload, _ := json.Marshal(convertBookPayload{BookID: "b-1", FileID: "bf-1", TargetFormat: "mobi"})
-	if err := svc.ExecuteConvertBookJob(context.Background(), string(payload)); err == nil {
+	svc, db, fileRepo := newConvertTestService(t, t.TempDir())
+	bookID, bfID := seedConvertSource(t, db, fileRepo, t.TempDir())
+	payload, _ := json.Marshal(convertBookPayload{BookID: bookID, FileID: bfID, TargetFormat: "azw3"})
+	err := svc.ExecuteConvertBookJob(context.Background(), string(payload))
+	if err == nil {
 		t.Fatal("unsupported target: expected error")
+	}
+	if !strings.Contains(err.Error(), "not supported") {
+		t.Fatalf("expected target format error, got: %v", err)
 	}
 }
 
@@ -460,5 +465,160 @@ func TestBulkConvertBooksEnqueuesJobs(t *testing.T) {
 	defer mu.Unlock()
 	if len(gotPayloads) != 2 {
 		t.Fatalf("enqueued %d jobs, want 2", len(gotPayloads))
+	}
+}
+
+func TestExecuteConvertBookJobSetsHashAndManagedStateAndRepointsProgress(t *testing.T) {
+	booksDir := t.TempDir()
+	svc, db, fileRepo := newConvertTestService(t, booksDir)
+	bookID, bfID := seedConvertSource(t, db, fileRepo, booksDir)
+
+	// Run initial conversion -> epub.
+	payload, _ := json.Marshal(convertBookPayload{BookID: bookID, FileID: bfID, TargetFormat: "epub"})
+	if err := svc.ExecuteConvertBookJob(context.Background(), string(payload)); err != nil {
+		t.Fatalf("first epub convert: %v", err)
+	}
+
+	var firstID, hash, state string
+	if err := db.QueryRow(`SELECT id, COALESCE(hash, ''), COALESCE(state, '') FROM book_files WHERE book_id = ? AND format = 'epub'`, bookID).Scan(&firstID, &hash, &state); err != nil {
+		t.Fatal(err)
+	}
+	if hash == "" || state != "managed" {
+		t.Fatalf("expected sha256 hash and managed state, got hash=%q state=%q", hash, state)
+	}
+
+	// Attach a user and reading progress on firstID.
+	if _, err := db.Exec(`INSERT INTO users (id, email, password_hash) VALUES ('u-1', 'u@example.com', 'h')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO reading_progress (user_id, book_id, file_id, chapter_ref, progress_percent) VALUES ('u-1', ?, ?, ?, 50.0)`, bookID, firstID, firstID+":0"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-convert txt -> epub: old epub replaced, user progress repointed to new file ID.
+	if err := svc.ExecuteConvertBookJob(context.Background(), string(payload)); err != nil {
+		t.Fatalf("second epub convert: %v", err)
+	}
+
+	var newID string
+	if err := db.QueryRow(`SELECT id FROM book_files WHERE book_id = ? AND format = 'epub'`, bookID).Scan(&newID); err != nil {
+		t.Fatal(err)
+	}
+	if newID == firstID {
+		t.Fatal("expected replaced file to receive a new ID")
+	}
+	var rpFileID string
+	if err := db.QueryRow(`SELECT file_id FROM reading_progress WHERE user_id = 'u-1' AND book_id = ?`, bookID).Scan(&rpFileID); err != nil {
+		t.Fatal(err)
+	}
+	if rpFileID != newID {
+		t.Fatalf("reading_progress file_id = %q, want repointed %q", rpFileID, newID)
+	}
+}
+
+func TestExecuteConvertBookJobKeepsExistingFileOnFailure(t *testing.T) {
+	booksDir := t.TempDir()
+	svc, db, fileRepo := newConvertTestService(t, booksDir)
+	bookID, bfID := seedConvertSource(t, db, fileRepo, booksDir)
+
+	// First create an epub file on bookID.
+	p1, _ := json.Marshal(convertBookPayload{BookID: bookID, FileID: bfID, TargetFormat: "epub"})
+	if err := svc.ExecuteConvertBookJob(context.Background(), string(p1)); err != nil {
+		t.Fatal(err)
+	}
+	var existingPath, srcPath string
+	if err := db.QueryRow(`SELECT path FROM book_files WHERE book_id = ? AND format = 'epub'`, bookID).Scan(&existingPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT path FROM book_files WHERE id = ?`, bfID).Scan(&srcPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove source file on disk so conversion fails, then re-run epub convert.
+	if err := os.Remove(srcPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ExecuteConvertBookJob(context.Background(), string(p1)); err == nil {
+		t.Fatal("expected error for missing source file")
+	}
+	if _, err := os.Stat(existingPath); err != nil {
+		t.Fatalf("existing epub file was deleted despite conversion failure: %v", err)
+	}
+}
+
+func TestBulkConvertBooksAtomicValidationAndDedupe(t *testing.T) {
+	svc, db, fileRepo := newConvertTestService(t, t.TempDir())
+	_, bfID := seedConvertSource(t, db, fileRepo, t.TempDir())
+
+	q := worker.NewQueue(1)
+	defer q.Stop()
+	var ran int
+	var mu sync.Mutex
+	q.RegisterHandler(convertBookJobType, func(_ context.Context, _ string, _ string) error {
+		mu.Lock()
+		ran++
+		mu.Unlock()
+		return nil
+	})
+	q.Start()
+	svc.jobQueue = q
+
+	// Item 2 is invalid (same format txt->txt): item 1 must NOT be enqueued.
+	if _, err := svc.BulkConvertBooks(context.Background(), []request.BulkConvertItemDto{
+		{BookID: "b-1", FileID: bfID, TargetFormat: "epub"},
+		{BookID: "b-1", FileID: bfID, TargetFormat: "txt"},
+	}); err == nil {
+		t.Fatal("expected error for invalid item in batch")
+	}
+
+	// Duplicate (book_id, target_format) in same batch must also be rejected atomically.
+	if _, err := svc.BulkConvertBooks(context.Background(), []request.BulkConvertItemDto{
+		{BookID: "b-1", FileID: bfID, TargetFormat: "epub"},
+		{BookID: "b-1", FileID: bfID, TargetFormat: "epub"},
+	}); err == nil {
+		t.Fatal("expected error for duplicate target format in batch")
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if ran != 0 {
+		t.Fatalf("expected 0 enqueued jobs when batch validation fails, ran=%d", ran)
+	}
+}
+
+func TestConvertBookRejectsAudioAndPreservesKepubDownloadExt(t *testing.T) {
+	booksDir := t.TempDir()
+	svc, db, fileRepo := newConvertTestService(t, booksDir)
+	_, bfID := seedConvertSource(t, db, fileRepo, booksDir)
+
+	if _, err := db.Exec(`INSERT INTO books (id, library_id, title, status) VALUES ('b-aud', 'lib-1', 'AudioBook', 'ready')`); err != nil {
+		t.Fatal(err)
+	}
+	savedAud, err := fileRepo.SaveBook(context.Background(), "b-aud", "track.mp3", strings.NewReader("fake-mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO book_files (id, book_id, path, format, size_bytes, mod_time) VALUES ('bf-aud', 'b-aud', ?, 'mp3', ?, CURRENT_TIMESTAMP)`, savedAud.Path, savedAud.SizeBytes); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ConvertBook(context.Background(), "b-aud", "bf-aud", "epub"); err == nil {
+		t.Fatal("expected error converting audio file")
+	}
+
+	// Verify kepub.epub conversion + extension output + download filename check.
+	if _, err := svc.ConvertBook(context.Background(), "b-1", bfID, "kepub.epub"); err != nil {
+		t.Fatalf("ConvertBook(kepub.epub): %v", err)
+	}
+	var kepubID string
+	if err := db.QueryRow(`SELECT id FROM book_files WHERE book_id = 'b-1' AND format = 'kepub.epub'`).Scan(&kepubID); err != nil {
+		t.Fatal(err)
+	}
+	fileEnt, err := svc.GetBookFile(context.Background(), "b-1", kepubID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ebookparse.FileExtension(fileEnt.Format, fileEnt.Path); got != ".kepub.epub" {
+		t.Fatalf("FileExtension = %q, want .kepub.epub", got)
 	}
 }

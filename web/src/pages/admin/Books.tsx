@@ -33,7 +33,11 @@ import {
   useBookAdminStore,
   useDownloadManagerStore,
 } from "@/stores";
-import type { Book, BookFile } from "@/types";
+import {
+  isConvertibleBookFile,
+  type Book,
+  type BookFile,
+} from "@/types";
 import { hasPermission } from "@/utils/permission";
 import {
   BookOpen,
@@ -275,8 +279,8 @@ export function Books() {
 
   const canBulkMerge = allSelectedAudioFiles.length >= 2;
 
-  const canBulkConvert = selectedBooks.some(
-    (b) => b.files && b.files.length > 0,
+  const canBulkConvert = selectedBooks.some((b) =>
+    b.files?.some(isConvertibleBookFile),
   );
 
   useEffect(() => {

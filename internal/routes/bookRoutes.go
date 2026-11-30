@@ -14,6 +14,7 @@ func BookRoutes(app fiber.Router, bookController *controllers.BookController, us
 	bookGroup := app.Group("/books")
 
 	bookGroup.Get("/", middlewares.OptionalJwtAccess(userRepo), bookController.ListBooks)
+	bookGroup.Get("/convert-targets", middlewares.JwtAccess(userRepo), bookController.GetConvertTargets)
 	bookGroup.Get("/search/deep", middlewares.JwtAccess(userRepo), middlewares.RequirePermission(permissionCache, constants.PermBookSearchDeep), bookController.SearchDeep)
 	bookGroup.Get("/files/duplicates", middlewares.JwtAccess(userRepo), middlewares.RequirePermission(permissionCache, constants.PermBookDuplicateManage), bookController.GetDuplicates)
 	bookGroup.Get("/potential-duplicates", middlewares.JwtAccess(userRepo), middlewares.RequirePermission(permissionCache, constants.PermBookDuplicateManage), bookController.GetPotentialDuplicates)

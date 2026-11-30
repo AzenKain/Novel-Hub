@@ -1,8 +1,10 @@
 import { bookService, featureService, libraryService } from "@/services";
-import type {
-  Collection,
-  ConvertBookPayload,
-  BulkConvertPayload,
+import { useConvertJobStore } from "@/stores";
+import {
+  DEFAULT_CONVERT_TARGETS,
+  type Collection,
+  type ConvertBookPayload,
+  type BulkConvertPayload,
   DuplicateGroupResult,
   Library,
   LibraryStats,
@@ -316,6 +318,21 @@ export function useDeleteBookFileMutation() {
   });
 }
 
+export function useConvertTargetsQuery() {
+  return useQuery<string[]>({
+    queryKey: ["bookConvertTargets"],
+    queryFn: async () => {
+      const res = await bookService.getConvertTargets();
+      if (!res.status || !res.data?.targets?.length) {
+        return [...DEFAULT_CONVERT_TARGETS];
+      }
+      return res.data.targets;
+    },
+    staleTime: 5 * 60 * 1000,
+    initialData: [...DEFAULT_CONVERT_TARGETS],
+  });
+}
+
 export function useConvertBookMutation() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -330,10 +347,17 @@ export function useConvertBookMutation() {
       if (!res.status) throw new Error(res.message || "Failed to convert book");
       return res;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["books"] });
-      void queryClient.invalidateQueries({ queryKey: ["book"] });
-      void queryClient.invalidateQueries({ queryKey: ["library"] });
+    onSuccess: (res, variables) => {
+      const jobId = res.data?.job_id;
+      if (jobId) {
+        useConvertJobStore
+          .getState()
+          .trackJobs([{ jobId, bookId: variables.id }]);
+      } else {
+        void queryClient.invalidateQueries({ queryKey: ["books"] });
+        void queryClient.invalidateQueries({ queryKey: ["book"] });
+        void queryClient.invalidateQueries({ queryKey: ["library"] });
+      }
     },
   });
 }
@@ -347,10 +371,20 @@ export function useBulkConvertBookMutation() {
         throw new Error(res.message || "Failed to convert books");
       return res.data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["books"] });
-      void queryClient.invalidateQueries({ queryKey: ["book"] });
-      void queryClient.invalidateQueries({ queryKey: ["library"] });
+    onSuccess: (data, variables) => {
+      const jobIds = data?.job_ids || [];
+      if (jobIds.length > 0) {
+        useConvertJobStore.getState().trackJobs(
+          jobIds.map((jobId, idx) => ({
+            jobId,
+            bookId: variables.items[idx]?.book_id,
+          })),
+        );
+      } else {
+        void queryClient.invalidateQueries({ queryKey: ["books"] });
+        void queryClient.invalidateQueries({ queryKey: ["book"] });
+        void queryClient.invalidateQueries({ queryKey: ["library"] });
+      }
     },
   });
 }

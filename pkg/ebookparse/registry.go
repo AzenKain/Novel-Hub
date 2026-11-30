@@ -95,6 +95,24 @@ func FormatFromPath(path string) string {
 	return NormalizeFormat(filepath.Ext(name))
 }
 
+// FileExtension returns a dotted file extension, preserving composite ".kepub.epub" formats.
+func FileExtension(format, filePath string) string {
+	norm := NormalizeFormat(format)
+	if norm == "kepub.epub" || norm == "kepub" || strings.HasSuffix(strings.ToLower(filepath.Base(filePath)), ".kepub.epub") {
+		if norm == "kepub" && !strings.HasSuffix(strings.ToLower(filepath.Base(filePath)), ".kepub.epub") {
+			return ".kepub"
+		}
+		return ".kepub.epub"
+	}
+	if ext := strings.ToLower(filepath.Ext(filePath)); ext != "" {
+		return ext
+	}
+	if norm != "" {
+		return "." + norm
+	}
+	return ".epub"
+}
+
 func IsAllowedBookFormat(filenameOrExt string) bool {
 	clean := strings.TrimSpace(strings.ToLower(filenameOrExt))
 	if clean == "" {

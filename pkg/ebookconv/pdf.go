@@ -6,8 +6,10 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"io"
 	"sort"
 	"strings"
+	"unicode"
 
 	_ "embed"
 	_ "golang.org/x/image/webp"
@@ -63,9 +65,17 @@ type pdfImage struct {
 }
 
 func writePDF(book *ebookparse.BookData, images []Image) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := writePDFToWriter(book, images, &buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writePDFToWriter(book *ebookparse.BookData, images []Image, out io.Writer) error {
 	f, err := sfnt.Parse(embeddedPDFFont)
 	if err != nil {
-		return nil, fmt.Errorf("parse embedded pdf font: %w", err)
+		return fmt.Errorf("parse embedded pdf font: %w", err)
 	}
 	w := &pdfWriter{
 		font:     f,
@@ -75,7 +85,14 @@ func writePDF(book *ebookparse.BookData, images []Image) ([]byte, error) {
 		widths:   make(map[uint16]int),
 		unicode:  make(map[uint16]rune),
 	}
-	return w.render(book, images)
+	// Pre-populate space glyph metrics so fallback spacing never uses width 0.
+	w.gid(' ')
+	data, err := w.render(book, images)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(data)
+	return err
 }
 
 type pdfWriter struct {
@@ -87,6 +104,12 @@ type pdfWriter struct {
 	unicode  map[uint16]rune
 }
 
+type pdfBookmark struct {
+	title   string
+	pageIdx int
+	yTop    float64
+}
+
 func (w *pdfWriter) gid(r rune) uint16 {
 	if id, ok := w.glyphIDs[r]; ok {
 		return id
@@ -94,14 +117,18 @@ func (w *pdfWriter) gid(r rune) uint16 {
 	index, _ := w.font.GlyphIndex(w.buf, r)
 	id := uint16(index)
 	if id == 0 {
-		space, _ := w.font.GlyphIndex(w.buf, ' ')
-		id = uint16(space)
-		w.glyphIDs[r] = id
-		return id
+		fallbackRune := '?'
+		if unicode.IsSpace(r) {
+			fallbackRune = ' '
+		}
+		if fallbackID, err := w.font.GlyphIndex(w.buf, fallbackRune); err == nil && fallbackID != 0 {
+			id = uint16(fallbackID)
+			r = fallbackRune
+		}
 	}
 	w.glyphIDs[r] = id
 	if _, ok := w.widths[id]; !ok {
-		adv, _ := w.font.GlyphAdvance(w.buf, index, fixed.I(w.upem), font.HintingNone)
+		adv, _ := w.font.GlyphAdvance(w.buf, sfnt.GlyphIndex(id), fixed.I(w.upem), font.HintingNone)
 		w.widths[id] = int(adv)>>6*1000 + w.upem/2
 		w.widths[id] /= w.upem
 		w.unicode[id] = r
@@ -124,6 +151,20 @@ func (w *pdfWriter) wrap(text string, size int) []string {
 	var out []string
 	var cur strings.Builder
 	curW := 0.0
+
+	appendCharByChar := func(word string) {
+		for _, r := range word {
+			cw := w.lineWidth(string(r), size)
+			if cur.Len() > 0 && curW+cw > maxW {
+				out = append(out, cur.String())
+				cur.Reset()
+				curW = 0
+			}
+			cur.WriteRune(r)
+			curW += cw
+		}
+	}
+
 	for _, word := range strings.Fields(text) {
 		ww := w.lineWidth(word, size)
 		if cur.Len() > 0 {
@@ -135,6 +176,10 @@ func (w *pdfWriter) wrap(text string, size int) []string {
 				cur.WriteString(" ")
 				curW += spaceW
 			}
+		}
+		if ww > maxW {
+			appendCharByChar(word)
+			continue
 		}
 		cur.WriteString(word)
 		curW += ww
@@ -156,9 +201,20 @@ func (w *pdfWriter) render(book *ebookparse.BookData, images []Image) ([]byte, e
 		imgByPos[base(p.src)] = len(imgs)
 		imgs = append(imgs, p)
 	}
+	resolver := newImageResolver(images)
+	resolvedToPDF := make(map[int]int, len(imgs))
+	for i, img := range images {
+		for j, pi := range imgs {
+			if pi.src == img.Src {
+				resolvedToPDF[i] = j
+				break
+			}
+		}
+	}
 
 	var pages [][]pdfLine
 	var page []pdfLine
+	var bookmarks []pdfBookmark
 	pageBottom := float64(pdfPageHeight - pdfMargin)
 	pageTop := float64(pdfMargin)
 	used := 0.0
@@ -184,13 +240,20 @@ func (w *pdfWriter) render(book *ebookparse.BookData, images []Image) ([]byte, e
 		if title == "" {
 			title = fallbackTitle(book)
 		}
+		bookmarkRecorded := false
 		headerLines := w.wrap(title, pdfHeaderSize)
 		for i, line := range headerLines {
 			gap := 0.0
 			if i == len(headerLines)-1 {
 				gap = pdfHeaderGap
 			}
-			push(pdfLine{text: line, size: pdfHeaderSize, lead: pdfHeadLead, gap: gap})
+			l := pdfLine{text: line, size: pdfHeaderSize, lead: pdfHeadLead, gap: gap}
+			push(l)
+			if !bookmarkRecorded {
+				yPos := float64(pdfPageHeight-pdfMargin) - (used - l.lead - l.gap)
+				bookmarks = append(bookmarks, pdfBookmark{title: title, pageIdx: len(pages), yTop: yPos})
+				bookmarkRecorded = true
+			}
 		}
 		var cur strings.Builder
 		flush := func() {
@@ -217,7 +280,11 @@ func (w *pdfWriter) render(book *ebookparse.BookData, images []Image) ([]byte, e
 				switch strings.ToLower(n.Data) {
 				case "img":
 					flush()
-					if i, ok := imgByPos[base(fileAttr(n, "src"))]; ok {
+					if rawIdx, ok := resolver.resolve(ch.ContentPath, fileAttr(n, "src")); ok {
+						if pi, ok := resolvedToPDF[rawIdx]; ok {
+							push(imageLine(imgs[pi], pi))
+						}
+					} else if i, ok := imgByPos[base(fileAttr(n, "src"))]; ok {
 						push(imageLine(imgs[i], i))
 					}
 				case "br":
@@ -249,7 +316,7 @@ func (w *pdfWriter) render(book *ebookparse.BookData, images []Image) ([]byte, e
 	if len(pages) == 0 {
 		pages = [][]pdfLine{{}}
 	}
-	return w.buildPDF(pages, imgs)
+	return w.buildPDF(book, pages, imgs, bookmarks)
 }
 
 func resolvePDFImage(img Image) (*pdfImage, error) {
@@ -307,7 +374,17 @@ func flateOrNil(data []byte) []byte {
 	return flate(data)
 }
 
-func (w *pdfWriter) buildPDF(pages [][]pdfLine, imgs []*pdfImage) ([]byte, error) {
+func pdfUTF16HexString(s string) string {
+	var b strings.Builder
+	b.WriteString("<FEFF")
+	for _, r := range s {
+		b.WriteString(utf16Hex(r))
+	}
+	b.WriteByte('>')
+	return b.String()
+}
+
+func (w *pdfWriter) buildPDF(book *ebookparse.BookData, pages [][]pdfLine, imgs []*pdfImage, bookmarks []pdfBookmark) ([]byte, error) {
 	P := len(pages)
 	numFontFile := 3 + 2*P
 	numDescriptor := numFontFile + 1
@@ -323,6 +400,14 @@ func (w *pdfWriter) buildPDF(pages [][]pdfLine, imgs []*pdfImage) ([]byte, error
 			total++
 		}
 	}
+	numInfo := total
+	total++
+
+	numOutlines := 0
+	if len(bookmarks) > 0 {
+		numOutlines = total
+		total += 1 + len(bookmarks)
+	}
 
 	var out bytes.Buffer
 	out.WriteString("%PDF-1.4\n")
@@ -336,6 +421,9 @@ func (w *pdfWriter) buildPDF(pages [][]pdfLine, imgs []*pdfImage) ([]byte, error
 	}
 
 	catalog := "<< /Type /Catalog /Pages 2 0 R >>"
+	if numOutlines > 0 {
+		catalog = fmt.Sprintf("<< /Type /Catalog /Pages 2 0 R /Outlines %d 0 R /PageMode /UseOutlines >>", numOutlines)
+	}
 	writeObj(catalog)
 	kids := make([]string, P)
 	for i := range kids {
@@ -409,7 +497,8 @@ func (w *pdfWriter) buildPDF(pages [][]pdfLine, imgs []*pdfImage) ([]byte, error
 		writeObj(pageObj)
 	}
 
-	writeObj(fmt.Sprintf("<< /Length %d /Length1 %d >>\nstream\n", len(embeddedPDFFont), len(embeddedPDFFont)) + string(embeddedPDFFont) + "\nendstream")
+	compressedFont := flate(embeddedPDFFont)
+	writeObj(fmt.Sprintf("<< /Filter /FlateDecode /Length %d /Length1 %d >>\nstream\n", len(compressedFont), len(embeddedPDFFont)) + string(compressedFont) + "\nendstream")
 
 	metrics, err := w.font.Metrics(w.buf, fixed.I(w.upem), font.HintingNone)
 	if err != nil {
@@ -459,6 +548,37 @@ func (w *pdfWriter) buildPDF(pages [][]pdfLine, imgs []*pdfImage) ([]byte, error
 		}
 	}
 
+	var infoParts []string
+	infoParts = append(infoParts, "/Title "+pdfUTF16HexString(fallbackTitle(book)))
+	if author := strings.TrimSpace(book.Metadata.Author); author != "" {
+		infoParts = append(infoParts, "/Author "+pdfUTF16HexString(author))
+	}
+	if len(book.Metadata.Subjects) > 0 {
+		infoParts = append(infoParts, "/Subject "+pdfUTF16HexString(strings.Join(book.Metadata.Subjects, ", ")))
+	}
+	infoParts = append(infoParts, "/Creator (NovelHub)", "/Producer (NovelHub)")
+	writeObj("<< " + strings.Join(infoParts, " ") + " >>")
+
+	if numOutlines > 0 {
+		firstID := numOutlines + 1
+		lastID := numOutlines + len(bookmarks)
+		writeObj(fmt.Sprintf("<< /Type /Outlines /First %d 0 R /Last %d 0 R /Count %d >>", firstID, lastID, len(bookmarks)))
+		for i, bm := range bookmarks {
+			pageObj := 4 + 2*bm.pageIdx
+			var attrs []string
+			attrs = append(attrs, "/Title "+pdfUTF16HexString(bm.title))
+			attrs = append(attrs, fmt.Sprintf("/Parent %d 0 R", numOutlines))
+			if i > 0 {
+				attrs = append(attrs, fmt.Sprintf("/Prev %d 0 R", numOutlines+i))
+			}
+			if i+1 < len(bookmarks) {
+				attrs = append(attrs, fmt.Sprintf("/Next %d 0 R", numOutlines+i+2))
+			}
+			attrs = append(attrs, fmt.Sprintf("/Dest [%d 0 R /XYZ 72 %.1f null]", pageObj, bm.yTop))
+			writeObj("<< " + strings.Join(attrs, " ") + " >>")
+		}
+	}
+
 	xref := out.Len()
 	fmt.Fprintf(&out, "xref\n0 %d\n", total)
 	fmt.Fprintf(&out, "0000000000 65535 f \n")
@@ -468,7 +588,7 @@ func (w *pdfWriter) buildPDF(pages [][]pdfLine, imgs []*pdfImage) ([]byte, error
 	for i := len(offsets); i < total; i++ {
 		fmt.Fprintf(&out, "0000000000 00000 n \n")
 	}
-	fmt.Fprintf(&out, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", total, xref)
+	fmt.Fprintf(&out, "trailer\n<< /Size %d /Root 1 0 R /Info %d 0 R >>\nstartxref\n%d\n%%%%EOF\n", total, numInfo, xref)
 
 	return out.Bytes(), nil
 }

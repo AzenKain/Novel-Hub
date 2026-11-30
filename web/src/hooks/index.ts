@@ -20,5 +20,6 @@ export * from "./useSmartFilters";
 export * from "./useAudiobookQueries";
 export * from "./usePodcastQueries";
 export * from "./usePodcastDownloadWatcher";
+export * from "./useConvertJobWatcher";
 export * from "./useCustomization";
 export * from "./useBookDoctorQueries";

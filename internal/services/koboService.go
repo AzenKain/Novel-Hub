@@ -373,7 +373,7 @@ func (s *koboService) GetBookKePubStream(ctx context.Context, bookID string, cla
 		return apperrors.New(apperrors.ErrNotFound, "Book file not found")
 	}
 
-	if strings.EqualFold(target.Format, "KEPUB") {
+	if kobo.IsKePubFormat(target.Format) {
 		file, err := os.Open(target.Path)
 		if err != nil {
 			return apperrors.New(apperrors.ErrInternalError, "Failed to read book file")
@@ -571,7 +571,7 @@ func pickKoboFile(files []*models.BookFileEntity) *models.BookFileEntity {
 		return nil
 	}
 	sort.SliceStable(ranked, func(i, j int) bool {
-		return strings.EqualFold(ranked[i].Format, "KEPUB") && !strings.EqualFold(ranked[j].Format, "KEPUB")
+		return kobo.IsKePubFormat(ranked[i].Format) && !kobo.IsKePubFormat(ranked[j].Format)
 	})
 	return ranked[0]
 }

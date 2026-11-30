@@ -278,7 +278,9 @@ export interface BackgroundJob {
   progress?: number;
   total?: number;
   errorMsg?: string;
+  error_msg?: string;
   payloadJson?: string;
+  payload_json?: string;
   created_at: string;
   updated_at: string;
 }

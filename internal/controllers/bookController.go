@@ -11,6 +11,7 @@ import (
 	"novelhub/internal/dtos/request"
 	"novelhub/internal/dtos/response"
 	"novelhub/internal/services"
+	"novelhub/pkg/ebookconv"
 	"novelhub/pkg/validator"
 )
 
@@ -197,6 +198,15 @@ func (h *BookController) MergeBooks(c fiber.Ctx) error {
 		return apperrors.HandleError(c, err)
 	}
 	return c.JSON(response.CommonResponse{Status: true, Message: "Books merged"})
+}
+
+func (h *BookController) GetConvertTargets(c fiber.Ctx) error {
+	return c.JSON(response.CommonResponse{
+		Status: true,
+		Data: map[string]any{
+			"targets": ebookconv.SupportedTargets,
+		},
+	})
 }
 
 func (h *BookController) ConvertBook(c fiber.Ctx) error {

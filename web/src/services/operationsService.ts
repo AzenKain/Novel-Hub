@@ -58,6 +58,17 @@ export const operationsService = {
       throw error;
     }
   },
+  async getJob(id: string): Promise<CommonResponse<BackgroundJob>> {
+    try {
+      const res = await api.get(`/jobs/${encodeURIComponent(id)}`);
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response) {
+        return error.response.data as CommonResponse<BackgroundJob>;
+      }
+      throw error;
+    }
+  },
   async listTasks(): Promise<CommonResponse<JobTask[]>> {
     try {
       const res = await api.get("/jobs/tasks");

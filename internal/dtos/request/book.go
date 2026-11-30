@@ -78,5 +78,5 @@ type BulkConvertItemDto struct {
 }
 
 type BulkConvertDto struct {
-	Items []BulkConvertItemDto `json:"items" validate:"required,dive"`
+	Items []BulkConvertItemDto `json:"items" validate:"required,min=1,max=100,dive"`
 }
