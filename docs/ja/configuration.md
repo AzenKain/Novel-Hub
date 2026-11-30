@@ -23,7 +23,7 @@ openssl rand -hex 32   # run three times, one value each
 | --- | --- |
 | `JWT_SECRET` | アクセストークンの署名 |
 | `JWT_REFRESH_SECRET` | リフレッシュトークンの署名 |
-| `DB_ENCRYPTION_KEY` | データベースに保存されるサードパーティトークン（AniList、MAL）と SMTP パスワードの暗号化 |
+| `DB_ENCRYPTION_KEY` | データベースに保存されるトラッカー/OAuth シークレット（AniList、MAL、Hardcover）、TOTP シークレット、KOReader 同期キー、および SMTP パスワードの暗号化 |
 
 それぞれに異なるランダム値を使ってください。
 
@@ -161,10 +161,12 @@ data/
 | サイト | タイトル、説明、ロゴ、favicon、サイドバー項目、ホームセクション |
 | サーバー URL | OPDS カタログと Kobo 同期のリンクで使う絶対ベース URL。空欄ならリクエストごとに自動検出します。プロキシの背後などで検出されたホストが誤っている場合にのみ設定してください |
 | アクセス | 登録の可否、サインイン必須、ゲストアクセスモード、ライブラリごとのゲスト表示 |
-| 権限 | 39 個すべての権限をロールごとに制御 — 閲覧、個人機能、ライブラリ内容、連携、管理 |
+| 権限 | 47 個すべての権限をロールごとに制御 — 閲覧、個人機能、ライブラリ内容、連携、カスタマイズ、管理 |
 | メール (SMTP) | ホスト、ポート、ユーザー名、パスワード、送信元アドレス、TLS モード、最大添付ファイルサイズ (MB、デフォルト 50MB)、プライベートネットワークへの接続可否、接続テスト。メール確認とパスワードリセットの有効化もここです |
-| リーダー機能 | 本文の詳細検索、カスタムフォントのアップロード、表紙に表示するエンゲージメント指標、カスタムユーザー CSS |
+| リーダー機能 | 本文の詳細検索、カスタムフォントのアップロード、カスタムリーダーテーマ、アンビエントサウンドスケープ、インライン翻訳、表紙に表示するエンゲージメント指標、カスタムユーザー CSS |
 | OAuth / SSO | Google、GitHub、Discord、およびカスタム OIDC (OpenID Connect) クライアント認証情報、リダイレクト、発行元 URL の設定 |
+| プロキシ認証 | リバースプロキシの HTTP ヘッダー認証（`X-Forwarded-User`、`Remote-User`）、信頼プロキシ IP、アカウント自動プロビジョニング |
+| Webhook | イベント発生時の外部通知（Discord、Slack、Telegram、メール、汎用 JSON）および HMAC-SHA256 署名 |
 | トラッカー | AniList、MyAnimeList、および Hardcover.app との読書進捗同期の有効・無効および認証 |
 | アップロード上限 | チャンクサイズ、チャンク数、同時セッション数、合計サイズ、セッション TTL、表紙とサイトアセットのサイズ |
 | レート制限 | ウィンドウあたりのサインインおよび OPDS の試行回数と、ウィンドウの長さ |
@@ -234,10 +236,55 @@ NovelHub は、ネイティブインストールに対応した完全な Progres
 
 ### VBook 連携
 
-Android の VBook アプリを利用してライブラリ内の書籍を閲覧・読書できます。
+Android の VBook アプリを利用してライブラリ内の書籍の閲覧・読書・オーディオブック再生ができます。
 
-- **セットアップ**: プロフィールページから VBook 用のプラグイン JSON URL をコピーするか、`plugin.zip` をダウンロードします。
-- **レジストリ**: `/api/v1/vbook/plugin.json` を通じてプラグインメタデータを公開し、`/api/v1/vbook/plugin.zip` から VBook 用のプラグイン本体を提供します。
+- **セットアップ**: **プロフィール → デバイスと同期** からプラグイン JSON URL をコピーするか、`plugin.zip`（電子書籍・コミック用）または `plugin-audio.zip`（オーディオブック用）をダウンロードします。
+- **レジストリ**: `/api/v1/vbook/plugin.json` でメタデータを公開し、`/api/v1/vbook/plugin.zip` および `/api/v1/vbook/plugin-audio.zip` から拡張パッケージを配信します。
+
+### KOReader 双方向進捗同期 (KOSync)
+
+KOReader 標準の進捗同期（Kosync）クライアントと互換性のあるリアルタイム双方向同期機能です。
+
+- **エンドポイント**: `/api/v1/sync/koreader`（`GET /healthcheck`、`GET /users/auth`、`GET /syncs/progress/:document`、`PUT /syncs/progress`）。端末側からの新規登録（`POST /users/create`）は無効化されているため、**プロフィール → デバイスと同期 → KOReader 双方向進捗同期 (Kosync)** から認証情報を生成してください。
+- **ファイル照合**: インポート時に KOReader 互換の部分 MD5 ハッシュ（`koreader_md5`）を自動計算・バックフィルします。
+- **認証と権限**: 通常のログインパスワードとは独立した専用同期キーを `x-auth-user` / `x-auth-key` ヘッダーで送信し、`tracker.sync` 権限が必要です。詳細な手順は [クライアント接続ガイド](clients.md) を参照してください。
+
+### アンビエントサウンドスケープ (Ambient Soundscapes)
+
+リーダーのツールバーから直接起動できるマルチレイヤー背景音ミキサーです。
+
+- **内蔵 Web Audio シンセサイザー**: 外部通信不要でブラウザ側でリアルタイム合成される `White Noise`、`Pink Noise (Deep Focus)`、`Brown Noise (Cozy Rumble)`、`Rain & Storm`、`Ocean Waves` を搭載。
+- **カスタムサウンド**: ユーザー（`user.soundscape.manage`）および管理者（`admin.soundscape.manage`）は、`/profile?tab=customization` や **管理 → 設定 → カスタマイズ**（`/api/v1/soundscapes*`）から音声ファイルをアップロードしたりストリーム URL を登録できます。
+- **ミキサー機能**: 複数の環境音を同時に再生し、トラックごとの音量とマスター音量を個別に調整できます。
+
+### インライン翻訳 (Inline Translation)
+
+電子書籍リーダーでページを離れずにテキストをその場で翻訳できます。
+
+- **使い方**: リーダー内で単語や文章を選択し、選択ツールバーの **翻訳** アイコンをクリックします。
+- **対応言語とフォールバック**: 31 言語（`SUPPORTED_LANGUAGES`）に対応し、選択したターゲット言語をローカル保存します。Google Translate、MyMemory、Lingva の順で自動フォールバックします。
+
+### カスタムテーマ・フォント・CSS (Custom Themes)
+
+標準のテーマ（Light、Dark、Dim、Sepia、Warm、Coffee、E-Ink）に加えて、リーダーの外観を自由にカスタマイズできます。
+
+- **カスタムテーマ**: **プロフィール → カスタマイズとオーディオ** または **管理 → 設定 → カスタマイズ** で、背景色・文字色・アクセントカラー（16 進カラー）およびスコープ付きカスタム CSS を持つ名前付きテーマを作成できます（`user.theme.manage` / `admin.theme.manage`、`/api/v1/themes*`）。
+- **カスタムフォントとユーザー CSS**: WOFF2/TTF/OTF フォントファイルやスタイルシート URL を登録し（`user.font.manage` / `admin.font.manage`、`/api/v1/fonts*`）、独自の CSS ルールをリーダーに適用できます。
+
+### Webhook
+
+**管理 → 設定 → Webhook**（`/api/v1/admin/webhooks*`、`webhook.manage` 権限が必要）からイベント通知を設定できます。
+
+- **イベント**: `book.created`、`book.deleted`、`metadata.updated`、`reading.completed`、`job.failed`、またはワイルドカード `*` を購読できます。
+- **テンプレート**: **Discord**（Embed カラー、`{title}` テンプレート、カスタムフィールド編集可）、**Slack**、**Telegram**、**Email**（SMTP 経由）、**汎用 JSON** に対応。
+- **セキュリティ**: SSRF 対策済み HTTP クライアント（`netx.NewSafeHTTPClient`）で送信され、カスタムヘッダー設定、シークレット設定時の HMAC-SHA256 署名（`X-NovelHub-Signature: sha256=...`）、および **テスト送信** 機能を備えています。
+
+### 監査ログ (Audit Logs)
+
+**管理 → 運用 → 監査ログ**（`/api/v1/admin/audit`、`system.log.read` 権限が必要）で確認できるセキュリティ・管理操作履歴です。
+
+- **記録対象**: ユーザーの作成・更新・削除・復元、ロール/権限変更、設定更新、バックアップ/リストア、書籍の一括操作、2FA の有効化/無効化などについて実行者・クライアント IP・対象リソースを記録します。
+- **検索と保持期間**: アクションや実行者によるフィルタとカーソルページネーションに対応し、バックグラウンドジョブ（`prune_audit_logs`）が 90 日を超えたログを自動整理します。
 
 ### 読書リスト & `.cbl` インポート
 
@@ -277,11 +324,11 @@ NovelHub は、Calibre エコシステムのリーダーアプリと互換性の
 
 NovelHub のライブラリを直接ネットワークドライブとしてマウントしたり、モバイルリーダーと同期できる WebDAV サーバーを提供します:
 
-- **エンドポイント**: `http(s)://<ホスト>/webdav`
+- **エンドポイント**: `http(s)://<ホスト>/webdav`（および `/api/webdav`）
 - **対応メソッド**: `OPTIONS`, `PROPFIND`（Depth 0, 1, infinity）, `GET`（HTTP 206 Partial Content によるバイト範囲ストリーミング対応）, `HEAD`。
 - **対応クライアント**: Moon+ Reader, KyBook 3, FBReader, Foliate, Zotero, macOS Finder, Windows エクスプローラー, Linux ファイルマネージャー。
 - **認証と QR 同期**: HTTP Basic 認証、Bearer トークン、URL トークンに対応。**プロフィール → WebDAV 同期** カードから接続情報と QR コードを生成し、モバイル端末で素早く同期できます。
-- **権限管理**: `system.webdav` 権限によって保護され、ユーザーのロールで非表示に設定されたライブラリは自動的に WebDAV フォルダツリーから除外されます。
+- **権限管理**: `webdav.read`（閲覧）および `webdav.download`（ダウンロード）権限によって保護され、ユーザーのロールで非表示に設定されたライブラリは自動的に WebDAV フォルダツリーから除外されます。
 
 ### Anki 単語カード・ハイライト出力 (.apkg & .csv)
 

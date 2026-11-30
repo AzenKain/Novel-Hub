@@ -113,7 +113,7 @@ Cũng được ghi vào `/data/logs/novelhub.log`, rotate ở mốc 10 MB và gi
 
 ## Native
 
-Yêu cầu Go 1.26+ và [Bun](https://bun.sh).
+Yêu cầu Go 1.27+ và [Bun](https://bun.sh).
 
 ```bash
 git clone https://github.com/AzenKain/Novel-Hub.git
@@ -198,7 +198,7 @@ Năm đường:
 | Upload | **Admin → Books → Upload**, chia chunk để file lớn vẫn qua được kết nối không ổn định |
 | Inbox | Thả file vào `data/inbox/<libraryID>/`, rồi chạy **Operations → Jobs → Scan inbox**. Thư mục lồng nhau được quét sâu tới 5 cấp; file đã nhập sẽ bị xóa và thư mục rỗng được dọn sạch |
 | Calibre | **Admin → Library → Import from Calibre**, trỏ vào thư mục chứa `metadata.db` |
-| Podcast | **Podcasts → Subscribe**, dán URL RSS podcast feed. Các tập tự động tải về dưới dạng file audio (.mp3, .m4a, .m4b, .flac) và được thêm vào thư viện |
+| Podcast | **Podcasts → Subscribe**, dán URL RSS podcast feed. Các tập tự động tải về dưới dạng file audio (.mp3, .m4a, .m4b, .flac, .ogg, .wav, .aac) và được thêm vào thư viện |
 | Conversion | **Admin → Books → Convert** (hoặc bulk convert). Chuyển đổi các định dạng file sách có sẵn sang định dạng khác (epub, kepub, mobi, azw, docx, fb2, cbz, txt, pdf) trực tiếp trên server |
 
 Quá trình quét inbox chờ 10 giây sau khi một file ngừng thay đổi mới nhập, nên không
@@ -212,12 +212,15 @@ bao giờ nhặt phải bản copy dở dang.
 | --- | --- | --- |
 | OPDS 1.2 | `/api/opds/v1` | HTTP Basic — email và mật khẩu NovelHub của bạn |
 | OPDS 2.0 | `/api/opds/v2/catalog` | HTTP Basic |
+| KOReader (KOSync) | `/api/v1/sync/koreader` | `x-auth-user` / `x-auth-key` (khóa sync riêng từ Trang cá nhân) |
 | Kobo | `/kobo/<token>/v1/…` | Token nằm trong path — máy Kobo không gửi header Authorization |
-| Mihon / Tachiyomi | `/komga/api/v1` | HTTP Basic, hoặc `X-API-Key: <email>:<mật khẩu>` |
-| VBook (Android) | `/api/v1/vbook/plugin.json` | Không cần (plugin registry) |
+| Mihon / Tachiyomi | `/komga` | HTTP Basic, hoặc `X-API-Key: <email>:<mật khẩu>` |
+| WebDAV | `/webdav/` | HTTP Basic, Bearer token, hoặc `?token=` |
+| Calibre Companion | `/calibre` | HTTP Basic, Bearer token, `?token=`, cookie, hoặc chế độ Guest |
+| VBook (Android) | `/api/v1/vbook/plugin.json` | Không cần (plugin registry) / Basic hoặc Bearer cho API thư viện |
 | Magic Code (eReader) | `/api/v1/magic-code/request` | Xác thực qua token thăm dò (polling) |
 
-Hoạt động với KOReader, Calibre, Moon+ Reader, Thorium, VBook và các client OPDS khác.
+Hoạt động với Kobo, KOReader, Mihon/Tachiyomi, các app WebDAV (Moon+ Reader, KyBook 3, Foliate), Calibre Companion, Thorium, VBook và các client OPDS khác. Xem hướng dẫn từng bước chi tiết cho từng ứng dụng tại **[Hướng dẫn Kết nối Client](clients.md)**.
 
 Với Mihon (trước là Tachiyomi), cài extension **Komga** gốc rồi trỏ vào
 `http://<host>:3434/komga`. Không phải sửa gì phía client — NovelHub trả lời đúng

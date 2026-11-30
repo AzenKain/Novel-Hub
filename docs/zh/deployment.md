@@ -108,7 +108,7 @@ docker compose logs -f
 
 ## 原生部署
 
-需要 Go 1.26+ 和 [Bun](https://bun.sh)。
+需要 Go 1.27+ 和 [Bun](https://bun.sh)。
 
 ```bash
 git clone https://github.com/AzenKain/Novel-Hub.git
@@ -190,7 +190,7 @@ sudo journalctl -u novelhub -f
 | 上传 | **管理后台 → 书籍 → 上传**,分片上传,让大文件也能扛住不稳定的网络 |
 | Inbox | 把文件放进 `data/inbox/<libraryID>/`,然后运行 **运维 → 任务 → 扫描 inbox**。嵌套文件夹最多扫描 5 层;导入完成的文件会被删除,空目录会被清理 |
 | Calibre | **管理后台 → 书库 → 从 Calibre 导入**,指向一个包含 `metadata.db` 的文件夹 |
-| 播客 | **播客 → 订阅**，粘贴播客 feed XML 的绝对 URL。单集会自动下载为音频文件（.mp3, .m4a, .m4b, .flac）并添加到书库目录 |
+| 播客 | **播客 → 订阅**，粘贴播客 feed XML 的绝对 URL。单集会自动下载为音频文件（.mp3, .m4a, .m4b, .flac, .ogg, .wav, .aac）并添加到书库目录 |
 | 转换 | **管理后台 → 书籍 → 转换**（或批量转换）。在服务器端将已有的书籍文件直接转换为其他格式（epub, kepub, mobi, azw, docx, fb2, cbz, txt, pdf） |
 
 Inbox 扫描会在文件停止变化后再等 10 秒才导入,因此绝不会捡到一个复制了一半的文件。
@@ -203,12 +203,15 @@ Inbox 扫描会在文件停止变化后再等 10 秒才导入,因此绝不会捡
 | --- | --- | --- |
 | OPDS 1.2 | `/api/opds/v1` | HTTP Basic —— 你的 NovelHub 邮箱和密码 |
 | OPDS 2.0 | `/api/opds/v2/catalog` | HTTP Basic |
+| KOReader (KOSync) | `/api/v1/sync/koreader` | `x-auth-user` / `x-auth-key`（个人资料页生成的专用同步密钥） |
 | Kobo | `/kobo/<token>/v1/…` | 路径中的令牌 —— Kobo 不会发送 Authorization 头 |
-| Mihon / Tachiyomi | `/komga/api/v1` | HTTP Basic,或 `X-API-Key: <邮箱>:<密码>` |
-| VBook (Android) | `/api/v1/vbook/plugin.json` | 无需 (插件探测注册点) |
+| Mihon / Tachiyomi | `/komga` | HTTP Basic,或 `X-API-Key: <邮箱>:<密码>` |
+| WebDAV | `/webdav/` | HTTP Basic、Bearer 令牌或 `?token=` |
+| Calibre Companion | `/calibre` | HTTP Basic、Bearer 令牌、`?token=`、Cookie 或访客模式 |
+| VBook (Android) | `/api/v1/vbook/plugin.json` | 无需 (插件注册点) / 书库接口支持 Basic 或 Bearer |
 | 简易验证码 (eReader) | `/api/v1/magic-code/request` | 轮询令牌认证 |
 
-可配合 KOReader、Calibre、Moon+ Reader、Thorium、VBook 以及其他 OPDS 客户端使用。
+可配合 Kobo、KOReader、Mihon/Tachiyomi、WebDAV 客户端（Moon+ Reader、KyBook 3、Foliate）、Calibre Companion、Thorium、VBook 以及其他 OPDS 客户端使用。各客户端详细配置步骤请参阅 **[客户端连接指南](clients.md)**。
 
 对于 Mihon(原 Tachiyomi),安装官方 **Komga** 扩展并指向 `http://<host>:3434/komga` 即可。客户端无需任何改动 —— NovelHub 直接应答该扩展本就使用的 Komga REST API,并从 CBZ/CBR 压缩包中逐页提供图片。阅读进度通过 Mihon 内置的 Komga 追踪器双向同步。需要 `komga.sync` 权限。
 

@@ -24,7 +24,7 @@ openssl rand -hex 32   # run three times, one value each
 | --- | --- |
 | `JWT_SECRET` | Ký access token |
 | `JWT_REFRESH_SECRET` | Ký refresh token |
-| `DB_ENCRYPTION_KEY` | Mã hóa token của bên thứ ba (AniList, MAL) và mật khẩu SMTP lưu trong database |
+| `DB_ENCRYPTION_KEY` | Mã hóa bí mật tracker/OAuth (AniList, MAL, Hardcover), bí mật TOTP, khóa đồng bộ KOReader và mật khẩu SMTP lưu trong database |
 
 Mỗi biến dùng một giá trị random khác nhau.
 
@@ -161,10 +161,12 @@ sửa tại **Admin → Settings**. Thay đổi có hiệu lực ngay.
 | Site | Tiêu đề, mô tả, logo, favicon, mục sidebar, các section trang chủ |
 | Server URL | Base URL tuyệt đối dùng trong link catalog OPDS và Kobo sync. Để trống là tự nhận diện theo từng request — chỉ điền khi host tự nhận diện bị sai, ví dụ khi nằm sau proxy |
 | Access | Bật/tắt đăng ký, bắt buộc đăng nhập, chế độ truy cập cho khách, mức hiển thị cho khách theo từng library |
-| Permissions | Quyền theo từng role cho cả 39 permission — đọc, tính năng cá nhân, nội dung library, tích hợp, quản trị |
+| Permissions | Quyền theo từng role cho cả 47 permission — đọc, tính năng cá nhân, nội dung library, tích hợp, tùy chỉnh, quản trị |
 | Email (SMTP) | Host, port, username, mật khẩu, địa chỉ gửi, chế độ TLS, dung lượng đính kèm tối đa (MB, mặc định 50MB), cho phép gọi mạng private, kèm nút test kết nối. Cũng gồm bật/tắt xác minh email và reset mật khẩu |
-| Reader features | Deep search trong sách, upload font riêng, chọn chỉ số engagement nào hiện trên bìa, custom user CSS |
+| Reader features | Deep search trong sách, upload font riêng, theme đọc sách tùy chỉnh, âm thanh nền Ambient Soundscapes, dịch nhanh nội tuyến (Inline Translation), chọn chỉ số engagement hiện trên bìa, custom user CSS |
 | OAuth / SSO | Cấu hình đăng nhập một lần (SSO) qua Google, GitHub, Discord, và OIDC (OpenID Connect) |
+| Proxy Auth | Xác thực qua HTTP header reverse proxy (`X-Forwarded-User`, `Remote-User`), IP proxy tin cậy và tự động cấp tài khoản |
+| Webhooks | Gửi thông báo sự kiện ra ngoài (Discord, Slack, Telegram, Email, Generic JSON) kèm chữ ký HMAC-SHA256 |
 | Trackers | Bật/tắt sync tiến độ đọc với AniList, MyAnimeList, và Hardcover.app |
 | Upload limits | Kích thước chunk, số chunk, số session đồng thời, tổng dung lượng, TTL của session, kích thước ảnh bìa và asset của site |
 | Rate limits | Số lần thử đăng nhập và OPDS trong mỗi cửa sổ, và độ dài cửa sổ |
@@ -232,10 +234,55 @@ Lọc các nội dung dành cho người lớn đối với khán giả nhỏ tu
 
 ### Tích hợp VBook
 
-Cho phép duyệt và đọc sách từ thư viện của bạn bằng ứng dụng VBook trên Android.
+Cho phép duyệt, đọc sách và nghe audiobook từ thư viện của bạn bằng ứng dụng VBook trên Android.
 
-- **Thiết lập**: Sao chép URL plugin JSON hoặc tải file `plugin.zip` từ trang cá nhân của bạn.
-- **Registry**: Endpoint registry `/api/v1/vbook/plugin.json` cung cấp thông tin metadata, và `/api/v1/vbook/plugin.zip` cung cấp gói cài đặt cho VBook.
+- **Thiết lập**: Sao chép URL plugin JSON hoặc tải file `plugin.zip` (sách/truyện) hay `plugin-audio.zip` (audiobook) từ **Trang cá nhân → Thiết bị & Đồng bộ**.
+- **Registry**: Endpoint `/api/v1/vbook/plugin.json` cung cấp thông tin metadata, còn `/api/v1/vbook/plugin.zip` và `/api/v1/vbook/plugin-audio.zip` cung cấp gói cài đặt cho VBook.
+
+### Đồng bộ Tiến độ KOReader 2 chiều (KOSync)
+
+Đồng bộ vị trí đọc thời gian thực tương thích với tính năng Kosync có sẵn trong KOReader.
+
+- **Endpoint**: `/api/v1/sync/koreader` (`GET /healthcheck`, `GET /users/auth`, `GET /syncs/progress/:document`, `PUT /syncs/progress`). Endpoint đăng ký phía client (`POST /users/create`) được tắt có chủ đích; hãy tạo thông tin sync tại **Trang cá nhân → Thiết bị & Đồng bộ → KOReader 2-Way Progress Sync (Kosync)**.
+- **Khớp file**: Tự động tính và backfill mã hash MD5 từng phần chuẩn KOReader (`koreader_md5`) khi nhập sách.
+- **Xác thực & Quyền**: Dùng header `x-auth-user` / `x-auth-key` (mật khẩu sync riêng biệt với mật khẩu chính) và yêu cầu quyền `tracker.sync`. Xem [Hướng dẫn Kết nối Client](clients.md) để cài đặt từng bước.
+
+### Âm thanh nền (Ambient Soundscapes)
+
+Bộ trộn âm thanh nền đa lớp mở trực tiếp từ thanh công cụ của trình đọc.
+
+- **Tổng hợp Web Audio tích hợp**: Tự tạo âm thanh nền phía trình duyệt gồm `White Noise`, `Pink Noise (Deep Focus)`, `Brown Noise (Cozy Rumble)`, `Rain & Storm` và `Ocean Waves` mà không cần mạng ngoài.
+- **Âm thanh tùy chỉnh**: Người dùng (`user.soundscape.manage`) và admin (`admin.soundscape.manage`) có thể tải lên file âm thanh hoặc gắn URL stream tại `/profile?tab=customization` hoặc **Admin → Settings → Customization** (`/api/v1/soundscapes*`).
+- **Bộ trộn**: Bật/tắt đồng thời nhiều lớp âm thanh với thanh chỉnh âm lượng riêng từng track và âm lượng tổng.
+
+### Dịch nhanh nội tuyến (Inline Translation)
+
+Dịch đoạn văn bản trực tiếp ngay trong trình đọc mà không cần rời trang sách.
+
+- **Cách dùng**: Bôi đen từ hoặc đoạn văn bất kỳ trong trình đọc và chọn biểu tượng **Dịch** trên thanh công cụ nổi.
+- **Ngôn ngữ & Dự phòng**: Hỗ trợ 31 ngôn ngữ đích (`SUPPORTED_LANGUAGES`), tự nhớ ngôn ngữ đã chọn ở trình duyệt và tự động fallback qua Google Translate, MyMemory và Lingva.
+
+### Giao diện đọc tùy chỉnh (Custom Themes), Font & CSS
+
+Tùy biến giao diện trình đọc ngoài các bảng màu sẵn có (Light, Dark, Dim, Sepia, Warm, Coffee, E-Ink).
+
+- **Custom Themes**: Tạo theme mang tên riêng với màu nền, màu chữ, màu nhấn (hex) và CSS phạm vi đọc riêng (`user.theme.manage` / `admin.theme.manage`, `/api/v1/themes*`) tại **Trang cá nhân → Tùy biến & Âm thanh** hoặc **Admin → Settings → Customization**.
+- **Custom Fonts & CSS**: Tải font WOFF2/TTF/OTF hoặc nhúng URL CSS (`user.font.manage` / `admin.font.manage`, `/api/v1/fonts*`) và viết quy tắc CSS cá nhân cho khung đọc.
+
+### Webhooks
+
+Hệ thống gửi thông báo sự kiện tự động cấu hình tại **Admin → Settings → Webhooks** (`/api/v1/admin/webhooks*`, cần quyền `webhook.manage`).
+
+- **Sự kiện**: Hỗ trợ `book.created`, `book.deleted`, `metadata.updated`, `reading.completed`, `job.failed`, hoặc `*`.
+- **Mẫu thông báo**: Định dạng sẵn cho **Discord** (tùy biến màu embed, mẫu tiêu đề `{title}`, danh sách trường), **Slack**, **Telegram**, **Email** (qua SMTP) và **Generic JSON**.
+- **Bảo mật**: Gửi qua HTTP client chống SSRF (`netx.NewSafeHTTPClient`), hỗ trợ header tùy chỉnh, ký HMAC-SHA256 (`X-NovelHub-Signature: sha256=...`) khi đặt secret, kèm nút **Test Ping**.
+
+### Nhật ký Kiểm tra (Audit Logs)
+
+Nhật ký kiểm tra bảo mật và thao tác quản trị tại **Admin → Operations → Audit Logs** (`/api/v1/admin/audit`, cần quyền `system.log.read`).
+
+- **Hành động được ghi nhận**: Lưu email/ID người thực hiện, IP client và đối tượng tác động qua các thao tác quản lý người dùng, vai trò/quyền, cập nhật settings, backup/restore, chỉnh sửa/xóa sách hàng loạt và 2FA.
+- **Lọc & Lưu giữ**: Hỗ trợ lọc theo hành động hoặc người thực hiện với phân trang con trỏ (cursor pagination), tự động dọn bản ghi quá 90 ngày qua tác vụ nền `prune_audit_logs`.
 
 ### Danh sách đọc & Nhập `.cbl`
 
@@ -275,11 +322,11 @@ NovelHub tích hợp lớp giả lập API máy chủ Calibre Content Server chu
 
 NovelHub cung cấp máy chủ WebDAV chuẩn IETF RFC 4918 cho phép gắn kết thư viện sách trực tiếp như một ổ đĩa mạng trên máy tính hoặc đồng bộ với ứng dụng đọc sách di động:
 
-- **Endpoint**: `http(s)://<host-của-bạn>/webdav`
+- **Endpoint**: `http(s)://<host-của-bạn>/webdav` (và `/api/webdav`)
 - **Phương thức hỗ trợ**: `OPTIONS`, `PROPFIND` (Depth 0, 1, và vô hạn), `GET` (hỗ trợ phân luồng đọc phạm vi byte HTTP 206 Partial Content), và `HEAD`.
 - **Ứng dụng hỗ trợ**: Moon+ Reader, KyBook 3, FBReader, Foliate, Zotero, macOS Finder (`Connect to Server`), Windows File Explorer (`Map Network Drive`), Linux (Nautilus/Dolphin/davfs2).
 - **Xác thực & Mã QR Đồng bộ**: Hỗ trợ HTTP Basic Auth, Bearer token và token trên URL. Thẻ **User Profile → WebDAV Sync** tự động tạo sẵn thông tin kết nối và mã QR Code để quét nhanh trên thiết bị đọc sách di động.
-- **Bảo mật & Phân quyền**: Được kiểm soát chặt chẽ thông qua quyền `system.webdav`. Các thư viện bị giới hạn theo vai trò sẽ tự động ẩn khỏi cây thư mục.
+- **Bảo mật & Phân quyền**: Kiểm soát qua quyền `webdav.read` (duyệt) và `webdav.download` (tải file). Các thư viện bị giới hạn theo vai trò sẽ tự động ẩn khỏi cây thư mục.
 
 ### Xuất Thẻ Ghi Nhớ Anki (.apkg & .csv)
 

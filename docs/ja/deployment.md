@@ -118,7 +118,7 @@ docker compose logs -f
 
 ## ネイティブ
 
-Go 1.26 以降と [Bun](https://bun.sh) が必要です。
+Go 1.27 以降と [Bun](https://bun.sh) が必要です。
 
 ```bash
 git clone https://github.com/AzenKain/Novel-Hub.git
@@ -206,7 +206,7 @@ sudo journalctl -u novelhub -f
 | アップロード | **管理 → 書籍 → アップロード**。チャンク分割されているため、接続が不安定でも大きなファイルを扱えます |
 | Inbox | `data/inbox/<libraryID>/` にファイルを置き、**運用 → ジョブ → Inbox をスキャン** を実行します。入れ子のフォルダは 5 階層までスキャンされ、インポート済みのファイルは削除され、空のディレクトリは片付けられます |
 | Calibre | **管理 → ライブラリ → Calibre からインポート**。`metadata.db` を含むフォルダを指定します |
-| ポッドキャスト | **ポッドキャスト → 購読**。ポッドキャストフィードの RSS XML 絶対 URL を入力します。エピソードは音声ファイル（.mp3、.m4a、.m4b、.flac）として自動ダウンロードされ、ライブラリに追加されます |
+| ポッドキャスト | **ポッドキャスト → 購読**。ポッドキャストフィードの RSS XML 絶対 URL を入力します。エピソードは音声ファイル（.mp3、.m4a、.m4b、.flac、.ogg、.wav、.aac）として自動ダウンロードされ、ライブラリに追加されます |
 | 変換 | **管理 → 書籍 → 変換**（または一括変換）。既存の書籍ファイルを別の形式（epub、kepub、mobi、azw、docx、fb2、cbz、txt、pdf）へサーバー側で直接変換します |
 
 Inbox のスキャンは、ファイルの変更が止まってから 10 秒待ってからインポートするため、コピー途中のファイルが取り込まれることはありません。
@@ -219,14 +219,17 @@ Inbox のスキャンは、ファイルの変更が止まってから 10 秒待�
 | --- | --- | --- |
 | OPDS 1.2 | `/api/opds/v1` | HTTP Basic — NovelHub のメールアドレスとパスワード |
 | OPDS 2.0 | `/api/opds/v2/catalog` | HTTP Basic |
+| KOReader (KOSync) | `/api/v1/sync/koreader` | `x-auth-user` / `x-auth-key`（プロフィールの専用同期キー） |
 | Kobo | `/kobo/<token>/v1/…` | パス内のトークン — Kobo は Authorization ヘッダーを送りません |
-| Mihon / Tachiyomi | `/komga/api/v1` | HTTP Basic、または `X-API-Key: <メールアドレス>:<パスワード>` |
-| VBook (Android) | `/api/v1/vbook/plugin.json` | 不要（プラグイン検出レジストリ） |
+| Mihon / Tachiyomi | `/komga` | HTTP Basic、または `X-API-Key: <メールアドレス>:<パスワード>` |
+| WebDAV | `/webdav/` | HTTP Basic、Bearer トークン、または `?token=` |
+| Calibre Companion | `/calibre` | HTTP Basic、Bearer トークン、`?token=`、Cookie、またはゲストモード |
+| VBook (Android) | `/api/v1/vbook/plugin.json` | 不要（プラグインレジストリ）/ ライブラリ API は Basic または Bearer |
 | マジックコード (eReader) | `/api/v1/magic-code/request` | ポーリングトークン認証 |
 
-KOReader、Calibre、Moon+ Reader、Thorium、VBook および他の OPDS クライアントで動作します。
+Kobo、KOReader、Mihon/Tachiyomi、WebDAV アプリ（Moon+ Reader、KyBook 3、Foliate）、Calibre Companion、Thorium、VBook および各種 OPDS クライアントで動作します。アプリごとの詳しい接続手順は **[クライアント接続ガイド](clients.md)** を参照してください。
 
-Mihon（旧 Tachiyomi）では、公式の **Komga** 拡張をインストールし `http://<host>:3434/komga` を指定します。クライアント側の改造 is not needed — NovelHub はその拡張が既に話す Komga REST API に応答し、CBZ/CBR アーカイブから直接ページを配信します。進捗は Mihon 内蔵の Komga トラッカー経由で双方向に同期されます。`komga.sync` 権限が必要です。
+Mihon（旧 Tachiyomi）では、公式の **Komga** 拡張をインストールし `http://<host>:3434/komga` を指定します。クライアント側の改造は不要です — NovelHub はその拡張が既に話す Komga REST API に応答し、CBZ/CBR アーカイブから直接ページを配信します。進捗は Mihon 内蔵の Komga トラッカー経由で双方向に同期されます。`komga.sync` 権限が必要です。
 
 **VBook** の場合、プロフィールページからプラグイン JSON のリンクをコピーするか QR コードをスキャンして、VBook アプリに NovelHub 拡張機能をインストールします。セットアップ後はスマートフォンから直接本棚の検索や読書が可能です。
 

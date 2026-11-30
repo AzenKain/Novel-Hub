@@ -23,7 +23,7 @@ openssl rand -hex 32   # run three times, one value each
 | --- | --- |
 | `JWT_SECRET` | 액세스 토큰 서명 |
 | `JWT_REFRESH_SECRET` | 리프레시 토큰 서명 |
-| `DB_ENCRYPTION_KEY` | 데이터베이스에 저장되는 서드파티 토큰(AniList, MAL) 및 SMTP 비밀번호 암호화 |
+| `DB_ENCRYPTION_KEY` | 데이터베이스에 저장되는 트래커/OAuth 비밀 값(AniList, MAL, Hardcover), TOTP 시크릿, KOReader 동기화 키 및 SMTP 비밀번호 암호화 |
 
 각각 서로 다른 무작위 값을 사용합니다.
 
@@ -157,10 +157,12 @@ data/
 | 사이트 | 제목, 설명, 로고, 파비콘, 사이드바 항목, 홈 섹션 |
 | 서버 URL | OPDS 카탈로그와 Kobo 동기화 링크에 사용되는 절대 기본 URL. 비워 두면 요청마다 자동 감지합니다. 프록시 뒤에 있을 때만 설정하십시오 |
 | 접근 | 회원가입 허용 여부, 로그인 필수 여부, 게스트 접근 모드, 라이브러리별 게스트 노출 |
-| 권한 | 39개 권한 전체를 역할별로 제어 — 읽기, 개인 기능, 라이브러리 콘텐츠, 연동, 관리 |
+| 권한 | 47개 권한 전체를 역할별로 제어 — 읽기, 개인 기능, 라이브러리 콘텐츠, 연동, 사용자 지정, 관리 |
 | 이메일 (SMTP) | 호스트, 포트, 사용자명, 비밀번호, 발신 주소, TLS 모드, 최대 첨부 용량 (MB, 기본값 50MB), 사설 네트워크 연결 허용, 연결 테스트. 이메일 인증과 비밀번호 재설정 활성화도 여기입니다 |
-| 리더 기능 | 본문 심층 검색, 사용자 폰트 업로드, 표지에 표시할 참여 지표, 사용자 정의 CSS |
+| 리더 기능 | 본문 심층 검색, 사용자 폰트 업로드, 사용자 지정 리더 테마, 앰비언트 사운드스케이프, 인라인 번역, 표지에 표시할 참여 지표, 사용자 정의 CSS |
 | OAuth / SSO | Google, GitHub, Discord 및 사용자 지정 OIDC (OpenID Connect) 클라이언트 인증 정보, 리디렉션, 발급자 URL 설정 |
+| 프록시 인증 | 리버스 프록시 HTTP 헤더 인증(`X-Forwarded-User`, `Remote-User`), 신뢰 프록시 IP 및 자동 계정 생성 |
+| 웹훅 | 이벤트 알림 외부 전송(Discord, Slack, Telegram, 이메일, 일반 JSON) 및 HMAC-SHA256 서명 |
 | 트래커 | AniList, MyAnimeList, Hardcover.app 독서 진도 동기화 및 인증 |
 | 업로드 제한 | 청크 크기, 청크 개수, 동시 세션 수, 총 용량, 세션 TTL, 표지 및 사이트 에셋 크기 |
 | 요청 수 제한 | 창(window)당 로그인 및 OPDS 시도 횟수와 창 길이 |
@@ -228,10 +230,55 @@ NovelHub는 네이티브 설치를 지원하는 완전한 Progressive Web App (P
 
 ### VBook 연동
 
-Android의 VBook 리더 앱을 통해 라이브러리 내 책들을 검색하고 읽을 수 있습니다.
+Android의 VBook 리더 앱을 통해 라이브러리 내 도서 탐색, 읽기 및 오디오북 감상이 가능합니다.
 
-- **설정**: 프로필 페이지에서 VBook용 플러그인 JSON URL을 복사하거나 `plugin.zip`을 다운로드합니다.
-- **레지스트리**: `/api/v1/vbook/plugin.json` 경로로 플러그인 메타데이터를 제공하며, `/api/v1/vbook/plugin.zip` 경로로 VBook 플러그인을 제공합니다.
+- **설정**: **프로필 → 기기 및 동기화**에서 플러그인 JSON URL을 복사하거나 `plugin.zip`(전자책/만화용) 또는 `plugin-audio.zip`(오디오북용)을 다운로드합니다.
+- **레지스트리**: `/api/v1/vbook/plugin.json` 경로로 플러그인 메타데이터를 제공하며, `/api/v1/vbook/plugin.zip` 및 `/api/v1/vbook/plugin-audio.zip` 경로로 설치용 패키지를 배포합니다.
+
+### KOReader 양방향 진도 동기화 (KOSync)
+
+KOReader 내장 Kosync 클라이언트와 호환되는 실시간 양방향 읽기 진도 동기화입니다.
+
+- **엔드포인트**: `/api/v1/sync/koreader`(`GET /healthcheck`, `GET /users/auth`, `GET /syncs/progress/:document`, `PUT /syncs/progress`). 클라이언트 자체 가입(`POST /users/create`)은 비활성화되어 있으므로 **프로필 → 기기 및 동기화 → KOReader 양방향 진도 동기화 (Kosync)**에서 전용 자격 증명을 발급받으십시오.
+- **파일 매칭**: 도서 가져오기 시 KOReader 부분 MD5 해시(`koreader_md5`)를 자동 계산 및 백필합니다.
+- **인증 및 권한**: 기본 로그인 비밀번호와 분리된 전용 동기화 키를 `x-auth-user` / `x-auth-key` 헤더로 전달하며 `tracker.sync` 권한이 필요합니다. 자세한 설정은 [클라이언트 연결 가이드](clients.md)를 참고하십시오.
+
+### 앰비언트 사운드스케이프 (Ambient Soundscapes)
+
+리더 툴바에서 바로 열 수 있는 다층 배경음 믹서입니다.
+
+- **내장 Web Audio 신시사이저**: 외부 요청 없이 브라우저에서 실시간 합성하는 `White Noise`, `Pink Noise (Deep Focus)`, `Brown Noise (Cozy Rumble)`, `Rain & Storm`, `Ocean Waves`를 기본 제공합니다.
+- **사용자 지정 사운드**: 사용자(`user.soundscape.manage`) 및 관리자(`admin.soundscape.manage`)는 `/profile?tab=customization` 또는 **관리자 → 설정 → 사용자 지정**(`/api/v1/soundscapes*`)에서 오디오 파일을 업로드하거나 스트림 URL을 등록할 수 있습니다.
+- **믹서**: 여러 배경음을 동시에 켜고 각 트랙 음량과 마스터 음량을 독립적으로 조절할 수 있습니다.
+
+### 인라인 번역 (Inline Translation)
+
+전자책 리더에서 페이지를 벗어나지 않고 선택한 문장을 즉시 번역합니다.
+
+- **사용 방법**: 리더 내에서 단어나 문단을 드래그한 뒤 선택 툴바의 **번역** 아이콘을 누릅니다.
+- **지원 언어 및 폴백**: 31개 대상 언어(`SUPPORTED_LANGUAGES`)를 지원하며 선택한 목표 언어를 로컬에 기억합니다. Google 번역, MyMemory, Lingva 순으로 자동 폴백합니다.
+
+### 사용자 지정 테마, 폰트 및 CSS (Custom Themes)
+
+기본 팔레트(Light, Dark, Dim, Sepia, Warm, Coffee, E-Ink) 외에 리더 화면을 자유롭게 구성할 수 있습니다.
+
+- **사용자 지정 테마**: **프로필 → 사용자 지정 및 오디오** 또는 **관리자 → 설정 → 사용자 지정**에서 배경색, 글자색, 강조색(Hex)과 범위 제한 CSS 규칙을 포함한 테마를 생성할 수 있습니다(`user.theme.manage` / `admin.theme.manage`, `/api/v1/themes*`).
+- **사용자 지정 폰트 및 CSS**: WOFF2/TTF/OTF 폰트 업로드 또는 스타일시트 URL 연결(`user.font.manage` / `admin.font.manage`, `/api/v1/fonts*`) 및 개인 CSS 규칙 적용을 지원합니다.
+
+### 웹훅 (Webhooks)
+
+**관리자 → 설정 → 웹훅**(`/api/v1/admin/webhooks*`, `webhook.manage` 권한 필요)에서 이벤트 기반 외부 알림을 구성합니다.
+
+- **지원 이벤트**: `book.created`, `book.deleted`, `metadata.updated`, `reading.completed`, `job.failed` 또는 와일드카드 `*`.
+- **템플릿**: **Discord**(임베드 색상, `{title}` 템플릿, 표시 필드 사용자 지정 가능), **Slack**, **Telegram**, **Email**(SMTP 경유), **일반 JSON** 형식을 내장합니다.
+- **보안**: SSRF 방지 HTTP 클라이언트(`netx.NewSafeHTTPClient`)를 사용하며, 사용자 지정 헤더, 시크릿 설정 시 `X-NovelHub-Signature: sha256=...` HMAC 서명 및 **테스트 핑** 기능을 제공합니다.
+
+### 감사 로그 (Audit Logs)
+
+**관리자 → 운영 → 감사 로그**(`/api/v1/admin/audit`, `system.log.read` 권한 필요)에서 확인하는 보안 및 관리 작업 감사 기록입니다.
+
+- **기록 항목**: 사용자 생성·수정·삭제·복구, 역할/권한 변경, 설정 업데이트, 백업/복원, 도서 일괄 관리, 2단계 인증 변경 시 작업자 이메일/ID, 클라이언트 IP 및 대상 리소스를 기록합니다.
+- **필터링 및 보존**: 작업 유형 및 사용자별 필터와 커서 페이지네이션을 지원하며, 백그라운드 작업(`prune_audit_logs`)이 90일이 지난 기록을 자동 정리합니다.
 
 #### 독서 목록 & `.cbl` 가져오기
 
@@ -271,11 +318,11 @@ NovelHub는 Calibre 생태계의 리더 앱들과 완벽히 호환되는 Calibre
 
 NovelHub 라이브러리를 컴퓨터의 네트워크 드라이브로 직접 연결하거나 모바일 리더 앱과 동기화할 수 있는 WebDAV 서버를 제공합니다:
 
-- **엔드포인트**: `http(s)://<호스트>/webdav`
+- **엔드포인트**: `http(s)://<호스트>/webdav`(및 `/api/webdav`)
 - **지원 메서드**: `OPTIONS`, `PROPFIND`(Depth 0, 1, infinity), `GET`(HTTP 206 Partial Content 바이트 범위 스트리밍 지원), `HEAD`.
 - **지원 클라이언트**: Moon+ Reader, KyBook 3, FBReader, Foliate, Zotero, macOS Finder, Windows 파일 탐색기, Linux 파일 관리자.
 - **인증 및 QR 간편 동기화**: HTTP Basic 인증, Bearer 토큰, URL 토큰 지원. **프로필 → WebDAV 동기화** 카드에서 접속 정보와 QR 코드를 즉시 생성하여 모바일 기기에서 간편하게 연동할 수 있습니다.
-- **권한 관리**: `system.webdav` 권한으로 보호되며, 사용자 역할에 따라 제한된 라이브러리는 WebDAV 폴더 트리에서 자동으로 제외됩니다.
+- **권한 관리**: `webdav.read`(목록 조회) 및 `webdav.download`(파일 다운로드) 권한으로 보호되며, 사용자 역할에 따라 제한된 라이브러리는 WebDAV 폴더 트리에서 자동으로 제외됩니다.
 
 ### Anki 플래시카드 & 하이라이트 내보내기 (.apkg & .csv)
 

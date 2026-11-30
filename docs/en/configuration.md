@@ -24,7 +24,7 @@ openssl rand -hex 32   # run three times, one value each
 | --- | --- |
 | `JWT_SECRET` | Signs access tokens |
 | `JWT_REFRESH_SECRET` | Signs refresh tokens |
-| `DB_ENCRYPTION_KEY` | Encrypts third-party tokens (AniList, MAL) and the SMTP password stored in the database |
+| `DB_ENCRYPTION_KEY` | Encrypts third-party tracker/OAuth secrets (AniList, MAL, Hardcover), TOTP secrets, KOReader sync keys, and the SMTP password stored in the database |
 
 Use a different random value for each.
 
@@ -160,10 +160,12 @@ under **Admin → Settings**. Changes apply immediately.
 | Site | Title, description, logo, favicon, sidebar items, home sections |
 | Server URL | Absolute base URL used in OPDS catalog and Kobo sync links. Empty means detect it from each request — set it only if the detected host is wrong, for example behind a proxy |
 | Access | Registration on/off, sign-in required, guest access mode, per-library guest visibility |
-| Permissions | Per-role control of all 39 permissions — reading, personal features, library content, integrations, administration |
+| Permissions | Per-role control of all 47 permissions — reading, personal features, library content, integrations, customization, administration |
 | Email (SMTP) | Host, port, username, password, sender address, TLS mode, max attachment size (MB, default 50MB), private-network dialling, plus a connection test. Also whether email verification and password reset are enabled |
-| Reader features | In-book deep search, custom font upload, which cover engagement stats are visible, custom user CSS |
+| Reader features | In-book deep search, custom font upload, custom reader themes, ambient soundscapes, inline translation, cover engagement stats, custom user CSS |
 | OAuth / SSO | Google, GitHub, Discord, and custom OIDC (OpenID Connect) client credential configurations, redirects, and issuer URLs |
+| Proxy Auth | Reverse proxy header authentication (`X-Forwarded-User`, `Remote-User`), trusted proxy IPs, and automatic account provisioning |
+| Webhooks | Outbound event notifications (Discord, Slack, Telegram, Email, Generic JSON) with HMAC-SHA256 signing |
 | Trackers | AniList, MyAnimeList, and Hardcover scrobbling sync on/off and authentication |
 | Upload limits | Chunk size, chunk count, concurrent sessions, total size, session TTL, cover and site asset size |
 | Rate limits | Sign-in and OPDS attempts per window, and the window length |
@@ -194,10 +196,55 @@ Filter mature content from younger audiences using rating policies.
 
 ### VBook Integration
 
-Allows browsing and reading your library using the VBook Android app.
+Allows browsing, reading, and listening to your library using the VBook Android app.
 
-- **Setup**: Copy the VBook plugin JSON URL or download `plugin.zip` from your user profile.
-- **Registry**: The built-in plugin registry endpoint `/api/v1/vbook/plugin.json` exposes metadata, and `/api/v1/vbook/plugin.zip` delivers the installable bundle to VBook.
+- **Setup**: Copy the VBook plugin JSON URL or download `plugin.zip` (eBooks/comics) or `plugin-audio.zip` (audiobooks) from **User Profile → Devices & Sync**.
+- **Registry**: `/api/v1/vbook/plugin.json` exposes plugin metadata, while `/api/v1/vbook/plugin.zip` and `/api/v1/vbook/plugin-audio.zip` deliver the installable extension bundles.
+
+### KOReader 2-Way Progress Sync (KOSync)
+
+Real-time reading progress sync compatible with KOReader's built-in Kosync client.
+
+- **Endpoints**: `/api/v1/sync/koreader` (`GET /healthcheck`, `GET /users/auth`, `GET /syncs/progress/:document`, `PUT /syncs/progress`). Client-side registration (`POST /users/create`) is disabled; generate credentials in **User Profile → Devices & Sync → KOReader 2-Way Progress Sync (Kosync)**.
+- **Matching**: Computes and backfills KOReader partial MD5 hashes (`koreader_md5`) for imported files.
+- **Auth & Permission**: Uses `x-auth-user` / `x-auth-key` (dedicated per-user sync key, separate from main password) and requires `tracker.sync`. See [Client Setup Guides](clients.md) for step-by-step setup.
+
+### Ambient Soundscapes
+
+Multi-layer background audio mixer accessible directly from the reader toolbar.
+
+- **Built-in Web Audio Synth**: Synthesizes `White Noise`, `Pink Noise (Deep Focus)`, `Brown Noise (Cozy Rumble)`, `Rain & Storm`, and `Ocean Waves` client-side without external requests.
+- **Custom Soundscapes**: Users (`user.soundscape.manage`) and admins (`admin.soundscape.manage`) can upload audio files or link stream URLs under `/profile?tab=customization` or **Admin → Settings → Customization** (`/api/v1/soundscapes*`).
+- **Mixer**: Toggle multiple concurrent layers with independent per-track volume and master volume controls.
+
+### Inline Translation
+
+Instant passage translation inside the eBook reader without leaving the page.
+
+- **How to use**: Highlight any word or paragraph inside the reader and click the **Translate** icon in the selection toolbar.
+- **Languages & Fallback**: Supports 31 target languages (`SUPPORTED_LANGUAGES`), remembers your preferred target language locally, and falls back across Google Translate, MyMemory, and Lingva.
+
+### Custom Themes, Fonts & CSS
+
+Personalize reader visuals beyond built-in palettes (Light, Dark, Dim, Sepia, Warm, Coffee, E-Ink).
+
+- **Custom Themes**: Create named themes with custom background, text, and accent hex colors plus scoped custom CSS rules (`user.theme.manage` / `admin.theme.manage`, `/api/v1/themes*`) in **User Profile → Customization & Audio** or **Admin → Settings → Customization**.
+- **Custom Fonts & User CSS**: Upload WOFF2/TTF/OTF fonts or link stylesheet URLs (`user.font.manage` / `admin.font.manage`, `/api/v1/fonts*`) and apply custom reader CSS.
+
+### Webhooks
+
+Event-driven outbound notifications managed under **Admin → Settings → Webhooks** (`/api/v1/admin/webhooks*`, gated by `webhook.manage`).
+
+- **Events**: Subscribe to `book.created`, `book.deleted`, `metadata.updated`, `reading.completed`, `job.failed`, or `*`.
+- **Templates**: Built-in formatting for **Discord** (customizable embed color, `{title}` template, fields), **Slack**, **Telegram**, **Email** (via SMTP), and **Generic JSON**.
+- **Security**: Uses SSRF-safe HTTP delivery (`netx.NewSafeHTTPClient`), supports optional custom HTTP headers, signs payloads with `X-NovelHub-Signature: sha256=...` when a secret is set, and provides a **Test Ping** action.
+
+### Audit Logs
+
+Security and administrative audit trail located under **Admin → Operations → Audit Logs** (`/api/v1/admin/audit`, gated by `system.log.read`).
+
+- **Tracked Actions**: Records actor user/email, client IP, and target across user lifecycle, role/permission updates, settings changes, backups/restores, bulk book operations, and 2FA changes.
+- **Filtering & Retention**: Filterable by action or actor with cursor pagination; automatically prunes entries older than 90 days via the `prune_audit_logs` background job.
 
 ### Rate limits
 
@@ -265,11 +312,11 @@ NovelHub implements a high-performance, drop-in Calibre Content Server API emula
 
 NovelHub exposes a full WebDAV server endpoint for mounting libraries directly as network storage or syncing with mobile reading applications:
 
-- **Endpoint**: `http(s)://<your-host>/webdav`
+- **Endpoint**: `http(s)://<your-host>/webdav` (and `/api/webdav`)
 - **Supported Methods**: `OPTIONS`, `PROPFIND` (Depth 0, 1, and infinity), `GET` (with HTTP 206 Partial Content range byte streaming), and `HEAD`.
 - **Supported Clients**: Moon+ Reader, KyBook 3, FBReader, Foliate, Zotero, macOS Finder, Windows File Explorer, and Linux file managers.
 - **Authentication & QR Sync**: Connect via HTTP Basic Auth, Bearer token, or URL query token. The **User Profile → WebDAV Sync** card generates ready-to-use connection credentials and scanning QR codes for mobile reader apps.
-- **Security & RBAC**: Sandboxed per user. Hidden or restricted libraries are automatically pruned from the WebDAV directory hierarchy.
+- **Security & RBAC**: Gated by `webdav.read` (browse) and `webdav.download` (fetch files). Hidden or restricted libraries are automatically excluded from the WebDAV directory tree.
 
 ### Anki Flashcards & Highlights Export
 

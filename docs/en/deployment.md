@@ -115,7 +115,7 @@ Also written to `/data/logs/novelhub.log`, rotating at 10 MB with 5 files kept.
 
 ## Native
 
-Requires Go 1.26+ and [Bun](https://bun.sh).
+Requires Go 1.27+ and [Bun](https://bun.sh).
 
 ```bash
 git clone https://github.com/AzenKain/Novel-Hub.git
@@ -200,7 +200,7 @@ Five routes:
 | Upload | **Admin → Books → Upload**, chunked so large files survive a flaky connection |
 | Inbox | Drop files into `data/inbox/<libraryID>/`, then run **Operations → Jobs → Scan inbox**. Nested folders are scanned up to 5 levels deep; imported files are removed and empty directories cleaned up |
 | Calibre | **Admin → Library → Import from Calibre**, pointed at a folder containing `metadata.db` |
-| Podcast | **Podcasts → Subscribe**, paste podcast feed RSS XML URL. Episodes auto-download as book files (.mp3, .m4a, .m4b, .flac) and get added to library catalog |
+| Podcast | **Podcasts → Subscribe**, paste podcast feed RSS XML URL. Episodes auto-download as book files (.mp3, .m4a, .m4b, .flac, .ogg, .wav, .aac) and get added to library catalog |
 | Conversion | **Admin → Books → Convert** (or bulk convert). Converts existing book files into alternative formats (epub, kepub, mobi, azw, docx, fb2, cbz, txt, pdf) natively |
 
 Inbox scanning waits 10 seconds after a file stops changing before importing, so
@@ -214,12 +214,15 @@ a partial copy is never picked up.
 | --- | --- | --- |
 | OPDS 1.2 | `/api/opds/v1` | HTTP Basic — your NovelHub email and password |
 | OPDS 2.0 | `/api/opds/v2/catalog` | HTTP Basic |
+| KOReader (KOSync) | `/api/v1/sync/koreader` | `x-auth-user` / `x-auth-key` (dedicated sync key from Profile) |
 | Kobo | `/kobo/<token>/v1/…` | The token in the path — a Kobo sends no Authorization header |
-| Mihon / Tachiyomi | `/komga/api/v1` | HTTP Basic, or `X-API-Key: <email>:<password>` |
-| VBook (Android) | `/api/v1/vbook/plugin.json` | None (plugin discovery registry) |
+| Mihon / Tachiyomi | `/komga` | HTTP Basic, or `X-API-Key: <email>:<password>` |
+| WebDAV | `/webdav/` | HTTP Basic, Bearer token, or `?token=` |
+| Calibre Companion | `/calibre` | HTTP Basic, Bearer token, `?token=`, cookie, or Guest mode |
+| VBook (Android) | `/api/v1/vbook/plugin.json` | None (plugin registry) / Basic or Bearer for library APIs |
 | Magic Code (eReader) | `/api/v1/magic-code/request` | Poll-token authentication |
 
-Works with KOReader, Calibre, Moon+ Reader, Thorium, VBook, and other OPDS clients.
+Works with Kobo, KOReader, Mihon/Tachiyomi, WebDAV clients (Moon+ Reader, KyBook 3, Foliate), Calibre Companion, Thorium, VBook, and other OPDS clients. For full step-by-step instructions per app, see **[Client Setup Guides](clients.md)**.
 
 For Mihon (formerly Tachiyomi), install the stock **Komga** extension and point it
 at `http://<host>:3434/komga`. Nothing is patched on the client side — NovelHub

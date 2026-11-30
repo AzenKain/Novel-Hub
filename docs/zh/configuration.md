@@ -21,7 +21,7 @@ openssl rand -hex 32   # run three times, one value each
 | --- | --- |
 | `JWT_SECRET` | 为访问令牌签名 |
 | `JWT_REFRESH_SECRET` | 为刷新令牌签名 |
-| `DB_ENCRYPTION_KEY` | 加密存放在数据库里的第三方令牌(AniList、MAL)和 SMTP 密码 |
+| `DB_ENCRYPTION_KEY` | 加密存放在数据库里的追踪器/OAuth 密钥（AniList、MAL、Hardcover）、TOTP 密钥、KOReader 同步密钥以及 SMTP 密码 |
 
 每个都要用不同的随机值。
 
@@ -153,10 +153,12 @@ data/
 | 站点 | 标题、描述、Logo、favicon、侧边栏项目、首页板块 |
 | 服务器 URL | OPDS 目录和 Kobo 同步链接使用的绝对基础 URL。留空则按每个请求自动探测;仅当探测到的主机不正确时才需设置,例如位于代理之后 |
 | 访问 | 注册开关、是否必须登录、访客访问模式、按书库的访客可见性 |
-| 权限 | 按角色控制全部 39 项权限 —— 阅读、个人功能、书库内容、集成、管理 |
+| 权限 | 按角色控制全部 47 项权限 —— 阅读、个人功能、书库内容、集成、自定义、管理 |
 | 邮件 (SMTP) | 主机、端口、用户名、密码、发件地址、TLS 模式、最大附件大小 (MB，默认 50MB)、是否允许连接私有网络,以及连接测试。邮箱验证与密码重置的开关也在这里 |
-| 阅读器功能 | 书内深度搜索、自定义字体上传、封面上显示哪些互动统计、自定义用户 CSS |
+| 阅读器功能 | 书内深度搜索、自定义字体上传、自定义阅读器主题、环境白噪音 (Soundscapes)、划词内联翻译、封面上显示哪些互动统计、自定义用户 CSS |
 | OAuth / SSO | Google、GitHub、Discord 和自定义 OIDC (OpenID Connect) 客户端凭据配置、重定向和发行者 URL |
+| 代理认证 | 反向代理 HTTP 头认证（`X-Forwarded-User`、`Remote-User`）、受信任代理 IP 与自动创建账号 |
+| Webhooks | 事件触发的外部通知（Discord、Slack、Telegram、邮件、通用 JSON）与 HMAC-SHA256 签名 |
 | 追踪器 | 启用/禁用与 AniList、MyAnimeList 和 Hardcover.app 的阅读进度同步与认证 |
 | 上传限制 | 分片大小、分片数量、并发会话数、总大小、会话 TTL、封面与站点素材大小 |
 | 限流 | 每个时间窗内的登录与 OPDS 尝试次数,以及时间窗长度 |
@@ -222,10 +224,55 @@ NovelHub 是一套完整的渐进式 Web 应用 (PWA),支持原生应用安装:
 
 ### VBook 联动
 
-允许直接在 Android 端 VBook 阅读器应用上浏览和阅读你的 NovelHub 图书馆。
+支持直接在 Android 端 VBook 应用中浏览和阅读电子书、漫画与有声书。
 
-- **设置**: 在个人资料页面复制 VBook 专属的 plugin JSON 链接，或直接下载 `plugin.zip`。
-- **注册点**: 系统通过 `/api/v1/vbook/plugin.json` 暴露插件注册元数据，并通过 `/api/v1/vbook/plugin.zip` 提供 VBook 插件包的下载。
+- **设置**: 在 **个人资料 → 设备与同步** 中复制 VBook plugin JSON 链接，或下载 `plugin.zip`（电子书/漫画）和 `plugin-audio.zip`（有声书）。
+- **注册点**: `/api/v1/vbook/plugin.json` 提供插件元数据，`/api/v1/vbook/plugin.zip` 与 `/api/v1/vbook/plugin-audio.zip` 提供对应扩展包下载。
+
+### KOReader 双向进度同步 (KOSync)
+
+与 KOReader 内置进度同步 (Kosync) 客户端完全兼容的实时双向同步服务。
+
+- **接口地址**: `/api/v1/sync/koreader`（`GET /healthcheck`、`GET /users/auth`、`GET /syncs/progress/:document`、`PUT /syncs/progress`）。客户端自助注册（`POST /users/create`）已刻意禁用，请在 **个人资料 → 设备与同步 → KOReader 双向进度同步 (Kosync)** 中生成专用同步凭据。
+- **文件匹配**: 入库时自动计算并回填 KOReader 标准部分 MD5 哈希（`koreader_md5`）。
+- **认证与权限**: 通过 `x-auth-user` / `x-auth-key` 请求头提交独立于主登录密码的专用同步密码，并受 `tracker.sync` 权限控制。详细操作步骤见[客户端连接指南](clients.md)。
+
+### 环境白噪音与声景 (Ambient Soundscapes)
+
+内置于阅读器工具栏的多层背景音效混音器。
+
+- **内置 Web Audio 合成器**: 无需外网请求即可在浏览器端实时合成 `White Noise`、`Pink Noise (Deep Focus)`、`Brown Noise (Cozy Rumble)`、`Rain & Storm` 和 `Ocean Waves`。
+- **自定义音效**: 用户（`user.soundscape.manage`）与管理员（`admin.soundscape.manage`）可在 `/profile?tab=customization` 或 **管理后台 → 设置 → 自定义**（`/api/v1/soundscapes*`）上传音频文件或绑定外链音频流。
+- **混音控制**: 支持同时开启多个音轨，独立调节单轨音量与总音量。
+
+### 划词内联翻译 (Inline Translation)
+
+无需离开阅读页面即可直接在阅读器内翻译选中的文字。
+
+- **使用方式**: 在电子书阅读器中划选单词或段落后，点击浮动工具栏中的 **翻译** 图标。
+- **语种与容灾降级**: 支持 31 种目标语言（`SUPPORTED_LANGUAGES`），自动记住浏览器偏好语种，并依次在 Google Translate、MyMemory 与 Lingva 间自动降级切换。
+
+### 自定义主题、字体与 CSS (Custom Themes)
+
+在内置配色（Light、Dark、Dim、Sepia、Warm、Coffee、E-Ink）之外自由定制阅读器外观。
+
+- **自定义主题**: 在 **个人资料 → 自定义与音频** 或 **管理后台 → 设置 → 自定义** 中创建包含背景色、文字色、强调色（十六进制）与作用域 CSS 规则的命名主题（`user.theme.manage` / `admin.theme.manage`，`/api/v1/themes*`）。
+- **自定义字体与 CSS**: 支持上传 WOFF2/TTF/OTF 字体文件或引入样式表 URL（`user.font.manage` / `admin.font.manage`，`/api/v1/fonts*`），并在阅读器设置中直接切换应用。
+
+### Webhooks
+
+在 **管理后台 → 设置 → Webhooks**（`/api/v1/admin/webhooks*`，需 `webhook.manage` 权限）中配置事件通知推送。
+
+- **事件类型**: 支持订阅 `book.created`、`book.deleted`、`metadata.updated`、`reading.completed`、`job.failed` 或通配符 `*`。
+- **消息模板**: 内置 **Discord**（可自定义 Embed 颜色、`{title}` 标题模板与字段）、**Slack**、**Telegram**、**邮件 (SMTP)** 及 **通用 JSON** 格式。
+- **安全机制**: 通过防 SSRF HTTP 客户端（`netx.NewSafeHTTPClient`）发送请求，支持自定义请求头、配置 Secret 后的 `X-NovelHub-Signature: sha256=...` HMAC 签名以及 **测试推送 (Test Ping)**。
+
+### 审计日志 (Audit Logs)
+
+在 **管理后台 → 运维 → 审计日志**（`/api/v1/admin/audit`，需 `system.log.read` 权限）查看系统安全与管理操作记录。
+
+- **记录范围**: 审计用户增删改恢复、角色与权限变更、系统设置修改、备份恢复、批量图书操作及 2FA 开关等操作，记录执行者邮箱/ID、客户端 IP 与目标对象。
+- **筛选与保留**: 支持按动作与执行者筛选及游标分页，后台定期任务 `prune_audit_logs` 会自动清理超过 90 天的历史日志。
 
 ### 阅读列表与 `.cbl` 导入
 
@@ -264,11 +311,11 @@ NovelHub 内置了高性能的 Calibre Content Server API 兼容层，可无缝�
 
 NovelHub 提供原生 WebDAV 服务端点，支持将图书库直接挂载为本地网络驱动器或与移动端阅读应用实时同步：
 
-- **服务地址**：`http(s)://<你的主机>/webdav`
+- **服务地址**：`http(s)://<你的主机>/webdav`（以及 `/api/webdav`）
 - **支持方法**：`OPTIONS`、`PROPFIND`（Depth 0、1 及 infinity）、`GET`（支持 HTTP 206 Partial Content 分块断点续传/流式传输）以及 `HEAD`。
 - **支持客户端**：Moon+ Reader、KyBook 3、FBReader、Foliate、Zotero、macOS Finder（“连接服务器”）、Windows 资源管理器（“映射网络驱动器”）以及 Linux 文件管理器（Nautilus/Dolphin/davfs2）。
 - **认证与扫码同步**：支持 HTTP Basic 认证、Bearer 令牌或 URL 查询令牌。在 **个人资料 → WebDAV 同步** 卡片中可一键生成移动阅读器适用的连接凭据与快速配置二维码。
-- **安全与权限隔离**：完全隔离沙箱。当前角色无权访问的私有/限制图书库将自动从 WebDAV 目录树中剔除。
+- **安全与权限隔离**：受 `webdav.read`（浏览目录）与 `webdav.download`（下载文件）权限保护，当前角色无权访问的书库将自动从 WebDAV 目录树中剔除。
 
 ### Anki 卡片与高亮导出
 
