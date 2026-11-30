@@ -30,7 +30,7 @@ Danh sách các hạng mục cải thiện và tính năng mới cho dự án No
   - Cập nhật `pkg/database/db.go` để tự động chụp SQLite snapshot backup trước khi áp dụng migration mới (đảm bảo `docker compose pull` nâng cấp không mất dữ liệu).
   - Cập nhật tài liệu hướng dẫn nâng cấp an toàn trong `docs/`.
 
-- [ ] **5. Tách nhỏ `ReaderWorkspace.tsx` (~2.039 dòng)**
+- [x] **5. Tách nhỏ `ReaderWorkspace.tsx` (~2.039 dòng)**
   - Tách logic ra các custom hooks chuyên biệt (`useReaderPagination`, `useReaderTTS`, `useReaderHighlights`, `useReaderSync`).
   - Tách các sub-view theo định dạng đọc để giảm rủi ro regression khi bảo trì và tuân thủ quy chuẩn modular trong `AGENTS.md`.
   - Đảm bảo `bun run typecheck`, `bun run build` và tests frontend pass sạch.

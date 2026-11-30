@@ -8,3 +8,7 @@ export * from "./ReaderSidebar";
 export * from "./ReaderTopBar";
 export * from "./ComicReader";
 export * from "./ReaderImageToolbar";
+export * from "./ReaderDocumentStage";
+export * from "./ReaderNextBookCard";
+export * from "./ReaderStage";
+export * from "./ReaderOverlays";

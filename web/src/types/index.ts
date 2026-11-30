@@ -19,3 +19,4 @@ export * from "./deck";
 export * from "./grid";
 export * from "./doctor";
 export * from "./pdf";
+export * from "./reader";
