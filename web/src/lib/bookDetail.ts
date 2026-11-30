@@ -105,6 +105,16 @@ export const toStringList = (value: unknown): string[] => {
 export const fileNameFromPath = (path: string) =>
   path.split(/[\\/]/).pop() || path;
 
+export const formatTruncatedFilename = (path: string, maxLength = 22) => {
+  const filename = fileNameFromPath(path);
+  const extIdx = filename.lastIndexOf(".");
+  if (extIdx <= 0 || filename.length <= maxLength) return filename;
+  const ext = filename.slice(extIdx);
+  const base = filename.slice(0, extIdx);
+  const keep = Math.max(4, maxLength - ext.length - 3);
+  return `${base.slice(0, keep).trimEnd()}...${ext}`;
+};
+
 const truncateMiddle = (value: string, maxLength: number) => {
   if (value.length <= maxLength) return value;
   const keep = Math.max(4, Math.floor((maxLength - 3) / 2));

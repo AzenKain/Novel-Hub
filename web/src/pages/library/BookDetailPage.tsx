@@ -36,7 +36,12 @@ import { useTranslation } from "react-i18next";
 import DOMPurify from "dompurify";
 import { getMediaUrl } from "@/config/api";
 import { bookService, featureService } from "@/services";
-import { parseMetadata, toStringList } from "@/lib/bookDetail";
+import {
+  fileNameFromPath,
+  formatTruncatedFilename,
+  parseMetadata,
+  toStringList,
+} from "@/lib/bookDetail";
 import { copyText } from "@/utils/clipboard";
 import {
   InfoLine,
@@ -839,18 +844,8 @@ export const BookDetailPage: React.FC = () => {
             })()}
           </div>
 
-          {/* Helper for smart file truncation: e.g. "Tap 09 - After St...epub" */}
+          {/* Helper for smart file truncation: e.g. "Tap 09 - After...epub" */}
           {(() => {
-            const formatTruncatedFilename = (path: string, maxLength = 22) => {
-              const filename = path.split("/").pop() || path;
-              const extIdx = filename.lastIndexOf(".");
-              if (extIdx <= 0 || filename.length <= maxLength) return filename;
-              const ext = filename.slice(extIdx);
-              const base = filename.slice(0, extIdx);
-              const keep = Math.max(4, maxLength - ext.length - 3);
-              return `${base.slice(0, keep)}...${ext}`;
-            };
-
             const hasReadingHistory = Boolean(
               user &&
               readingProgress &&
@@ -904,7 +899,7 @@ export const BookDetailPage: React.FC = () => {
                         <option
                           key={file.id}
                           value={file.id}
-                          title={file.path.split("/").pop() || file.path}
+                          title={fileNameFromPath(file.path)}
                         >
                           {formatTruncatedFilename(file.path, 22)}
                         </option>

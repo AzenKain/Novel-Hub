@@ -366,7 +366,7 @@ export const ReaderHighlightsPanel: React.FC<ReaderHighlightsPanelProps> = ({
                         <div className="flex items-center gap-1 shrink-0">
                           {onOpenQuoteCard && (
                             <div
-                              className="tooltip tooltip-top"
+                              className="tooltip tooltip-top tooltip-end"
                               data-tip={t(
                                 "reader.quote_card",
                                 "Create quote image",
@@ -392,7 +392,7 @@ export const ReaderHighlightsPanel: React.FC<ReaderHighlightsPanelProps> = ({
                           )}
                           {onDeleteImageBookmark && (
                             <div
-                              className="tooltip tooltip-top"
+                              className="tooltip tooltip-top tooltip-end"
                               data-tip={t("common.delete", "Delete")}
                             >
                               <button
@@ -510,7 +510,7 @@ export const ReaderHighlightsPanel: React.FC<ReaderHighlightsPanelProps> = ({
                             <div className="mt-2 flex justify-end gap-1 border-t border-(--reader-ui-border,rgba(255,255,255,0.06)) pt-1">
                               {onOpenQuoteCard && (
                                 <div
-                                  className="tooltip tooltip-top"
+                                  className="tooltip tooltip-top tooltip-end"
                                   data-tip={t(
                                     "reader.quote_card",
                                     "Create quote image",
@@ -535,7 +535,7 @@ export const ReaderHighlightsPanel: React.FC<ReaderHighlightsPanelProps> = ({
                                 </div>
                               )}
                               <div
-                                className="tooltip tooltip-top"
+                                className="tooltip tooltip-top tooltip-end"
                                 data-tip={t(
                                   "reader.edit_highlight",
                                   "Edit note",
@@ -554,7 +554,7 @@ export const ReaderHighlightsPanel: React.FC<ReaderHighlightsPanelProps> = ({
                                 </button>
                               </div>
                               <div
-                                className="tooltip tooltip-top"
+                                className="tooltip tooltip-top tooltip-end"
                                 data-tip={t("common.delete", "Delete")}
                               >
                                 <button

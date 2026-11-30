@@ -217,7 +217,7 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = ({
     >
       <div className="flex items-center gap-2 min-w-0">
         <div
-          className="tooltip tooltip-bottom"
+          className="tooltip tooltip-bottom tooltip-start"
           data-tip={t("reader.toc", "Contents")}
         >
           <label
@@ -610,7 +610,7 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = ({
           </div>
 
           <div
-            className="tooltip tooltip-bottom"
+            className="tooltip tooltip-bottom tooltip-end"
             data-tip={t("common.language", "Language")}
           >
             <LanguageSwitcher
@@ -655,7 +655,7 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = ({
         {/* Mobile More Tools Menu Button (Hidden on md+) */}
         <div className="relative md:hidden">
           <div
-            className="tooltip tooltip-bottom"
+            className="tooltip tooltip-bottom tooltip-end"
             data-tip={t("reader.more_tools", "Tools")}
           >
             <button
@@ -841,7 +841,7 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = ({
 
         {/* Fullscreen Toggle Button */}
         <div
-          className="tooltip tooltip-bottom"
+          className="tooltip tooltip-bottom tooltip-end"
           data-tip={
             isFullscreen
               ? t("reader.exit_fullscreen", "Exit Fullscreen")
@@ -870,7 +870,7 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = ({
 
         {!isAudio && (
           <div
-            className="tooltip tooltip-bottom"
+            className="tooltip tooltip-bottom tooltip-end"
             data-tip={t("reader.open_settings", "Settings")}
           >
             <button

@@ -24,6 +24,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "react-toastify";
 
 import { useMergeAudiobookMutation } from "@/hooks";
+import { fileNameFromPath } from "@/lib/bookDetail";
 import { bookService } from "@/services";
 import type { BookFile } from "@/types";
 import { formatTime, getPeaks } from "@/utils/audioEditUtils";
@@ -437,7 +438,7 @@ export const MergeAudiobookModal: React.FC<MergeAudiobookModalProps> = ({
       return {
         id: `${f.id}-segment-${Math.random()}`,
         fileId: f.id,
-        fileName: f.path.split("/").pop() || "track",
+        fileName: fileNameFromPath(f.path) || "track",
         sizeBytes: f.size_bytes,
         startOffset: 0,
         endOffset: dur,
@@ -1121,9 +1122,9 @@ export const MergeAudiobookModal: React.FC<MergeAudiobookModalProps> = ({
                         />
                         <span
                           className="text-sm font-semibold truncate text-base-content"
-                          title={f.path.split("/").pop()}
+                          title={fileNameFromPath(f.path)}
                         >
-                          {f.path.split("/").pop()}
+                          {fileNameFromPath(f.path)}
                         </span>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">

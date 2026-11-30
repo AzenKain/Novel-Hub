@@ -4,6 +4,7 @@ import { toast } from "react-toastify";
 import { FileText, X, Loader2 } from "lucide-react";
 
 import { useConvertBookMutation, useConvertTargetsQuery } from "@/hooks";
+import { fileNameFromPath } from "@/lib/bookDetail";
 import {
   DEFAULT_CONVERT_TARGETS,
   isConvertibleBookFile,
@@ -169,7 +170,7 @@ export const ConvertBookModal: React.FC<ConvertBookModalProps> = ({
                 >
                   {convertibleFiles.map((file) => (
                     <option key={file.id} value={file.id}>
-                      {file.path.split(/[\\/]/).pop()} ({file.format.toUpperCase()})
+                      {fileNameFromPath(file.path)} ({file.format.toUpperCase()})
                     </option>
                   ))}
                 </select>

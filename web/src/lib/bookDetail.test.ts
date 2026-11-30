@@ -2,7 +2,11 @@ import { describe, it, expect } from "vitest";
 
 import { BOOK_FILE_ACCEPT } from "@/constants";
 import type { BookFile } from "@/types";
-import { isReadableFile } from "./bookDetail";
+import {
+  fileNameFromPath,
+  formatTruncatedFilename,
+  isReadableFile,
+} from "./bookDetail";
 
 const WORD_FORMATS = [
   "doc",
@@ -77,5 +81,32 @@ describe("Word/ODF, Presentation, and Spreadsheet format support in bookDetail &
     for (const fmt of [...WORD_FORMATS, ...PRESENTATION_FORMATS, ...SPREADSHEET_FORMATS]) {
       expect(accepted.has(`.${fmt}`)).toBe(true);
     }
+  });
+});
+
+describe("fileNameFromPath and formatTruncatedFilename", () => {
+  it("extracts filename across both Windows backslash and POSIX paths", () => {
+    expect(
+      fileNameFromPath(
+        "D:\\Backup\\Work_Code\\Project\\NovelHub\\data\\books\\01a\\MM_ - Tập 09.epub",
+      ),
+    ).toBe("MM_ - Tập 09.epub");
+    expect(fileNameFromPath("/data/books/01a/novel.epub")).toBe("novel.epub");
+    expect(fileNameFromPath("standalone.cbz")).toBe("standalone.cbz");
+  });
+
+  it("truncates only the extracted filename without leaking parent directories", () => {
+    expect(
+      formatTruncatedFilename(
+        "D:\\Backup\\Work_Code\\Project\\NovelHub\\data\\books\\01a\\MM_ - Tập 09.epub",
+        22,
+      ),
+    ).toBe("MM_ - Tập 09.epub");
+    expect(
+      formatTruncatedFilename(
+        "D:\\Backup\\Work_Code\\Project\\NovelHub\\data\\books\\01a\\Very Long Light Novel Volume Name.epub",
+        22,
+      ),
+    ).toBe("Very Long Ligh....epub");
   });
 });

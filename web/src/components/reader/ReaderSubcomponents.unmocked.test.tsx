@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { TFunction } from "i18next";
+import { createInstance, type TFunction } from "i18next";
+import { I18nextProvider, initReactI18next } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeckChartSvg } from "./DeckChartSvg";
 import { DeckSlideCanvas } from "./DeckSlideCanvas";
 import { GridChartsPanel } from "./GridChartsPanel";
 import { PdfToolbar } from "./PdfToolbar";
+import { ReaderTopBar } from "./ReaderTopBar";
 
 (
   globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }
@@ -161,5 +163,73 @@ describe("Unmocked Reader Subcomponents", () => {
       revBtn.click();
     });
     expect(onSelectTable).toHaveBeenCalledWith("C3:E12");
+  });
+
+  it("aligns edge tooltips inward on ReaderTopBar so edge buttons do not clip", () => {
+    const testI18n = createInstance();
+    void testI18n.use(initReactI18next).init({
+      lng: "en",
+      resources: { en: { translation: {} } },
+      initAsync: false,
+      react: { useSuspense: false },
+    });
+
+    act(() => {
+      root.render(
+        <I18nextProvider i18n={testI18n}>
+          <ReaderTopBar
+            t={identityT}
+            title="Sample Book"
+            headerBg="bg-base-100"
+            canGoPrev={true}
+            canGoNext={true}
+            settingsOpen={false}
+            theme="light"
+            fontFamily="sans"
+            fontSize={18}
+            lineHeight={1.6}
+            maxWidth={720}
+            effectiveReadingMode="scroll"
+            canUseDoubleMode={false}
+            isVisualContent={false}
+            readingDirection="ltr"
+            pageFit="width"
+            pageAnimation="none"
+            onPrev={vi.fn()}
+            onNext={vi.fn()}
+            setSettingsOpen={vi.fn()}
+            setTheme={vi.fn()}
+            setFontFamily={vi.fn()}
+            setFontSize={vi.fn()}
+            setLineHeight={vi.fn()}
+            setMaxWidth={vi.fn()}
+            setReadingMode={vi.fn()}
+            setReadingDirection={vi.fn()}
+            setPageFit={vi.fn()}
+            setPageAnimation={vi.fn()}
+            resetSettings={vi.fn()}
+          />
+        </I18nextProvider>,
+      );
+    });
+
+    const header = host.querySelector('header[data-reader-toolbar="true"]');
+    expect(header).not.toBeNull();
+
+    const tocTooltip = header
+      ?.querySelector('label[for="reader-drawer"], label[aria-label="Contents"]')
+      ?.closest(".tooltip");
+    expect(tocTooltip?.classList.contains("tooltip-start")).toBe(true);
+    expect(tocTooltip?.classList.contains("tooltip-bottom")).toBe(true);
+
+    const settingsTooltip = header
+      ?.querySelector('button[aria-label="Settings"]')
+      ?.closest(".tooltip");
+    expect(settingsTooltip?.classList.contains("tooltip-end")).toBe(true);
+
+    const fullscreenTooltip = header
+      ?.querySelector('button[aria-label="Fullscreen"]')
+      ?.closest(".tooltip");
+    expect(fullscreenTooltip?.classList.contains("tooltip-end")).toBe(true);
   });
 });

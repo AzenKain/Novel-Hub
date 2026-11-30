@@ -381,15 +381,19 @@ label.btn-primary:hover:not(:disabled) {
   ) !important;
 }
 
-.reader-ui .tooltip:before {
+.reader-ui .tooltip:before,
+.reader-ui .tooltip > .tooltip-content {
   background-color: var(--reader-ui-surface-strong) !important;
   color: var(--reader-ui-text) !important;
   border: 1px solid var(--reader-ui-border) !important;
+  max-width: min(16rem, calc(100vw - 2rem));
+  z-index: 60;
 }
 
 .reader-ui .tooltip:after {
   border-bottom-color: var(--reader-ui-surface-strong) !important;
   border-top-color: var(--reader-ui-surface-strong) !important;
+  z-index: 60;
 }
 
 /* Tooltip UX refinements: suppress on touch devices, clicks, modals, and open menus */
