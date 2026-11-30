@@ -1309,7 +1309,8 @@
       "warnings": "Avisos de importação: {{count}}",
       "cell_empty": "(Vazio)",
       "series_fallback": "Série {{index}}",
-      "close_charts": "Fechar painel"
+      "close_charts": "Fechar painel",
+      "tables_heading": "Tabelas"
     }
   },
   "analytics": {

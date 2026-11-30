@@ -75,7 +75,7 @@ var blackRunCodes = []ccittCode{
 	{"000001010100", 44}, {"000001010101", 45}, {"000001010110", 46}, {"000001010111", 47},
 	{"000001100100", 48}, {"000001100101", 49}, {"000001010010", 50}, {"000001010011", 51},
 	{"000000100100", 52}, {"000000110111", 53}, {"000000111000", 54}, {"000000100111", 55},
-	{"000000101000", 56}, {"0000001011000", 57}, {"0000001011001", 58}, {"000000101011", 59},
+	{"000000101000", 56}, {"000001011000", 57}, {"000001011001", 58}, {"000000101011", 59},
 	{"000000101100", 60}, {"000001011010", 61}, {"000001100110", 62}, {"000001100111", 63},
 	// Make-up codes 64..2560
 	{"0000001111", 64}, {"000011001000", 128}, {"000011001001", 192}, {"000001011011", 256},
@@ -239,21 +239,24 @@ func decodeCCITTFax(raw []byte, parms Dict, budget *budgetTracker) ([]byte, erro
 		}
 	}
 
-	if cols <= 0 || cols > (1<<24) {
-		return nil, fmt.Errorf("invalid CCITTFax Columns=%d", cols)
+	const maxCCITTColumns = 1 << 18 // 262,144 pixels per scanline
+	if cols <= 0 || cols > maxCCITTColumns {
+		return nil, fmt.Errorf("%w: invalid CCITTFax Columns=%d", ErrDecodeBudget, cols)
 	}
-	width := int(cols)
-	rowBytes64 := (cols + 7) / 8
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	maxOut := maxStreamBytesFor(budget)
+	if cols*2 > maxOut {
+		return nil, fmt.Errorf("%w: CCITTFax scanline buffers exceed %d bytes", ErrDecodeBudget, maxOut)
+	}
 	if budget != nil {
-		if err := budget.checkAlloc(rowBytes64); err != nil {
+		if err := budget.checkAlloc(cols * 2); err != nil {
 			return nil, err
 		}
 	}
-	maxOut := DefaultLimits().MaxStreamDecodeBytes
-	if budget != nil {
-		maxOut = budget.limits.MaxStreamDecodeBytes
-	}
 
+	width := int(cols)
 	br := newCCITTBitReader(raw)
 
 	// Reference line holds white=0, black=1 pixel values (one per column).
@@ -282,8 +285,8 @@ func decodeCCITTFax(raw []byte, parms Dict, budget *budgetTracker) ([]byte, erro
 			}
 		}
 		out = append(out, rowBuf...)
-		if int64(len(out)) > maxOut {
-			return fmt.Errorf("%w: CCITTFax exceeded stream limit", ErrDecodeBudget)
+		if err := checkStreamOutLimit(budget, int64(len(out)), maxOut, "CCITTFax"); err != nil {
+			return err
 		}
 		copy(refLine, pixels)
 		rowCount++

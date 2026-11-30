@@ -163,7 +163,7 @@ func parseODrawOptProps(payload []byte, recInst uint16) map[uint16]uint32 {
 
 func msosptToPreset(spType uint16) string {
 	switch spType {
-	case 0, 1, 75, 202:
+	case 0, 1, 75, 201, 202:
 		return "rect"
 	case 2:
 		return "roundRect"
@@ -187,62 +187,272 @@ func msosptToPreset(spType uint16) string {
 		return "plus"
 	case 12:
 		return "star5"
-	case 13, 66:
+	case 13, 14:
 		return "rightArrow"
 	case 15:
 		return "homePlate"
+	case 16:
+		return "cube"
+	case 17:
+		return "wedgeRoundRectCallout"
+	case 18:
+		return "star16"
 	case 19:
 		return "arc"
-	case 20, 32:
-		return "straightConnector1"
+	case 20:
+		return "line"
+	case 21:
+		return "plaque"
+	case 22:
+		return "can"
 	case 23:
 		return "donut"
-	case 33, 34, 35, 36:
+	case 32:
+		return "straightConnector1"
+	case 33:
+		return "bentConnector2"
+	case 34:
 		return "bentConnector3"
-	case 37, 38, 39:
+	case 35:
+		return "bentConnector4"
+	case 36:
+		return "bentConnector5"
+	case 37:
+		return "curvedConnector2"
+	case 38:
 		return "curvedConnector3"
+	case 39:
+		return "curvedConnector4"
+	case 40:
+		return "curvedConnector5"
+	case 41, 178:
+		return "callout1"
+	case 42:
+		return "callout2"
+	case 43:
+		return "callout3"
+	case 44, 179:
+		return "accentCallout1"
+	case 45:
+		return "accentCallout2"
+	case 46:
+		return "accentCallout3"
+	case 47, 180:
+		return "borderCallout1"
+	case 48:
+		return "borderCallout2"
+	case 49:
+		return "borderCallout3"
+	case 50, 181:
+		return "accentBorderCallout1"
+	case 51:
+		return "accentBorderCallout2"
+	case 52:
+		return "accentBorderCallout3"
+	case 53:
+		return "ribbon"
+	case 54:
+		return "ribbon2"
 	case 55:
 		return "chevron"
 	case 56:
 		return "pentagon"
+	case 57:
+		return "noSmoking"
 	case 58:
-		return "star4"
-	case 59:
 		return "star8"
-	case 61, 62:
+	case 59:
+		return "star16"
+	case 60:
+		return "star32"
+	case 61:
 		return "wedgeRectCallout"
+	case 62:
+		return "wedgeRoundRectCallout"
 	case 63:
 		return "wedgeEllipseCallout"
-	case 67:
+	case 64:
+		return "wave"
+	case 65:
+		return "foldedCorner"
+	case 66:
 		return "leftArrow"
+	case 67:
+		return "downArrow"
 	case 68:
 		return "upArrow"
 	case 69:
-		return "downArrow"
-	case 70:
 		return "leftRightArrow"
-	case 71:
+	case 70:
 		return "upDownArrow"
+	case 71:
+		return "irregularSeal1"
+	case 72:
+		return "irregularSeal2"
+	case 73:
+		return "lightningBolt"
 	case 74:
 		return "heart"
-	case 87, 88:
-		return "bracketPair"
-	case 89, 90:
-		return "bracePair"
+	case 76:
+		return "quadArrow"
+	case 77:
+		return "leftArrowCallout"
+	case 78:
+		return "rightArrowCallout"
+	case 79:
+		return "upArrowCallout"
+	case 80:
+		return "downArrowCallout"
+	case 81:
+		return "leftRightArrowCallout"
+	case 82:
+		return "upDownArrowCallout"
+	case 83:
+		return "quadArrowCallout"
+	case 84:
+		return "bevel"
+	case 85:
+		return "leftBracket"
+	case 86:
+		return "rightBracket"
+	case 87:
+		return "leftBrace"
+	case 88:
+		return "rightBrace"
+	case 89:
+		return "leftUpArrow"
+	case 90:
+		return "bentUpArrow"
+	case 91:
+		return "bentArrow"
+	case 92:
+		return "star24"
+	case 93:
+		return "stripedRightArrow"
 	case 94:
 		return "notchedRightArrow"
+	case 95:
+		return "blockArc"
+	case 96:
+		return "smileyFace"
+	case 97:
+		return "verticalScroll"
+	case 98:
+		return "horizontalScroll"
+	case 99, 100:
+		return "circularArrow"
+	case 101:
+		return "uturnArrow"
+	case 102:
+		return "curvedRightArrow"
+	case 103:
+		return "curvedLeftArrow"
+	case 104:
+		return "curvedUpArrow"
+	case 105:
+		return "curvedDownArrow"
+	case 106:
+		return "cloudCallout"
+	case 107:
+		return "ellipseRibbon"
+	case 108:
+		return "ellipseRibbon2"
 	case 109:
 		return "flowChartProcess"
 	case 110:
 		return "flowChartDecision"
 	case 111:
 		return "flowChartInputOutput"
+	case 112:
+		return "flowChartPredefinedProcess"
+	case 113:
+		return "flowChartInternalStorage"
 	case 114:
-		return "flowChartTerminator"
-	case 115:
 		return "flowChartDocument"
-	case 121:
+	case 115:
+		return "flowChartMultidocument"
+	case 116:
+		return "flowChartTerminator"
+	case 117:
 		return "flowChartPreparation"
+	case 118:
+		return "flowChartManualInput"
+	case 119:
+		return "flowChartManualOperation"
+	case 120:
+		return "flowChartConnector"
+	case 121:
+		return "flowChartPunchedCard"
+	case 122:
+		return "flowChartPunchedTape"
+	case 123:
+		return "flowChartSummingJunction"
+	case 124:
+		return "flowChartOr"
+	case 125:
+		return "flowChartCollate"
+	case 126:
+		return "flowChartSort"
+	case 127:
+		return "flowChartExtract"
+	case 128:
+		return "flowChartMerge"
+	case 129:
+		return "flowChartOfflineStorage"
+	case 130:
+		return "flowChartOnlineStorage"
+	case 131:
+		return "flowChartMagneticTape"
+	case 132:
+		return "flowChartMagneticDisk"
+	case 133:
+		return "flowChartMagneticDrum"
+	case 134:
+		return "flowChartDisplay"
+	case 135:
+		return "flowChartDelay"
+	case 176:
+		return "flowChartAlternateProcess"
+	case 177:
+		return "flowChartOffpageConnector"
+	case 182:
+		return "leftRightUpArrow"
+	case 183:
+		return "sun"
+	case 184:
+		return "moon"
+	case 185:
+		return "bracketPair"
+	case 186:
+		return "bracePair"
+	case 187:
+		return "star4"
+	case 188:
+		return "doubleWave"
+	case 189:
+		return "actionButtonBlank"
+	case 190:
+		return "actionButtonHome"
+	case 191:
+		return "actionButtonHelp"
+	case 192:
+		return "actionButtonInformation"
+	case 193:
+		return "actionButtonForwardNext"
+	case 194:
+		return "actionButtonBackPrevious"
+	case 195:
+		return "actionButtonEnd"
+	case 196:
+		return "actionButtonBeginning"
+	case 197:
+		return "actionButtonReturn"
+	case 198:
+		return "actionButtonDocument"
+	case 199:
+		return "actionButtonSound"
+	case 200:
+		return "actionButtonMovie"
 	default:
 		return "rect"
 	}

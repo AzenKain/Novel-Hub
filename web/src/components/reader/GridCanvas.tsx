@@ -7,6 +7,7 @@ import type {
   GridRow,
   GridStyle,
 } from "@/types";
+import { sanitizeSafeHref } from "@/utils/readerHtml";
 import {
   cellAddress,
   colToLetters,
@@ -17,6 +18,7 @@ import {
 const BASE_ROW_HEADER_WIDTH = 48;
 const BASE_COL_HEADER_HEIGHT = 28;
 const OVERSCAN_ROWS = 10;
+const OVERSCAN_COLS = 6;
 
 function parseInternalHref(hl: string): { sheetName: string | null; cellRef: string } {
   const raw = hl.slice(1).trim();
@@ -54,7 +56,9 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
+  const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportH, setViewportH] = useState(600);
+  const [viewportW, setViewportW] = useState(1000);
 
   const isDarkTheme =
     theme === "dark" ||
@@ -68,26 +72,20 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const updateHeight = () => {
+    const updateSize = () => {
       if (el.clientHeight > 0) {
         setViewportH(el.clientHeight);
       }
+      if (el.clientWidth > 0) {
+        setViewportW(el.clientWidth);
+      }
     };
-    updateHeight();
+    updateSize();
     if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(updateHeight);
+    const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-
-  // Reset scroll offsets cleanly when switching sheet or row window
-  useEffect(() => {
-    setScrollTop(0);
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = 0;
-      scrollRef.current.scrollLeft = 0;
-    }
-  }, [sheet.index, sheet.row_start]);
 
   const rowHeaderWidth = Math.round(BASE_ROW_HEADER_WIDTH * zoom);
   const colHeaderHeight = Math.round(BASE_COL_HEADER_HEIGHT * zoom);
@@ -125,17 +123,25 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
     if (freezeRowCount <= 0) {
       return { frozenRows: [] as GridRow[], bodyRows: rows };
     }
-    const frozen: GridRow[] = [];
+    const frozenMap = new Map<number, GridRow>();
+    if (sheet.frozen_rows) {
+      for (const fr of sheet.frozen_rows) {
+        if (fr.r < freezeRowCount) {
+          frozenMap.set(fr.r, fr);
+        }
+      }
+    }
     const body: GridRow[] = [];
     for (const r of rows) {
       if (r.r < freezeRowCount) {
-        frozen.push(r);
+        frozenMap.set(r.r, r);
       } else {
         body.push(r);
       }
     }
+    const frozen = Array.from(frozenMap.values()).sort((a, b) => a.r - b.r);
     return { frozenRows: frozen, bodyRows: body };
-  }, [rows, freezeRowCount]);
+  }, [rows, sheet.frozen_rows, freezeRowCount]);
 
   const rowHeightFor = (row: GridRow) => {
     if (row.hidden) return 0;
@@ -161,23 +167,6 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
         frozenHeightTotal: frozenSum,
       };
     }, [bodyRows, frozenRows, sheet.default_row_height_px, wrapText, zoom]);
-
-  // Scroll to row when search or keyboard navigation jumps
-  useEffect(() => {
-    if (!scrollToRowSignal || !scrollRef.current) return;
-    const bIdx = bodyIndexByRowNum.get(scrollToRowSignal.row);
-    if (bIdx === undefined) return;
-    const topPx = bodyOffsets[bIdx];
-    const bottomPx = bodyOffsets[bIdx + 1];
-    const el = scrollRef.current;
-    const effectiveH = el.clientHeight > 0 ? el.clientHeight : viewportH;
-    const frozenOffset = colHeaderHeight + frozenHeightTotal;
-    if (topPx < el.scrollTop) {
-      el.scrollTop = Math.max(0, topPx);
-    } else if (bottomPx + frozenOffset > el.scrollTop + effectiveH) {
-      el.scrollTop = Math.max(0, bottomPx + frozenOffset - effectiveH);
-    }
-  }, [scrollToRowSignal]);
 
   // Visible slice via binary search on scaled coordinates
   const { startBodyIdx, endBodyIdx } = useMemo(() => {
@@ -219,6 +208,127 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
     return out;
   }, [colCount, colWidths, rowHeaderWidth]);
 
+  const frozenColsWidth = useMemo(() => {
+    let sum = 0;
+    for (let c = 0; c < freezeColCount; c++) {
+      sum += colWidths[c] || 0;
+    }
+    return sum;
+  }, [colWidths, freezeColCount]);
+
+  // Visible non-frozen columns via binary search for horizontal virtualization
+  const { bodyStartCol, bodyEndCol, leftColSpacerW } = useMemo(() => {
+    if (freezeColCount >= colCount) {
+      return { bodyStartCol: colCount, bodyEndCol: colCount, leftColSpacerW: 0 };
+    }
+    const bodyBaseLeft = rowHeaderWidth + frozenColsWidth;
+    const visLeft = bodyBaseLeft + Math.max(0, scrollLeft);
+    const visRight = visLeft + Math.max(viewportW, 600);
+
+    let lo = freezeColCount;
+    let hi = colCount - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (colLeftOffsets[mid] + colWidths[mid] <= visLeft) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    const start = Math.max(freezeColCount, lo - OVERSCAN_COLS);
+
+    lo = start;
+    hi = colCount;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (colLeftOffsets[mid] < visRight) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    const end = Math.min(colCount, Math.max(start, lo + OVERSCAN_COLS));
+    const spacerW = Math.max(0, colLeftOffsets[start] - bodyBaseLeft);
+    return { bodyStartCol: start, bodyEndCol: end, leftColSpacerW: spacerW };
+  }, [
+    freezeColCount,
+    colCount,
+    colLeftOffsets,
+    colWidths,
+    rowHeaderWidth,
+    frozenColsWidth,
+    scrollLeft,
+    viewportW,
+  ]);
+
+  // Reset scroll offsets cleanly when switching sheet or row window unless a jump signal targets it
+  useEffect(() => {
+    if (
+      scrollToRowSignal &&
+      (scrollToRowSignal.sheetIndex === undefined ||
+        scrollToRowSignal.sheetIndex === sheet.index) &&
+      (bodyIndexByRowNum.has(scrollToRowSignal.row) ||
+        scrollToRowSignal.row < freezeRowCount)
+    ) {
+      return;
+    }
+    setScrollTop(0);
+    setScrollLeft(0);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+      scrollRef.current.scrollLeft = 0;
+    }
+  }, [sheet.index, sheet.row_start]);
+
+  // Scroll to cell/row when search, keyboard navigation, table jump, or internal link jumps
+  useEffect(() => {
+    if (!scrollToRowSignal || !scrollRef.current) return;
+    if (
+      scrollToRowSignal.sheetIndex !== undefined &&
+      scrollToRowSignal.sheetIndex !== sheet.index
+    ) {
+      return;
+    }
+    const el = scrollRef.current;
+    const bIdx = bodyIndexByRowNum.get(scrollToRowSignal.row);
+    if (bIdx !== undefined) {
+      const topPx = bodyOffsets[bIdx];
+      const bottomPx = bodyOffsets[bIdx + 1];
+      const effectiveH = el.clientHeight > 0 ? el.clientHeight : viewportH;
+      const frozenOffset = colHeaderHeight + frozenHeightTotal;
+      if (topPx < el.scrollTop) {
+        el.scrollTop = Math.max(0, topPx);
+      } else if (bottomPx + frozenOffset > el.scrollTop + effectiveH) {
+        el.scrollTop = Math.max(0, bottomPx + frozenOffset - effectiveH);
+      }
+      setScrollTop(el.scrollTop);
+    } else if (scrollToRowSignal.row < freezeRowCount) {
+      el.scrollTop = 0;
+      setScrollTop(0);
+    }
+
+    if (
+      scrollToRowSignal.col !== undefined &&
+      scrollToRowSignal.col >= freezeColCount &&
+      scrollToRowSignal.col < colCount
+    ) {
+      const targetCol = scrollToRowSignal.col;
+      const bodyBaseLeft = rowHeaderWidth + frozenColsWidth;
+      const colLeft = colLeftOffsets[targetCol] - bodyBaseLeft;
+      const colRight = colLeft + colWidths[targetCol];
+      const effBodyW = Math.max(
+        100,
+        (el.clientWidth > 0 ? el.clientWidth : viewportW) - bodyBaseLeft,
+      );
+      if (colLeft < el.scrollLeft) {
+        el.scrollLeft = Math.max(0, colLeft);
+      } else if (colRight > el.scrollLeft + effBodyW) {
+        el.scrollLeft = Math.max(0, colRight - effBodyW);
+      }
+      setScrollLeft(el.scrollLeft);
+    }
+  }, [scrollToRowSignal, sheet.index, sheet.row_start]);
+
   // Fast lookups for merges (when not sorted), cell data by `(r,c)`, and search matches
   const { masterMerges, coveredSet } = useMemo(() => {
     const masters = new Map<string, GridMerge>();
@@ -238,11 +348,19 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
 
   const rowByNum = useMemo(() => {
     const map = new Map<number, GridRow>();
+    if (sheet.carry_rows) {
+      for (const r of sheet.carry_rows) {
+        map.set(r.r, r);
+      }
+    }
+    for (const r of frozenRows) {
+      map.set(r.r, r);
+    }
     for (const r of rows) {
       map.set(r.r, r);
     }
     return map;
-  }, [rows]);
+  }, [sheet.carry_rows, frozenRows, rows]);
 
   const matchSet = useMemo(() => {
     const s = new Set<string>();
@@ -389,13 +507,13 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
           ...extraStyle,
         }}
       >
-        {cell?.hl ? (
-          cell.hl.startsWith("#") ? (
+        {cell?.hl && sanitizeSafeHref(cell.hl) ? (
+          cell.hl.trim().startsWith("#") ? (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                const parsed = parseInternalHref(cell.hl!);
+                const parsed = parseInternalHref(cell.hl!.trim());
                 onNavigateInternalLink?.(parsed.sheetName, parsed.cellRef);
               }}
               className="inline-flex items-center gap-1 underline text-emerald-600 dark:text-emerald-400 hover:opacity-80 truncate text-left"
@@ -404,7 +522,7 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
             </button>
           ) : (
             <a
-              href={cell.hl}
+              href={sanitizeSafeHref(cell.hl)}
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => e.stopPropagation()}
@@ -435,12 +553,70 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
     );
   };
 
+  const renderRowColCell = (
+    rowNum: number,
+    h: number,
+    cellMap: Map<number, GridCell>,
+    isFrozenRow: boolean,
+    cIdx: number,
+  ) => {
+    const cw = colWidths[cIdx];
+    if (!cw || cw <= 0) return null;
+    const key = `${rowNum}:${cIdx}`;
+    if (coveredSet.has(key) && !masterMerges.has(key)) {
+      return (
+        <div
+          key={cIdx}
+          style={{ width: cw, height: h, flexShrink: 0 }}
+          aria-hidden="true"
+        />
+      );
+    }
+    // Body merges are painted unclipped in the dedicated merge overlay layer.
+    if (!isFrozenRow && masterMerges.has(key)) {
+      return (
+        <div
+          key={cIdx}
+          style={{ width: cw, height: h, flexShrink: 0 }}
+          aria-hidden="true"
+        />
+      );
+    }
+
+    const cell = cellMap.get(cIdx);
+    const st =
+      cell?.s !== undefined && cell.s >= 0 && cell.s < styles.length
+        ? styles[cell.s]
+        : undefined;
+    const isFrozenCol = cIdx < freezeColCount;
+    return renderCellContent(
+      rowNum,
+      cIdx,
+      cell,
+      st,
+      cw,
+      h,
+      isFrozenRow || isFrozenCol,
+      isFrozenCol ? colLeftOffsets[cIdx] : undefined,
+      isFrozenCol ? 8 : 1,
+    );
+  };
+
   const renderRowElement = (row: GridRow, topOffset: number, isFrozenRow: boolean) => {
     const h = rowHeightFor(row);
     if (h <= 0) return null;
     const cellMap = new Map<number, GridCell>();
     for (const cell of row.cells) {
       cellMap.set(cell.c, cell);
+    }
+
+    const frozenCells: React.ReactNode[] = [];
+    for (let cIdx = 0; cIdx < freezeColCount; cIdx++) {
+      frozenCells.push(renderRowColCell(row.r, h, cellMap, isFrozenRow, cIdx));
+    }
+    const bodyCells: React.ReactNode[] = [];
+    for (let cIdx = bodyStartCol; cIdx < bodyEndCol; cIdx++) {
+      bodyCells.push(renderRowColCell(row.r, h, cellMap, isFrozenRow, cIdx));
     }
 
     return (
@@ -469,47 +645,11 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
           {row.r + 1}
         </div>
 
-        {colWidths.map((cw, cIdx) => {
-          if (cw <= 0) return null;
-          const key = `${row.r}:${cIdx}`;
-          if (coveredSet.has(key) && !masterMerges.has(key)) {
-            return (
-              <div
-                key={cIdx}
-                style={{ width: cw, height: h, flexShrink: 0 }}
-                aria-hidden="true"
-              />
-            );
-          }
-          // Body merges are painted unclipped in the dedicated merge overlay layer.
-          if (!isFrozenRow && masterMerges.has(key)) {
-            return (
-              <div
-                key={cIdx}
-                style={{ width: cw, height: h, flexShrink: 0 }}
-                aria-hidden="true"
-              />
-            );
-          }
-
-          const cell = cellMap.get(cIdx);
-          const st =
-            cell?.s !== undefined && cell.s >= 0 && cell.s < styles.length
-              ? styles[cell.s]
-              : undefined;
-          const isFrozenCol = cIdx < freezeColCount;
-          return renderCellContent(
-            row.r,
-            cIdx,
-            cell,
-            st,
-            cw,
-            h,
-            isFrozenRow || isFrozenCol,
-            isFrozenCol ? colLeftOffsets[cIdx] : undefined,
-            isFrozenCol ? 8 : 1,
-          );
-        })}
+        {frozenCells}
+        {leftColSpacerW > 0 && (
+          <div style={{ width: leftColSpacerW, height: h, flexShrink: 0 }} aria-hidden="true" />
+        )}
+        {bodyCells}
       </div>
     );
   };
@@ -535,8 +675,18 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
     for (const m of sheet.merges) {
       if (m.r1 < freezeRowCount) continue; // Frozen header merges render inside frozen band
       if (m.r2 < visMinRow || m.r1 > visMaxRow) continue;
-      const startBi = bodyIndexByRowNum.get(m.r1);
-      if (startBi === undefined) continue;
+      if (m.c1 >= freezeColCount && (m.c2 < bodyStartCol || m.c1 >= bodyEndCol)) {
+        continue;
+      }
+
+      let startBi = bodyIndexByRowNum.get(m.r1);
+      let firstVisibleRowNum = m.r1;
+      if (startBi === undefined) {
+        if (m.r1 >= bodyRows[0].r) continue;
+        startBi = bodyRows.findIndex((br) => br.r >= m.r1 && br.r <= m.r2);
+        if (startBi === -1) continue;
+        firstVisibleRowNum = bodyRows[startBi].r;
+      }
 
       let width = 0;
       for (let mc = m.c1; mc <= m.c2 && mc < colWidths.length; mc++) {
@@ -545,7 +695,7 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
       if (width <= 0) continue;
 
       let height = 0;
-      for (let mr = m.r1; mr <= m.r2; mr++) {
+      for (let mr = firstVisibleRowNum; mr <= m.r2; mr++) {
         const r = rowByNum.get(mr);
         height += r ? rowHeightFor(r) : Math.round((sheet.default_row_height_px || 22) * zoom);
       }
@@ -576,6 +726,9 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
     startBodyIdx,
     endBodyIdx,
     freezeRowCount,
+    freezeColCount,
+    bodyStartCol,
+    bodyEndCol,
     bodyIndexByRowNum,
     bodyOffsets,
     colWidths,
@@ -587,7 +740,7 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
     zoom,
   ]);
 
-  if (rows.length === 0) {
+  if (rows.length === 0 && frozenRows.length === 0) {
     return (
       <div className="flex-1 flex items-center justify-center text-sm opacity-60 p-8">
         {t("reader.grid.empty_sheet", "This worksheet is empty.")}
@@ -597,6 +750,68 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
 
   let frozenTopAcc = colHeaderHeight;
 
+  const renderColumnHeader = (cIdx: number) => {
+    const cw = colWidths[cIdx];
+    if (!cw || cw <= 0) return null;
+    const sorted = sortState?.col === cIdx ? sortState.direction : null;
+    const isFrozenCol = cIdx < freezeColCount;
+    return (
+      <div
+        key={cIdx}
+        role="columnheader"
+        style={{
+          width: cw,
+          height: colHeaderHeight,
+          left: isFrozenCol ? colLeftOffsets[cIdx] : undefined,
+          borderColor: gridBorderColor,
+          zIndex: isFrozenCol ? 32 : 1,
+        }}
+        className={`relative shrink-0 border-r flex items-center justify-center text-[11px] font-semibold group ${
+          isFrozenCol ? "sticky" : ""
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => onToggleSort(cIdx)}
+          title={
+            sorted === "asc"
+              ? t("reader.grid.sort_desc", "Sort descending")
+              : sorted === "desc"
+                ? t("reader.grid.clear_sort", "Clear sort")
+                : t("reader.grid.sort_asc", "Sort ascending")
+          }
+          className="w-full h-full px-2 flex items-center justify-center gap-1 hover:bg-black/5 dark:hover:bg-white/10"
+        >
+          <span>{colToLetters(cIdx)}</span>
+          {sorted === "asc" ? (
+            <ArrowUp className="w-3 h-3 text-emerald-600" />
+          ) : sorted === "desc" ? (
+            <ArrowDown className="w-3 h-3 text-emerald-600" />
+          ) : (
+            <ArrowUpDown className="w-2.5 h-2.5 opacity-0 group-hover:opacity-45 transition-opacity" />
+          )}
+        </button>
+        <div
+          role="separator"
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            startResize(cIdx, e.clientX);
+          }}
+          className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-emerald-500/60"
+        />
+      </div>
+    );
+  };
+
+  const frozenHeaders: React.ReactNode[] = [];
+  for (let cIdx = 0; cIdx < freezeColCount; cIdx++) {
+    frozenHeaders.push(renderColumnHeader(cIdx));
+  }
+  const bodyHeaders: React.ReactNode[] = [];
+  for (let cIdx = bodyStartCol; cIdx < bodyEndCol; cIdx++) {
+    bodyHeaders.push(renderColumnHeader(cIdx));
+  }
+
   return (
     <div
       ref={scrollRef}
@@ -604,7 +819,10 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
       aria-label={sheet.name}
       aria-rowcount={rows.length}
       aria-colcount={colCount}
-      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      onScroll={(e) => {
+        setScrollTop(e.currentTarget.scrollTop);
+        setScrollLeft(e.currentTarget.scrollLeft);
+      }}
       className="grid-reader-canvas flex-1 overflow-auto relative select-none focus:outline-none"
     >
       <div
@@ -633,57 +851,11 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
               zIndex: 35,
             }}
           />
-          {colWidths.map((cw, cIdx) => {
-            if (cw <= 0) return null;
-            const sorted = sortState?.col === cIdx ? sortState.direction : null;
-            const isFrozenCol = cIdx < freezeColCount;
-            return (
-              <div
-                key={cIdx}
-                role="columnheader"
-                style={{
-                  width: cw,
-                  height: colHeaderHeight,
-                  left: isFrozenCol ? colLeftOffsets[cIdx] : undefined,
-                  borderColor: gridBorderColor,
-                  zIndex: isFrozenCol ? 32 : 1,
-                }}
-                className={`relative shrink-0 border-r flex items-center justify-center text-[11px] font-semibold group ${
-                  isFrozenCol ? "sticky" : ""
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => onToggleSort(cIdx)}
-                  title={
-                    sorted === "asc"
-                      ? t("reader.grid.sort_desc", "Sort descending")
-                      : sorted === "desc"
-                        ? t("reader.grid.clear_sort", "Clear sort")
-                        : t("reader.grid.sort_asc", "Sort ascending")
-                  }
-                  className="w-full h-full px-2 flex items-center justify-center gap-1 hover:bg-black/5 dark:hover:bg-white/10"
-                >
-                  <span>{colToLetters(cIdx)}</span>
-                  {sorted === "asc" ? (
-                    <ArrowUp className="w-3 h-3 text-emerald-600" />
-                  ) : sorted === "desc" ? (
-                    <ArrowDown className="w-3 h-3 text-emerald-600" />
-                  ) : (
-                    <ArrowUpDown className="w-2.5 h-2.5 opacity-0 group-hover:opacity-45 transition-opacity" />
-                  )}
-                </button>
-                <div
-                  role="separator"
-                  onMouseDown={(e) => {
-                    e.stopPropagation();
-                    startResize(cIdx, e.clientX);
-                  }}
-                  className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-emerald-500/60"
-                />
-              </div>
-            );
-          })}
+          {frozenHeaders}
+          {leftColSpacerW > 0 && (
+            <div style={{ width: leftColSpacerW, height: colHeaderHeight, flexShrink: 0 }} aria-hidden="true" />
+          )}
+          {bodyHeaders}
         </div>
 
         {/* Sticky Frozen Header Rows */}

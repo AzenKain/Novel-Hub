@@ -11,6 +11,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 var (
@@ -31,6 +35,7 @@ const (
 	cryptRC4
 	cryptAES128
 	cryptAES256
+	cryptUnsupported
 )
 
 type securityHandler struct {
@@ -61,8 +66,8 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 
 	v, _ := AsInt(resolveObj(enc.Get("V")))
 	r, _ := AsInt(resolveObj(enc.Get("R")))
-	lengthBits, ok := AsInt(resolveObj(enc.Get("Length")))
-	if !ok || lengthBits <= 0 {
+	lengthBits, hasLength := AsInt(resolveObj(enc.Get("Length")))
+	if !hasLength || lengthBits <= 0 {
 		if v <= 1 {
 			lengthBits = 40
 		} else {
@@ -100,8 +105,32 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 
 	switch {
 	case v == 1 || v == 2 || v == 4:
-		sh.cfMethods, sh.stmMethod, sh.strMethod = resolveCryptFilters(doc, enc, int(v))
+		cfRes, err := resolveCryptFilters(doc, enc, int(v))
+		if err != nil {
+			return nil, err
+		}
+		sh.cfMethods = cfRes.methods
+		sh.stmMethod = cfRes.stmMethod
+		sh.strMethod = cfRes.strMethod
+		if v == 4 && !hasLength {
+			if cfRes.strKeyLen > 0 {
+				keyLen = cfRes.strKeyLen
+			} else if cfRes.stmKeyLen > 0 {
+				keyLen = cfRes.stmKeyLen
+			}
+		}
 		key, ok := authenticateLegacy(password, oBytes, uBytes, int32(pVal), fileID, int(r), keyLen, encryptMetadata)
+		if !ok && v == 4 && hasLength {
+			// Fallback: honor /CF/<name>/Length when it differs from top-level /Length.
+			for _, cfLen := range []int{cfRes.strKeyLen, cfRes.stmKeyLen} {
+				if cfLen > 0 && cfLen != keyLen {
+					if k2, ok2 := authenticateLegacy(password, oBytes, uBytes, int32(pVal), fileID, int(r), cfLen, encryptMetadata); ok2 {
+						key, ok = k2, true
+						break
+					}
+				}
+			}
+		}
 		if !ok && int(r) >= 4 && !encryptMetadata {
 			// Quirk retry: some generators hash without 0xFFFFFFFF even when /EncryptMetadata is false.
 			key, ok = authenticateLegacy(password, oBytes, uBytes, int32(pVal), fileID, int(r), keyLen, true)
@@ -113,7 +142,13 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 		return sh, nil
 
 	case v == 5 && (r == 5 || r == 6):
-		sh.cfMethods, sh.stmMethod, sh.strMethod = resolveCryptFilters(doc, enc, int(v))
+		cfRes, err := resolveCryptFilters(doc, enc, int(v))
+		if err != nil {
+			return nil, err
+		}
+		sh.cfMethods = cfRes.methods
+		sh.stmMethod = cfRes.stmMethod
+		sh.strMethod = cfRes.strMethod
 		ueBytes, _ := AsString(resolveObj(enc.Get("UE")))
 		oeBytes, _ := AsString(resolveObj(enc.Get("OE")))
 		key, ok := deriveKeyV5(password, int(r), uBytes, ueBytes, oBytes, oeBytes)
@@ -128,9 +163,18 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 	}
 }
 
-func resolveCryptFilters(doc *Document, enc Dict, v int) (map[string]cryptMethod, cryptMethod, cryptMethod) {
+type resolvedCryptFilters struct {
+	methods   map[string]cryptMethod
+	keyLens   map[string]int
+	stmMethod cryptMethod
+	strMethod cryptMethod
+	stmKeyLen int
+	strKeyLen int
+}
+
+func resolveCryptFilters(doc *Document, enc Dict, v int) (resolvedCryptFilters, error) {
 	if v < 4 {
-		return nil, cryptRC4, cryptRC4
+		return resolvedCryptFilters{stmMethod: cryptRC4, strMethod: cryptRC4}, nil
 	}
 	resolveObj := func(obj Object) Object {
 		if doc != nil {
@@ -142,6 +186,7 @@ func resolveCryptFilters(doc *Document, enc Dict, v int) (map[string]cryptMethod
 	methods := map[string]cryptMethod{
 		"Identity": cryptNone,
 	}
+	keyLens := make(map[string]int)
 	if cfDict, ok := AsDict(resolveObj(enc.Get("CF"))); ok && cfDict != nil {
 		for k, val := range cfDict {
 			if cfd, ok := AsDict(resolveObj(val)); ok && cfd != nil {
@@ -156,7 +201,14 @@ func resolveCryptFilters(doc *Document, enc Dict, v int) (map[string]cryptMethod
 				case "AESV3":
 					methods[string(k)] = cryptAES256
 				default:
-					methods[string(k)] = cryptNone
+					methods[string(k)] = cryptUnsupported
+				}
+				if cfLen, ok := AsInt(resolveObj(cfd.Get("Length"))); ok && cfLen > 0 {
+					if cfLen >= 5 && cfLen <= 16 {
+						keyLens[string(k)] = int(cfLen)
+					} else if cfLen >= 40 && cfLen <= 128 && cfLen%8 == 0 {
+						keyLens[string(k)] = int(cfLen / 8)
+					}
 				}
 			}
 		}
@@ -166,35 +218,90 @@ func resolveCryptFilters(doc *Document, enc Dict, v int) (map[string]cryptMethod
 	if v == 5 {
 		defaultMethod = cryptAES256
 	}
-	lookup := func(key Name) cryptMethod {
+	lookup := func(key Name) (cryptMethod, int, error) {
 		name, ok := AsName(resolveObj(enc.Get(key)))
 		if !ok || name == "" {
 			if v == 5 {
-				return cryptAES256
+				return cryptAES256, 32, nil
 			}
-			return cryptNone // ISO 32000-1 §7.6.1: default for /StmF and /StrF is Identity
+			return cryptNone, 0, nil // ISO 32000-1 §7.6.1: default for /StmF and /StrF is Identity
 		}
 		if name == "Identity" {
-			return cryptNone
+			return cryptNone, 0, nil
 		}
 		if m, exists := methods[name]; exists {
-			return m
+			if m == cryptUnsupported {
+				return 0, 0, fmt.Errorf("%w: unsupported /%s crypt filter %q", ErrEncryptedPDF, key, name)
+			}
+			return m, keyLens[name], nil
 		}
-		return defaultMethod
+		return defaultMethod, 0, nil
 	}
 
-	return methods, lookup("StmF"), lookup("StrF")
+	stmM, stmKL, err := lookup("StmF")
+	if err != nil {
+		return resolvedCryptFilters{}, err
+	}
+	strM, strKL, err := lookup("StrF")
+	if err != nil {
+		return resolvedCryptFilters{}, err
+	}
+	return resolvedCryptFilters{
+		methods:   methods,
+		keyLens:   keyLens,
+		stmMethod: stmM,
+		strMethod: strM,
+		stmKeyLen: stmKL,
+		strKeyLen: strKL,
+	}, nil
 }
 
 func authenticateLegacy(password string, oBytes, uBytes []byte, pVal int32, fileID []byte, r, keyLen int, encryptMetadata bool) ([]byte, bool) {
-	if key, ok := deriveKeyLegacy(password, oBytes, uBytes, pVal, fileID, r, keyLen, encryptMetadata); ok {
-		return key, true
+	pdfDocRaw := encodePDFDocPassword(password)
+	candidates := [][]byte{pdfDocRaw}
+	rawUTF8 := []byte(password)
+	if !bytes.Equal(rawUTF8, pdfDocRaw) {
+		candidates = append(candidates, rawUTF8)
 	}
-	return deriveKeyLegacyOwner(password, oBytes, uBytes, pVal, fileID, r, keyLen, encryptMetadata)
+	for _, cand := range candidates {
+		padded := padPasswordBytes(cand)
+		if key, ok := deriveKeyLegacyWithPadded(padded, oBytes, uBytes, pVal, fileID, r, keyLen, encryptMetadata); ok {
+			return key, true
+		}
+	}
+	for _, cand := range candidates {
+		if key, ok := deriveKeyLegacyOwnerBytes(cand, oBytes, uBytes, pVal, fileID, r, keyLen, encryptMetadata); ok {
+			return key, true
+		}
+	}
+	return nil, false
 }
 
-func padPassword(password string) []byte {
-	raw := []byte(password)
+var pdfDocReverse = func() map[rune]byte {
+	m := make(map[rune]byte, 256)
+	for b, r := range pdfDocEncoding {
+		if r != 0 {
+			m[r] = byte(b)
+		}
+	}
+	return m
+}()
+
+func encodePDFDocPassword(password string) []byte {
+	out := make([]byte, 0, len(password))
+	for _, r := range password {
+		if r == '\uFFFD' {
+			out = append(out, 0x9F)
+			continue
+		}
+		if b, ok := pdfDocReverse[r]; ok {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+func padPasswordBytes(raw []byte) []byte {
 	out := make([]byte, 32)
 	if len(raw) >= 32 {
 		copy(out, raw[:32])
@@ -205,20 +312,20 @@ func padPassword(password string) []byte {
 	return out
 }
 
-func deriveKeyLegacy(password string, oBytes, uBytes []byte, pVal int32, fileID []byte, r, keyLen int, encryptMetadata bool) ([]byte, bool) {
-	return deriveKeyLegacyWithPadded(padPassword(password), oBytes, uBytes, pVal, fileID, r, keyLen, encryptMetadata)
+func padPassword(password string) []byte {
+	return padPasswordBytes([]byte(password))
 }
 
-// deriveKeyLegacyOwner authenticates an R2-R4 Owner password using Algorithm 3 (reverse owner hash + decrypt /O) then Algorithm 2/4/5.
-func deriveKeyLegacyOwner(ownerPassword string, oBytes, uBytes []byte, pVal int32, fileID []byte, r, keyLen int, encryptMetadata bool) ([]byte, bool) {
+// deriveKeyLegacyOwnerBytes authenticates an R2-R4 Owner password using Algorithm 3 then Algorithm 2/4/5.
+func deriveKeyLegacyOwnerBytes(ownerRaw, oBytes, uBytes []byte, pVal int32, fileID []byte, r, keyLen int, encryptMetadata bool) ([]byte, bool) {
 	if len(oBytes) < 32 || len(uBytes) < 32 || keyLen <= 0 || keyLen > 16 {
 		return nil, false
 	}
-	sum := md5.Sum(padPassword(ownerPassword))
+	sum := md5.Sum(padPasswordBytes(ownerRaw))
 	ownerKey := sum[:]
 	if r >= 3 {
 		for i := 0; i < 50; i++ {
-			s := md5.Sum(ownerKey)
+			s := md5.Sum(ownerKey[:keyLen])
 			ownerKey = s[:]
 		}
 	}
@@ -298,11 +405,50 @@ func deriveKeyLegacyWithPadded(padded, oBytes, uBytes []byte, pVal int32, fileID
 	return fileKey, bytes.Equal(buf, uBytes[:16])
 }
 
-func deriveKeyV5(password string, r int, uBytes, ueBytes, oBytes, oeBytes []byte) ([]byte, bool) {
-	pw := []byte(password)
-	if len(pw) > 127 {
-		pw = pw[:127]
+func saslPrepPassword(pw string) []byte {
+	// RFC 4013 SASLprep (used by ISO 32000-2 §7.6.4.3.4 Algorithm 2.A/2.B):
+	// map B.1 commonly-mapped-to-nothing codepoints out and non-ASCII spaces (C.1.2) to ' ', then NFKC.
+	var b strings.Builder
+	b.Grow(len(pw))
+	for _, r := range pw {
+		switch r {
+		case 0x00AD, 0x034F, 0x1806, 0x180B, 0x180C, 0x180D, 0x200B, 0x200C, 0x200D, 0x2060,
+			0xFE00, 0xFE01, 0xFE02, 0xFE03, 0xFE04, 0xFE05, 0xFE06, 0xFE07,
+			0xFE08, 0xFE09, 0xFE0A, 0xFE0B, 0xFE0C, 0xFE0D, 0xFE0E, 0xFE0F, 0xFEFF:
+			continue
+		}
+		if unicode.IsSpace(r) && r > 0x7F {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
 	}
+	prepped := []byte(norm.NFKC.String(b.String()))
+	if len(prepped) > 127 {
+		prepped = prepped[:127]
+	}
+	return prepped
+}
+
+func deriveKeyV5(password string, r int, uBytes, ueBytes, oBytes, oeBytes []byte) ([]byte, bool) {
+	prepped := saslPrepPassword(password)
+	candidates := [][]byte{prepped}
+	raw := []byte(password)
+	if len(raw) > 127 {
+		raw = raw[:127]
+	}
+	if !bytes.Equal(raw, prepped) {
+		candidates = append(candidates, raw)
+	}
+	for _, pw := range candidates {
+		if key, ok := deriveKeyV5WithBytes(pw, r, uBytes, ueBytes, oBytes, oeBytes); ok {
+			return key, true
+		}
+	}
+	return nil, false
+}
+
+func deriveKeyV5WithBytes(pw []byte, r int, uBytes, ueBytes, oBytes, oeBytes []byte) ([]byte, bool) {
 
 	// Try User password first
 	if len(uBytes) >= 48 && len(ueBytes) >= 32 {
@@ -525,23 +671,27 @@ func (s *securityHandler) streamMethod(dict Dict) cryptMethod {
 	return method
 }
 
-func (s *securityHandler) decryptObject(obj Object, objNum, gen, depth int) Object {
+func (s *securityHandler) decryptObject(obj Object, objNum, gen, depth int) (Object, error) {
 	if s == nil || objNum == s.encryptObjNum || depth > 64 {
-		return obj
+		return obj, nil
 	}
 	switch v := obj.(type) {
 	case String:
 		dec, err := s.decryptBytes(v.Bytes, objNum, gen, s.strMethod)
-		if err == nil {
-			return String{Bytes: dec, IsHex: v.IsHex}
+		if err != nil {
+			return nil, err
 		}
-		return v
+		return String{Bytes: dec, IsHex: v.IsHex}, nil
 	case Array:
 		out := make(Array, len(v))
 		for i, item := range v {
-			out[i] = s.decryptObject(item, objNum, gen, depth+1)
+			decItem, err := s.decryptObject(item, objNum, gen, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = decItem
 		}
-		return out
+		return out, nil
 	case Dict:
 		isSig := false
 		if tp, ok := v.GetName("Type"); ok && tp == "Sig" {
@@ -554,26 +704,39 @@ func (s *securityHandler) decryptObject(obj Object, objNum, gen, depth int) Obje
 				out[k] = val
 				continue
 			}
-			out[k] = s.decryptObject(val, objNum, gen, depth+1)
+			decVal, err := s.decryptObject(val, objNum, gen, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = decVal
 		}
-		return out
+		return out, nil
 	case *Stream:
 		if v == nil {
-			return v
+			return v, nil
 		}
-		decDict := s.decryptObject(v.Dict, objNum, gen, depth+1).(Dict)
+		decDictObj, err := s.decryptObject(v.Dict, objNum, gen, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		decDict := decDictObj.(Dict)
 		tp, _ := decDict.GetName("Type")
 		// Never decrypt /Type /XRef streams, and honor /EncryptMetadata false for /Type /Metadata streams.
 		skipRaw := tp == "XRef" || (tp == "Metadata" && !s.encryptMetadata)
 		raw := v.Raw
 		if !skipRaw {
 			method := s.streamMethod(decDict)
-			if dec, err := s.decryptBytes(v.Raw, objNum, gen, method); err == nil {
-				raw = dec
+			if method == cryptUnsupported {
+				return nil, fmt.Errorf("%w: unsupported stream crypt filter", ErrEncryptedPDF)
 			}
+			dec, err := s.decryptBytes(v.Raw, objNum, gen, method)
+			if err != nil {
+				return nil, err
+			}
+			raw = dec
 		}
-		return &Stream{Dict: decDict, Raw: raw, Obj: v.Obj}
+		return &Stream{Dict: decDict, Raw: raw, Obj: v.Obj}, nil
 	default:
-		return obj
+		return obj, nil
 	}
 }

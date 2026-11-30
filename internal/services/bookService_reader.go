@@ -16,6 +16,7 @@ import (
 	"novelhub/pkg/constants"
 	"novelhub/pkg/deckdoc"
 	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/ebookparse/archivebook"
 	"novelhub/pkg/griddoc"
 	"novelhub/pkg/jsonx"
 
@@ -29,7 +30,17 @@ func (s *bookService) GetPresentationDeck(ctx context.Context, bookID string, fi
 	}
 
 	buildDTO := func() (*response.DeckDocumentResponse, error) {
-		deck, parseErr := deckdoc.Open(file.Path)
+		var deck *deckdoc.Deck
+		var parseErr error
+		if strings.EqualFold(file.Format, "zip") {
+			name, _, data, uerr := archivebook.ReadPrimaryEntryBytes(file.Path)
+			if uerr != nil {
+				return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to extract zipped presentation: "+uerr.Error())
+			}
+			deck, parseErr = deckdoc.ParseBytes(data, name)
+		} else {
+			deck, parseErr = deckdoc.Open(file.Path)
+		}
 		if parseErr != nil {
 			return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to parse presentation: "+parseErr.Error())
 		}
@@ -82,33 +93,65 @@ func (s *bookService) GetSpreadsheet(ctx context.Context, bookID string, fileID 
 
 	buildDTO := func() (*response.GridDocumentResponse, error) {
 		wbKey := bookID + "|" + file.ID + "|" + strconv.FormatInt(file.ModTime.UnixNano(), 10)
-		var wb *griddoc.Workbook
-		s.gridWbMu.Lock()
-		for i, entry := range s.gridWbLRU {
-			if entry.key == wbKey {
-				wb = entry.wb
-				if i > 0 {
-					copy(s.gridWbLRU[1:i+1], s.gridWbLRU[0:i])
-					s.gridWbLRU[0] = entry
+		lookupGridLRU := func() *griddoc.Workbook {
+			s.gridWbMu.Lock()
+			defer s.gridWbMu.Unlock()
+			for i, entry := range s.gridWbLRU {
+				if entry.key == wbKey {
+					if i > 0 {
+						copy(s.gridWbLRU[1:i+1], s.gridWbLRU[0:i])
+						s.gridWbLRU[0] = entry
+					}
+					return entry.wb
 				}
-				break
 			}
+			return nil
 		}
-		s.gridWbMu.Unlock()
 
+		wb := lookupGridLRU()
 		if wb == nil {
-			var parseErr error
-			wb, parseErr = griddoc.Open(file.Path)
+			v, parseErr, _ := s.gridWbSFG.Do(wbKey, func() (any, error) {
+				if cached := lookupGridLRU(); cached != nil {
+					return cached, nil
+				}
+				var parsed *griddoc.Workbook
+				var err error
+				if strings.EqualFold(file.Format, "zip") {
+					name, _, data, uerr := archivebook.ReadPrimaryEntryBytes(file.Path)
+					if uerr != nil {
+						return nil, uerr
+					}
+					parsed, err = griddoc.ParseBytes(data, name)
+				} else {
+					parsed, err = griddoc.Open(file.Path)
+				}
+				if err != nil {
+					return nil, err
+				}
+				// ToRenderDTO only emits asset URLs; drop embedded asset blobs to keep LRU memory bounded.
+				parsed.Assets = nil
+
+				s.gridWbMu.Lock()
+				const maxCachedWorkbooks = 4
+				filtered := make([]cachedGridWorkbook, 0, len(s.gridWbLRU)+1)
+				filtered = append(filtered, cachedGridWorkbook{key: wbKey, wb: parsed})
+				for _, entry := range s.gridWbLRU {
+					if entry.key == wbKey {
+						continue
+					}
+					filtered = append(filtered, entry)
+					if len(filtered) >= maxCachedWorkbooks {
+						break
+					}
+				}
+				s.gridWbLRU = filtered
+				s.gridWbMu.Unlock()
+				return parsed, nil
+			})
 			if parseErr != nil {
 				return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to parse spreadsheet: "+parseErr.Error())
 			}
-			s.gridWbMu.Lock()
-			const maxCachedWorkbooks = 4
-			s.gridWbLRU = append([]cachedGridWorkbook{{key: wbKey, wb: wb}}, s.gridWbLRU...)
-			if len(s.gridWbLRU) > maxCachedWorkbooks {
-				s.gridWbLRU = s.gridWbLRU[:maxCachedWorkbooks]
-			}
-			s.gridWbMu.Unlock()
+			wb = v.(*griddoc.Workbook)
 		}
 
 		assetPrefix := `/api/v1/reader/` + url.PathEscape(bookID) + `/asset`

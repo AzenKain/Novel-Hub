@@ -118,10 +118,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       password: submittedPassword,
     });
 
+    const destroyPdfDocument = (doc: PDFDocumentProxy | null | undefined) => {
+      if (!doc) return;
+      const destroyable = doc as PDFDocumentProxy & { destroy?: () => Promise<void> };
+      void (destroyable.destroy ? destroyable.destroy() : doc.cleanup?.());
+    };
+
     loadingTask.promise
       .then(async (doc) => {
         if (cancelled) {
-          void doc.cleanup?.();
+          destroyPdfDocument(doc);
           return;
         }
         activeDoc = doc;
@@ -158,10 +164,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
     return () => {
       cancelled = true;
+      setPdfDoc(null);
       void loadingTask.destroy?.();
-      void activeDoc?.cleanup?.();
+      destroyPdfDocument(activeDoc);
     };
   }, [url, submittedPassword, reloadToken]);
+
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
+
+  useEffect(() => {
+    const dims = pageDimsMap[currentPage];
+    if (dims) {
+      setBaseDims(dims);
+    }
+  }, [currentPage, pageDimsMap]);
 
   const activeScale = useMemo(() => {
     if (fitMode === "custom") {
@@ -186,11 +203,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         if (cur && cur.width === width && cur.height === height) return prev;
         return { ...prev, [pNum]: { width, height } };
       });
-      if (pNum === currentPage) {
+      if (pNum === currentPageRef.current) {
         setBaseDims({ width, height });
       }
     },
-    [currentPage],
+    [],
   );
 
   // Sync page changes with 1.2s debounce + flush on unmount.
@@ -234,7 +251,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       if (viewMode === "scroll") {
         const node = pageRefs.current.get(clamped);
         if (node) {
-          node.scrollIntoView({ behavior: "smooth", block: "start" });
+          node.scrollIntoView?.({ behavior: "smooth", block: "start" });
         } else {
           pendingScrollPageRef.current = clamped;
         }
@@ -261,7 +278,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const target = pendingScrollPageRef.current;
     pendingScrollPageRef.current = null;
     requestAnimationFrame(() => {
-      pageRefs.current.get(target)?.scrollIntoView({ behavior: "auto", block: "start" });
+      pageRefs.current.get(target)?.scrollIntoView?.({ behavior: "auto", block: "start" });
     });
   }, [viewMode, totalPages, pdfDoc]);
 

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,9 +15,21 @@ var ole2Signature = []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
 // Open reads and auto-detects a spreadsheet file across XLSX/XLSM/XLTX/XLTM, XLSB, XLS/XLT,
 // ODS/OTS/FODS, CSV/TSV/TAB, and SYLK (.slk/.sylk).
 func Open(filePath string) (*Workbook, error) {
-	data, err := os.ReadFile(filePath)
+	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("read spreadsheet %q: %w", filePath, err)
+	}
+	defer f.Close()
+
+	if stat, serr := f.Stat(); serr == nil && stat.Size() > MaxTotalDecompressedBytes {
+		return nil, fmt.Errorf("spreadsheet %q exceeds maximum file size (%d bytes)", filePath, MaxTotalDecompressedBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxTotalDecompressedBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read spreadsheet %q: %w", filePath, err)
+	}
+	if len(data) > MaxTotalDecompressedBytes {
+		return nil, fmt.Errorf("spreadsheet %q exceeds maximum file size (%d bytes)", filePath, MaxTotalDecompressedBytes)
 	}
 	return ParseBytes(data, filePath)
 }
@@ -80,6 +93,9 @@ func ParseBytes(data []byte, filename string) (*Workbook, error) {
 			head = head[:2048]
 		}
 		if bytes.Contains(head, []byte("office:document")) {
+			if len(data) > MaxPartBytes {
+				return nil, fmt.Errorf("flat ODS document exceeds maximum size (%d bytes)", MaxPartBytes)
+			}
 			return parseODSBytes(data, "fods")
 		}
 	}

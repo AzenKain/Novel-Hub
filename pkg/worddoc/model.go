@@ -27,6 +27,12 @@ const (
 	MaxLists           = 2000
 	MaxFieldDepth      = 32
 	MaxXMLTokens       = 5_000_000
+	MaxXMLDepth        = 256
+	MaxFileBytes       = 128 << 20
+	MaxZipEntries      = 20_000
+	MaxZipEntryBytes   = 64 << 20
+	MaxZipTotalBytes   = 256 << 20
+	MaxRTFGroupDepth   = 256
 )
 
 // TriBool distinguishes unset vs explicit false vs explicit true in property cascades.

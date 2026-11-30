@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"math"
 	"path"
 	"sort"
 	"strconv"
@@ -16,10 +17,13 @@ func ParsePPTXBytes(data []byte) (*Deck, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("empty pptx data")
 	}
+	if int64(len(data)) > MaxFileBytes {
+		return nil, fmt.Errorf("pptx size %d exceeds maximum (%d)", len(data), MaxFileBytes)
+	}
 	if len(data) >= 8 && bytes.Equal(data[:8], []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}) {
 		return nil, fmt.Errorf("presentation appears to be OLE2 binary or RM/DRM-encrypted (EncryptedPackage)")
 	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	zr, err := openZipReaderBounded(data)
 	if err != nil {
 		return nil, fmt.Errorf("open pptx zip: %w", err)
 	}
@@ -312,6 +316,19 @@ func applyClrMapAttrs(attrs []xml.Attr, clrMap map[string]string) {
 	}
 }
 
+func scanClrMapAttrs(raw []byte, targetLocal string, clrMap map[string]string) {
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == targetLocal {
+			applyClrMapAttrs(se.Attr, clrMap)
+		}
+	}
+}
+
 func parsePPTXMetadata(files map[string]*zip.File, meta *Metadata) {
 	if coreBytes, ok := readZipEntry(files, "docProps/core.xml"); ok {
 		dec := xml.NewDecoder(bytes.NewReader(coreBytes))
@@ -379,6 +396,8 @@ func parsePPTXMasterXML(raw []byte, masterPath, themePath string, theme Theme, r
 		ThemePath: themePath,
 		ColorMap:  copyColorMap(theme.ColorMap),
 	}
+	// Pre-scan clrMap so colors in <p:bg> or <p:spTree> use the master map regardless of element order.
+	scanClrMapAttrs(raw, "clrMap", m.ColorMap)
 	ctx := &pptxParseCtx{
 		theme:      theme,
 		clrMap:     m.ColorMap,
@@ -426,6 +445,7 @@ func parsePPTXLayoutXML(raw []byte, layoutPath, masterPath string, theme Theme, 
 		ColorMap:     copyColorMap(clrMap),
 		ShowMasterSp: true,
 	}
+	scanClrMapAttrs(raw, "overrideClrMapping", l.ColorMap)
 	ctx := &pptxParseCtx{
 		theme:      theme,
 		clrMap:     l.ColorMap,
@@ -483,6 +503,7 @@ func parsePPTXSlideXML(idx int, raw []byte, slidePath string, theme Theme, clrMa
 			effClrMap = copyColorMap(layout.ColorMap)
 		}
 	}
+	scanClrMapAttrs(raw, "overrideClrMapping", effClrMap)
 
 	slideShowMasterSp := true
 	layoutShowMasterSp := true
@@ -1051,12 +1072,15 @@ func parsePPTXShape(dec *xml.Decoder, ctx *pptxParseCtx, defaultKind ElementKind
 	if el.Stroke == nil && styleStroke != nil {
 		el.Stroke = styleStroke
 	}
+	// Preserve explicit noFill / noLine sentinels on template before clearing for final rendering.
+	tpl.Fill = el.Fill
+	tpl.Stroke = el.Stroke
 	if el.Fill != nil && el.Fill.Kind == "none" {
 		el.Fill = nil
 	}
-
-	tpl.Fill = el.Fill
-	tpl.Stroke = el.Stroke
+	if el.Stroke != nil && el.Stroke.Color == "none" {
+		el.Stroke = nil
+	}
 
 	// Compile SVG Path for shape / connector AFTER placeholder xfrm inheritance
 	if len(custGeomRaw) > 0 {
@@ -1111,7 +1135,7 @@ func parseSpPrElement(dec *xml.Decoder, ctx *pptxParseCtx, el *Element, tpl *ppt
 					ctx.recordAsset(el.Fill.AssetPath)
 				}
 			case "ln":
-				el.Stroke = parseLineElement(dec, t, "", ctx.theme, ctx.clrMap)
+				el.Stroke = parseLineElementOpt(dec, t, "", ctx.theme, ctx.clrMap, true)
 			case "effectLst":
 				el.Shadow = parseEffectLstShadow(dec, ctx.theme, ctx.clrMap)
 			default:
@@ -1647,7 +1671,9 @@ func parseRunDirectProps(dec *xml.Decoder, start xml.StartElement, parsed *pptxR
 			case "hlinkClick":
 				rid := xAttr(t.Attr, "id")
 				if rel, ok := ctx.rels[rid]; ok && strings.EqualFold(rel.TargetMode, "External") {
-					run.Hyperlink = rel.Target
+					if safe := SafeHyperlink(rel.Target); safe != "" {
+						run.Hyperlink = safe
+					}
 				}
 				skipXMLElement(dec)
 			default:
@@ -1866,11 +1892,7 @@ func parsePPTXGraphicFrame(dec *xml.Decoder, ctx *pptxParseCtx) ([]Element, bool
 }
 
 func findSmartArtDrawingPath(ctx *pptxParseCtx, dmRid string) string {
-	for _, rel := range ctx.rels {
-		if strings.Contains(strings.ToLower(rel.Type), "diagramdrawing") && rel.Target != "" {
-			return rel.Target
-		}
-	}
+	// First pair diagram dataN.xml -> drawingN.xml so slides with multiple SmartArt frames stay separated.
 	if rel, ok := ctx.rels[dmRid]; ok && rel.Target != "" {
 		base := path.Base(rel.Target)
 		if strings.HasPrefix(strings.ToLower(base), "data") {
@@ -1879,6 +1901,24 @@ func findSmartArtDrawingPath(ctx *pptxParseCtx, dmRid string) string {
 				return candidate
 			}
 		}
+		if dmRels := parseRelsFile(ctx.files, rel.Target); len(dmRels) > 0 {
+			for _, dr := range dmRels {
+				if strings.Contains(strings.ToLower(dr.Type), "diagramdrawing") && dr.Target != "" {
+					return dr.Target
+				}
+			}
+		}
+	}
+	var drawingRel string
+	count := 0
+	for _, rel := range ctx.rels {
+		if strings.Contains(strings.ToLower(rel.Type), "diagramdrawing") && rel.Target != "" {
+			drawingRel = rel.Target
+			count++
+		}
+	}
+	if count == 1 {
+		return drawingRel
 	}
 	return ""
 }
@@ -2217,11 +2257,25 @@ func parseOOXMLChart(data []byte, theme Theme) *Chart {
 	chart := &Chart{}
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var inTitle, inLegend, inPlotArea bool
+	var errBarsDepth int
 	var curSer *ChartSeries
 	var serBucket string // "tx" | "cat" | "val"
-	var curPtIdx int
+	curPtIdx := -1
+	var hasPtIdx bool
+	var inDPt bool
+	dPtIdx := -1
 	var readVal bool
 	var ptText strings.Builder
+	resolveIdx := func(curLen int) (int, bool) {
+		idx := curLen
+		if hasPtIdx {
+			idx = curPtIdx
+		}
+		if idx < 0 || idx >= MaxChartPoints {
+			return 0, false
+		}
+		return idx, true
+	}
 
 	for {
 		tok, err := dec.Token()
@@ -2273,23 +2327,41 @@ func parseOOXMLChart(data []byte, theme Theme) *Chart {
 				}
 			case "ser":
 				curSer = &ChartSeries{}
+			case "dPt":
+				if errBarsDepth == 0 && curSer != nil {
+					inDPt = true
+					dPtIdx = -1
+				}
+			case "idx":
+				if inDPt {
+					if idx, ok := xAttrInt(t.Attr, "val"); ok && idx >= 0 && idx < MaxChartPoints {
+						dPtIdx = int(idx)
+					}
+				}
+			case "errBars":
+				errBarsDepth++
 			case "tx":
-				if curSer != nil {
+				if errBarsDepth == 0 && curSer != nil {
 					serBucket = "tx"
 				}
 			case "cat":
-				if curSer != nil {
+				if errBarsDepth == 0 && curSer != nil {
 					serBucket = "cat"
 				}
 			case "xVal":
-				if curSer != nil {
+				if errBarsDepth == 0 && curSer != nil {
 					serBucket = "xval"
 				}
 			case "val", "yVal":
-				if curSer != nil {
+				if errBarsDepth == 0 && curSer != nil {
 					serBucket = "val"
 				}
 			case "pt":
+				if errBarsDepth > 0 {
+					continue
+				}
+				hasPtIdx = true
+				curPtIdx = -1
 				if idx, ok := xAttrInt(t.Attr, "idx"); ok {
 					curPtIdx = int(idx)
 				}
@@ -2297,10 +2369,22 @@ func parseOOXMLChart(data []byte, theme Theme) *Chart {
 			case "v", "t":
 				readVal = true
 			case "solidFill":
-				if curSer != nil && curSer.Color == "" {
-					c, _ := parseColorContainer(dec, "solidFill", "", theme, theme.ColorMap)
-					if c != "" {
-						curSer.Color = c
+				if errBarsDepth == 0 && curSer != nil {
+					if inDPt {
+						if dPtIdx >= 0 && dPtIdx < MaxChartPoints {
+							c, _ := parseColorContainer(dec, "solidFill", "", theme, theme.ColorMap)
+							if c != "" {
+								for len(curSer.PointColors) <= dPtIdx {
+									curSer.PointColors = append(curSer.PointColors, "")
+								}
+								curSer.PointColors[dPtIdx] = c
+							}
+						}
+					} else if curSer.Color == "" {
+						c, _ := parseColorContainer(dec, "solidFill", "", theme, theme.ColorMap)
+						if c != "" {
+							curSer.Color = c
+						}
 					}
 				}
 			}
@@ -2316,6 +2400,13 @@ func parseOOXMLChart(data []byte, theme Theme) *Chart {
 			}
 		case xml.EndElement:
 			nm := t.Name.Local
+			if nm == "errBars" && errBarsDepth > 0 {
+				errBarsDepth--
+				continue
+			}
+			if errBarsDepth > 0 {
+				continue
+			}
 			switch nm {
 			case "title":
 				inTitle = false
@@ -2333,37 +2424,53 @@ func parseOOXMLChart(data []byte, theme Theme) *Chart {
 							curSer.Name = txt
 						}
 					case "cat":
-						for len(chart.Categories) <= curPtIdx {
-							chart.Categories = append(chart.Categories, "")
-						}
-						if chart.Categories[curPtIdx] == "" {
-							chart.Categories[curPtIdx] = txt
+						if idx, ok := resolveIdx(len(chart.Categories)); ok {
+							for len(chart.Categories) <= idx {
+								chart.Categories = append(chart.Categories, "")
+							}
+							if chart.Categories[idx] == "" {
+								chart.Categories[idx] = txt
+							}
 						}
 					case "xval":
-						for len(chart.Categories) <= curPtIdx {
-							chart.Categories = append(chart.Categories, "")
-						}
-						if chart.Categories[curPtIdx] == "" {
-							chart.Categories[curPtIdx] = txt
-						}
-						if fv, err := strconv.ParseFloat(txt, 64); err == nil {
-							for len(curSer.XValues) <= curPtIdx {
-								curSer.XValues = append(curSer.XValues, 0)
+						if idx, ok := resolveIdx(len(chart.Categories)); ok {
+							for len(chart.Categories) <= idx {
+								chart.Categories = append(chart.Categories, "")
 							}
-							curSer.XValues[curPtIdx] = fv
+							if chart.Categories[idx] == "" {
+								chart.Categories[idx] = txt
+							}
+						}
+						if fv, err := strconv.ParseFloat(txt, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+							if xIdx, ok := resolveIdx(len(curSer.XValues)); ok {
+								for len(curSer.XValues) <= xIdx {
+									curSer.XValues = append(curSer.XValues, 0)
+								}
+								curSer.XValues[xIdx] = fv
+							}
 						}
 					case "val":
-						if fv, err := strconv.ParseFloat(txt, 64); err == nil {
-							for len(curSer.Values) <= curPtIdx {
-								curSer.Values = append(curSer.Values, 0)
+						if fv, err := strconv.ParseFloat(txt, 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+							if vIdx, ok := resolveIdx(len(curSer.Values)); ok {
+								for len(curSer.Values) <= vIdx {
+									curSer.Values = append(curSer.Values, 0)
+								}
+								curSer.Values[vIdx] = fv
 							}
-							curSer.Values[curPtIdx] = fv
 						}
 					}
 				}
 				ptText.Reset()
+			case "dPt":
+				inDPt = false
+				dPtIdx = -1
+			case "pt":
+				curPtIdx = -1
+				hasPtIdx = false
 			case "tx", "cat", "xVal", "val", "yVal":
 				serBucket = ""
+				curPtIdx = -1
+				hasPtIdx = false
 			case "ser":
 				if curSer != nil {
 					if curSer.Color == "" {

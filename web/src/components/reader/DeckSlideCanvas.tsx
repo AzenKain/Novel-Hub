@@ -7,6 +7,7 @@ import type {
   DeckTextBody,
   DeckTextParagraph,
 } from "@/types";
+import { sanitizeSafeHref } from "@/utils/readerHtml";
 import { DeckChartSvg } from "./DeckChartSvg";
 
 // Slide coordinate space matches 1pt via SVG/CSS transform scaling in DeckReader
@@ -304,11 +305,12 @@ const TextBodyView: React.FC<{ body: DeckTextBody; interactive: boolean }> = ({
                         : undefined,
                 };
 
-                if (r.hyperlink && interactive) {
+                const safeHref = interactive ? sanitizeSafeHref(r.hyperlink) : "";
+                if (safeHref) {
                   return (
                     <a
                       key={ri}
-                      href={r.hyperlink}
+                      href={safeHref}
                       target="_blank"
                       rel="noopener noreferrer"
                       style={style}
@@ -345,7 +347,12 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
   const h = Math.max(100, slideHeightPt || 540);
   const bgStyle = fillToCssBackground(slide.background);
 
-  const renderElement = (el: DeckElement, idx: number) => {
+  const renderElement = (
+    el: DeckElement,
+    idx: number,
+    keyPrefix = "el",
+  ): React.ReactNode => {
+    const elKey = `${keyPrefix}-${idx}`;
     const ew = Math.max(1, el.width || 1);
     const eh = Math.max(1, el.height || 1);
     const flipParts: string[] = [];
@@ -353,6 +360,10 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
     if (el.flip_v) flipParts.push("scaleY(-1)");
     const flipTransform =
       flipParts.length > 0 ? flipParts.join(" ") : undefined;
+    const combinedTransform =
+      [el.rotation_deg ? `rotate(${el.rotation_deg}deg)` : "", flipTransform]
+        .filter(Boolean)
+        .join(" ") || undefined;
 
     const boxStyle: React.CSSProperties = {
       position: "absolute",
@@ -368,6 +379,21 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
         : undefined,
     };
 
+    if (el.kind === "group") {
+      const groupChildren = el.children || [];
+      return (
+        <div
+          key={elKey}
+          data-deck-group={el.name || el.id || elKey}
+          style={{ ...boxStyle, transform: combinedTransform }}
+        >
+          {groupChildren.map((child, ci) =>
+            renderElement(child, ci, `${elKey}-g`),
+          )}
+        </div>
+      );
+    }
+
     if (el.kind === "picture" && el.asset_url) {
       const l = el.crop_left || 0;
       const t = el.crop_top || 0;
@@ -377,7 +403,7 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
       const visW = Math.max(0.01, 1 - l - r);
       const visH = Math.max(0.01, 1 - t - b);
       return (
-        <div key={idx} style={boxStyle} className="overflow-hidden">
+        <div key={elKey} style={boxStyle} className="overflow-hidden">
           <img
             src={el.asset_url}
             alt={el.alt_text || el.name || ""}
@@ -421,7 +447,7 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
     if (el.kind === "media" && el.asset_url) {
       return (
         <div
-          key={idx}
+          key={elKey}
           style={boxStyle}
           className="flex items-center justify-center bg-black/80 rounded overflow-hidden"
         >
@@ -447,7 +473,7 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
     if (el.kind === "table" && el.table) {
       const tbl = el.table;
       return (
-        <div key={idx} style={boxStyle} className="overflow-hidden">
+        <div key={elKey} style={boxStyle} className="overflow-hidden">
           <table className="deck-table w-full h-full border-collapse table-fixed">
             {tbl.col_widths_pt && tbl.col_widths_pt.length > 0 && (
               <colgroup>
@@ -518,17 +544,17 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
 
     if (el.kind === "chart" && el.chart) {
       return (
-        <div key={idx} style={boxStyle} className="rounded p-1">
+        <div key={elKey} style={boxStyle} className="rounded p-1">
           <DeckChartSvg chart={el.chart} width={ew} height={eh} />
         </div>
       );
     }
 
     // Vector Shape / Connector + Text overlay
-    const gradId = `${uid}-g-${idx}`;
-    const patId = `${uid}-p-${idx}`;
-    const headMarkerId = `${uid}-ah-${idx}`;
-    const tailMarkerId = `${uid}-at-${idx}`;
+    const gradId = `${uid}-g-${elKey}`;
+    const patId = `${uid}-p-${elKey}`;
+    const headMarkerId = `${uid}-ah-${elKey}`;
+    const tailMarkerId = `${uid}-at-${elKey}`;
     const hasGradient =
       el.fill &&
       (el.fill.kind === "linear" || el.fill.kind === "radial") &&
@@ -555,7 +581,7 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
     const linCoords = linearGradientCoords(el.fill?.angle_deg);
 
     return (
-      <div key={idx} style={boxStyle}>
+      <div key={elKey} style={boxStyle}>
         {el.svg_path &&
           (el.fill || el.stroke || el.kind === "connector") && (
             <svg

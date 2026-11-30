@@ -4,17 +4,8 @@ import { Highlighter } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { pdfjsLib, type PDFDocumentProxy } from "@/lib/pdfWorker";
-
-interface PdfPageCanvasProps {
-  pdfDoc: PDFDocumentProxy;
-  pageNumber: number;
-  scale: number;
-  rotation: number;
-  filterStyle: string;
-  highlightCount?: number;
-  onPageDimensions?: (pageNumber: number, width: number, height: number) => void;
-}
+import { pdfjsLib } from "@/lib/pdfWorker";
+import type { PdfPageCanvasProps } from "@/types";
 
 export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   pdfDoc,
@@ -28,6 +19,8 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
+  const onPageDimensionsRef = useRef(onPageDimensions);
+  onPageDimensionsRef.current = onPageDimensions;
   const [size, setSize] = useState<{ width: number; height: number } | null>(
     null,
   );
@@ -44,7 +37,11 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         if (cancelled) return;
 
         const baseViewport = page.getViewport({ scale: 1, rotation });
-        onPageDimensions?.(pageNumber, baseViewport.width, baseViewport.height);
+        onPageDimensionsRef.current?.(
+          pageNumber,
+          baseViewport.width,
+          baseViewport.height,
+        );
 
         const viewport = page.getViewport({ scale, rotation });
         setSize({
@@ -108,7 +105,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         textLayerInstance?.cancel?.();
       } catch {}
     };
-  }, [pdfDoc, pageNumber, scale, rotation, onPageDimensions]);
+  }, [pdfDoc, pageNumber, scale, rotation]);
 
   return (
     <div

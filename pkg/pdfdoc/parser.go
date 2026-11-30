@@ -7,11 +7,15 @@ import (
 
 type lengthResolver func(ref Ref) (int64, bool)
 
+const maxParserASTNodes = 2_000_000
+
 type parser struct {
-	lex      *lexer
-	buf      []token
-	maxDepth int
-	resolve  lengthResolver
+	lex       *lexer
+	buf       []token
+	maxDepth  int
+	maxNodes  int
+	nodeCount int
+	resolve   lengthResolver
 }
 
 func newParser(data []byte, pos int, maxDepth int, resolve lengthResolver) *parser {
@@ -21,6 +25,7 @@ func newParser(data []byte, pos int, maxDepth int, resolve lengthResolver) *pars
 	return &parser{
 		lex:      newLexer(data, pos),
 		maxDepth: maxDepth,
+		maxNodes: maxParserASTNodes,
 		resolve:  resolve,
 	}
 }
@@ -41,6 +46,10 @@ func (p *parser) next() token {
 func (p *parser) parseObject(depth int) (Object, error) {
 	if depth > p.maxDepth {
 		return nil, ErrDepthLimit
+	}
+	p.nodeCount++
+	if p.maxNodes > 0 && p.nodeCount > p.maxNodes {
+		return nil, ErrObjectLimit
 	}
 	tok := p.peek(0)
 	switch tok.kind {

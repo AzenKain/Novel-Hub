@@ -40,7 +40,7 @@ func BuiltinNumFmt(id int) string {
 	case 13:
 		return "# ??/??"
 	case 14:
-		return "yyyy-mm-dd"
+		return "m/d/yyyy"
 	case 15:
 		return "d-mmm-yy"
 	case 16:
@@ -56,7 +56,7 @@ func BuiltinNumFmt(id int) string {
 	case 21:
 		return "h:mm:ss"
 	case 22:
-		return "yyyy-mm-dd h:mm"
+		return "m/d/yyyy h:mm"
 	case 37:
 		return "#,##0 ;(#,##0)"
 	case 38:
@@ -210,6 +210,13 @@ func FormatCellValue(c *Cell, numFmt string, date1904 bool) (string, string) {
 		}
 		return "#VALUE!", ""
 	case CellString:
+		rawStr := c.Raw
+		if rawStr == "" {
+			rawStr = c.Display
+		}
+		if formatted, colorHex, ok := formatTextCode(rawStr, numFmt); ok {
+			return formatted, colorHex
+		}
 		if c.Display != "" {
 			return c.Display, ""
 		}
@@ -220,6 +227,59 @@ func FormatCellValue(c *Cell, numFmt string, date1904 bool) (string, string) {
 	default:
 		return c.Raw, ""
 	}
+}
+
+func formatTextCode(val, code string) (string, string, bool) {
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" || strings.EqualFold(trimmed, "General") || trimmed == "@" {
+		return "", "", false
+	}
+	secs := splitFormatSections(trimmed)
+	var textSec string
+	switch {
+	case len(secs) >= 4:
+		textSec = secs[3]
+	case len(secs) == 1 && isTextOnlySection(secs[0]):
+		textSec = secs[0]
+	default:
+		return "", "", false
+	}
+	colorHex, sec := extractSectionColor(textSec)
+	sec = stripLocalePrefix(sec)
+	sec = stripConditionBracket(sec)
+	var out strings.Builder
+	inQuote := false
+	for i := 0; i < len(sec); i++ {
+		ch := sec[i]
+		if ch == '\\' && !inQuote && i+1 < len(sec) {
+			out.WriteByte(sec[i+1])
+			i++
+			continue
+		}
+		if ch == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if inQuote {
+			out.WriteByte(ch)
+			continue
+		}
+		if ch == '_' || ch == '*' {
+			if ch == '_' {
+				out.WriteByte(' ')
+			} else if i+1 < len(sec) && sec[i+1] == ' ' {
+				out.WriteByte(' ')
+			}
+			i++
+			continue
+		}
+		if ch == '@' {
+			out.WriteString(val)
+			continue
+		}
+		out.WriteByte(ch)
+	}
+	return out.String(), colorHex, true
 }
 
 // FormatNumber formats a float64 according to an Excel format string.
@@ -240,10 +300,6 @@ func FormatNumber(val float64, code string, date1904 bool) (string, string) {
 	colorHex, sec := extractSectionColor(sec)
 	sec = stripLocalePrefix(sec)
 
-	if IsDateFormat(sec) {
-		return formatDateCode(val, sec, date1904), colorHex
-	}
-
 	num := val
 	explicitNegLiteral := false
 	if useAbs {
@@ -252,6 +308,11 @@ func FormatNumber(val float64, code string, date1904 bool) (string, string) {
 		}
 		explicitNegLiteral = true
 	}
+
+	if IsDateFormat(sec) {
+		return formatDateCode(num, sec, date1904), colorHex
+	}
+
 	return formatNumericSection(num, sec, explicitNegLiteral), colorHex
 }
 
@@ -375,7 +436,19 @@ func pickNumericSection(sections []string, val float64) (sec string, useAbs bool
 }
 
 func matchSectionCondition(sec string, val float64) (matched bool, hasCond bool, matchedOp string) {
+	inQuote := false
 	for i := 0; i < len(sec); i++ {
+		if sec[i] == '\\' && !inQuote && i+1 < len(sec) {
+			i++
+			continue
+		}
+		if sec[i] == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if inQuote {
+			continue
+		}
 		if sec[i] == '[' {
 			end := strings.IndexByte(sec[i:], ']')
 			if end < 0 {
@@ -411,8 +484,20 @@ func matchSectionCondition(sec string, val float64) (matched bool, hasCond bool,
 
 func stripConditionBracket(sec string) string {
 	var out strings.Builder
+	inQuote := false
 	for i := 0; i < len(sec); i++ {
-		if sec[i] == '[' {
+		if sec[i] == '\\' && !inQuote && i+1 < len(sec) {
+			out.WriteByte(sec[i])
+			out.WriteByte(sec[i+1])
+			i++
+			continue
+		}
+		if sec[i] == '"' {
+			inQuote = !inQuote
+			out.WriteByte(sec[i])
+			continue
+		}
+		if !inQuote && sec[i] == '[' {
 			if end := strings.IndexByte(sec[i:], ']'); end >= 0 {
 				inner := strings.TrimSpace(sec[i+1 : i+end])
 				if strings.HasPrefix(inner, ">") || strings.HasPrefix(inner, "<") || strings.HasPrefix(inner, "=") {
@@ -431,7 +516,7 @@ func extractSectionColor(sec string) (string, string) {
 		"black":   "#000000",
 		"blue":    "#0000FF",
 		"cyan":    "#00FFFF",
-		"green":   "#008000",
+		"green":   "#00FF00",
 		"magenta": "#FF00FF",
 		"red":     "#FF0000",
 		"white":   "#FFFFFF",
@@ -556,7 +641,14 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 	if !ok {
 		return "########"
 	}
-	is1900Feb29 := !date1904 && math.Floor(serial+1e-11) == 60
+	wholeSerial := math.Floor(serial + 1e-11)
+	is1900Jan0 := !date1904 && wholeSerial == 0
+	is1900Feb29 := !date1904 && wholeSerial == 60
+	weekday := t.Weekday()
+	if !date1904 && wholeSerial <= 60 {
+		// Excel's fictitious 1900-02-29 makes serials 0..60 shift one weekday back relative to real Gregorian dates before 1900-03-01.
+		weekday = time.Weekday((int(t.Weekday()) + 6) % 7)
+	}
 	totalMS := int64(math.Round(serial * 86400 * 1000))
 	if totalMS < 0 {
 		totalMS = 0
@@ -630,10 +722,16 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 		rest := sec[i:]
 		lowRest := strings.ToLower(rest)
 
+		yearVal := t.Year()
 		dayVal := t.Day()
 		monthVal := int(t.Month())
 		monthName := t.Month().String()
-		if is1900Feb29 {
+		if is1900Jan0 {
+			yearVal = 1900
+			monthVal = 1
+			monthName = "January"
+			dayVal = 0
+		} else if is1900Feb29 {
 			dayVal = 29
 			monthVal = 2
 			monthName = "February"
@@ -657,12 +755,12 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 			i += 3
 			continue
 		case strings.HasPrefix(lowRest, "yyyy"):
-			fmt.Fprintf(&out, "%04d", t.Year())
+			fmt.Fprintf(&out, "%04d", yearVal)
 			lastWasHour = false
 			i += 4
 			continue
 		case strings.HasPrefix(lowRest, "yy"):
-			fmt.Fprintf(&out, "%02d", t.Year()%100)
+			fmt.Fprintf(&out, "%02d", yearVal%100)
 			lastWasHour = false
 			i += 2
 			continue
@@ -677,12 +775,12 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 			i += 3
 			continue
 		case strings.HasPrefix(lowRest, "dddd"):
-			out.WriteString(t.Weekday().String())
+			out.WriteString(weekday.String())
 			lastWasHour = false
 			i += 4
 			continue
 		case strings.HasPrefix(lowRest, "ddd"):
-			out.WriteString(t.Weekday().String()[:3])
+			out.WriteString(weekday.String()[:3])
 			lastWasHour = false
 			i += 3
 			continue
@@ -1128,7 +1226,7 @@ func spliceFormattedNumber(sec string, numStr string) string {
 	if !replacedNum {
 		return numStr
 	}
-	return strings.TrimSpace(out.String())
+	return out.String()
 }
 
 func formatScientific(val float64, sec, clean string) string {
@@ -1159,6 +1257,17 @@ func formatScientific(val float64, sec, clean string) string {
 		absV := math.Abs(val)
 		exp3 := int(math.Floor(math.Log10(absV)/3.0)) * 3
 		scaled := absV / math.Pow10(exp3)
+		scaledStr := strconv.FormatFloat(scaled, 'f', decDigits, 64)
+		// Carry exponent when rounding pushes a 3-digit engineering mantissa to 1000+ (e.g. 999.99 -> 1.0E+3).
+		intDigits := scaledStr
+		if dot := strings.IndexByte(scaledStr, '.'); dot >= 0 {
+			intDigits = scaledStr[:dot]
+		}
+		if len(intDigits) > 3 {
+			exp3 += 3
+			scaled = absV / math.Pow10(exp3)
+			scaledStr = strconv.FormatFloat(scaled, 'f', decDigits, 64)
+		}
 		sign := ""
 		if val < 0 {
 			sign = "-"
@@ -1170,7 +1279,7 @@ func formatScientific(val float64, sec, clean string) string {
 		} else if showPlus {
 			expSign = "+"
 		}
-		core = fmt.Sprintf("%s%sE%s%0*d", sign, strconv.FormatFloat(scaled, 'f', decDigits, 64), expSign, expMinDigits, exp3)
+		core = fmt.Sprintf("%s%sE%s%0*d", sign, scaledStr, expSign, expMinDigits, exp3)
 	} else {
 		raw := strconv.FormatFloat(val, 'E', decDigits, 64)
 		// Adjust exponent padding & E- sign if needed
@@ -1195,6 +1304,66 @@ func formatScientific(val float64, sec, clean string) string {
 	return spliceScientificOrFraction(sec, core)
 }
 
+func approximateFraction(frac float64, maxDen int) (int, int) {
+	if math.IsNaN(frac) || frac <= 0 || !isFiniteFloat(frac) || maxDen <= 1 {
+		return int(math.Round(frac)), 1
+	}
+	p0, q0 := 0, 1
+	p1, q1 := 1, 0
+	r := frac
+	for iter := 0; iter < 64; iter++ {
+		aF := math.Floor(r)
+		if aF > 1e12 {
+			break
+		}
+		a := int(aF)
+		q2 := a*q1 + q0
+		if q2 > maxDen {
+			break
+		}
+		p2 := a*p1 + p0
+		p0, q0 = p1, q1
+		p1, q1 = p2, q2
+		rem := r - aF
+		if rem < 1e-12 {
+			break
+		}
+		r = 1.0 / rem
+	}
+	if q1 == 0 {
+		return int(math.Round(frac)), 1
+	}
+	k := (maxDen - q0) / q1
+	pb, qb := p0+k*p1, q0+k*q1
+	errA := math.Abs(float64(p1)/float64(q1) - frac)
+	if qb > 0 && math.Abs(float64(pb)/float64(qb)-frac) < errA-1e-12 {
+		return pb, qb
+	}
+	return p1, q1
+}
+
+func fractionHasWholePlaceholder(clean string) bool {
+	slashIdx := strings.IndexByte(clean, '/')
+	if slashIdx <= 0 {
+		return false
+	}
+	before := clean[:slashIdx]
+	isPh := func(b byte) bool { return b == '0' || b == '#' || b == '?' }
+	i := len(before) - 1
+	for i >= 0 && !isPh(before[i]) {
+		i--
+	}
+	for i >= 0 && isPh(before[i]) {
+		i--
+	}
+	for ; i >= 0; i-- {
+		if isPh(before[i]) {
+			return true
+		}
+	}
+	return false
+}
+
 func formatFraction(val float64, sec, clean string) string {
 	neg := val < 0
 	absVal := math.Abs(val)
@@ -1202,7 +1371,7 @@ func formatFraction(val float64, sec, clean string) string {
 	frac := absVal - whole
 
 	parts := strings.Split(clean, "/")
-	hasWhole := len(parts) >= 1 && strings.ContainsRune(strings.TrimSpace(parts[0]), ' ')
+	hasWhole := fractionHasWholePlaceholder(clean)
 	if !hasWhole {
 		frac = absVal
 		whole = 0
@@ -1221,25 +1390,25 @@ func formatFraction(val float64, sec, clean string) string {
 		bestDen = fixedDen
 		bestNum = int(math.Round(frac * float64(fixedDen)))
 	} else {
-		bestErr := math.Inf(1)
 		maxDen := 99
 		if len(parts) == 2 {
 			qCount := strings.Count(parts[1], "?") + strings.Count(parts[1], "0") + strings.Count(parts[1], "#")
-			if qCount <= 1 {
+			switch {
+			case qCount <= 1:
 				maxDen = 9
-			} else if qCount >= 3 {
+			case qCount == 2:
+				maxDen = 99
+			case qCount == 3:
 				maxDen = 999
+			case qCount == 4:
+				maxDen = 9999
+			case qCount == 5:
+				maxDen = 99999
+			default:
+				maxDen = 999999
 			}
 		}
-		for den := 1; den <= maxDen; den++ {
-			num := int(math.Round(frac * float64(den)))
-			err := math.Abs(frac - float64(num)/float64(den))
-			if err < bestErr-1e-12 {
-				bestErr = err
-				bestNum = num
-				bestDen = den
-			}
-		}
+		bestNum, bestDen = approximateFraction(frac, maxDen)
 	}
 
 	if hasWhole && bestNum == bestDen {
@@ -1311,5 +1480,5 @@ func spliceScientificOrFraction(sec, core string) string {
 	if !replaced {
 		return core
 	}
-	return strings.TrimSpace(out.String())
+	return out.String()
 }

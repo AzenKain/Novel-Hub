@@ -27,6 +27,10 @@ const (
 	brtFmlaBool     = 0x000A
 	brtFmlaError    = 0x000B
 	brtSSTItem      = 0x0013
+	brtFRTBegin     = 0x0023
+	brtFRTEnd       = 0x0024
+	brtACBegin      = 0x0025
+	brtACEnd        = 0x0026
 	brtFmt          = 0x002C
 	brtXF           = 0x002F
 	brtColInfo      = 0x003C
@@ -238,6 +242,13 @@ func parseXLSBSheet(data []byte, meta xlsxSheetEntry, wb *Workbook, sst []string
 		}
 		c.Col = cIdx
 		c.StyleIdx = styleIdx
+		if (c.Type == CellNumber || c.Type == CellDate) && !isFiniteFloat(c.Num) {
+			c.Type = CellError
+			c.Num = 0
+			c.Raw = "#NUM!"
+			c.Display = "#NUM!"
+			c.DisplayColor = ""
+		}
 		numFmt := wb.Styles[styleIdx].NumFmt
 		if c.Type == CellNumber || c.Type == CellDate {
 			if IsDateFormat(numFmt) {
@@ -286,7 +297,10 @@ func parseXLSBSheet(data []byte, meta xlsxSheetEntry, wb *Workbook, sst []string
 					colFlags := binary.LittleEndian.Uint16(payload[16:18])
 					hidden = (colFlags & 0x01) != 0
 				}
-				if firstCol >= 0 && lastCol >= firstCol && firstCol < MaxCols && lastCol < 1024 {
+				if firstCol >= 0 && lastCol >= firstCol && firstCol < MaxCols {
+					if lastCol >= MaxCols {
+						lastCol = MaxCols - 1
+					}
 					widthChars := float64(coldx) / 256.0
 					sh.Cols = append(sh.Cols, ColDef{
 						Start:   firstCol,
@@ -302,8 +316,18 @@ func parseXLSBSheet(data []byte, meta xlsxSheetEntry, wb *Workbook, sst []string
 				xSplit := math.Float64frombits(binary.LittleEndian.Uint64(payload[0:8]))
 				ySplit := math.Float64frombits(binary.LittleEndian.Uint64(payload[8:16]))
 				flags := payload[28]
-				if (flags&0x01) != 0 && (xSplit > 0 || ySplit > 0) {
-					sh.Freeze = &FreezePane{Cols: int(xSplit), Rows: int(ySplit)}
+				if (flags&0x01) != 0 && isFiniteFloat(xSplit) && isFiniteFloat(ySplit) {
+					cols := int(xSplit)
+					rows := int(ySplit)
+					if xSplit < 0 || xSplit > float64(MaxCols) {
+						cols = 0
+					}
+					if ySplit < 0 || ySplit > float64(MaxRows) {
+						rows = 0
+					}
+					if cols > 0 || rows > 0 {
+						sh.Freeze = &FreezePane{Cols: cols, Rows: rows}
+					}
 				}
 			}
 		case brtMergeCell:
@@ -342,7 +366,11 @@ func parseXLSBSheet(data []byte, meta xlsxSheetEntry, wb *Workbook, sst []string
 				col := int(binary.LittleEndian.Uint32(payload[0:4]))
 				styleIdx := int(binary.LittleEndian.Uint32(payload[4:8]) & 0xFFFFFF)
 				num := math.Float64frombits(binary.LittleEndian.Uint64(payload[8:16]))
-				addCell(curRowIdx, col, styleIdx, Cell{Type: CellNumber, Num: num, Raw: formatGeneralFloat(num)})
+				var fml string
+				if recID == brtFmlaNum {
+					fml = parseXLSBFmlaExpr(payload, 16, curRowIdx, col)
+				}
+				addCell(curRowIdx, col, styleIdx, Cell{Type: CellNumber, Num: num, Raw: formatGeneralFloat(num), Formula: fml})
 			}
 		case brtCellBool, brtFmlaBool:
 			if len(payload) >= 9 {
@@ -353,21 +381,33 @@ func parseXLSBSheet(data []byte, meta xlsxSheetEntry, wb *Workbook, sst []string
 				if b {
 					disp = "TRUE"
 				}
-				addCell(curRowIdx, col, styleIdx, Cell{Type: CellBool, Bool: b, Raw: disp, Display: disp})
+				var fml string
+				if recID == brtFmlaBool {
+					fml = parseXLSBFmlaExpr(payload, 9, curRowIdx, col)
+				}
+				addCell(curRowIdx, col, styleIdx, Cell{Type: CellBool, Bool: b, Raw: disp, Display: disp, Formula: fml})
 			}
 		case brtCellError, brtFmlaError:
 			if len(payload) >= 9 {
 				col := int(binary.LittleEndian.Uint32(payload[0:4]))
 				styleIdx := int(binary.LittleEndian.Uint32(payload[4:8]) & 0xFFFFFF)
 				errStr := biffErrorText(payload[8])
-				addCell(curRowIdx, col, styleIdx, Cell{Type: CellError, Raw: errStr, Display: errStr})
+				var fml string
+				if recID == brtFmlaError {
+					fml = parseXLSBFmlaExpr(payload, 9, curRowIdx, col)
+				}
+				addCell(curRowIdx, col, styleIdx, Cell{Type: CellError, Raw: errStr, Display: errStr, Formula: fml})
 			}
 		case brtCellSt, brtFmlaString:
 			if len(payload) >= 12 {
 				col := int(binary.LittleEndian.Uint32(payload[0:4]))
 				styleIdx := int(binary.LittleEndian.Uint32(payload[4:8]) & 0xFFFFFF)
-				txt, _ := readBiff12Str(payload, 8)
-				addCell(curRowIdx, col, styleIdx, Cell{Type: CellString, Raw: txt, Display: txt})
+				txt, nextOff := readBiff12Str(payload, 8)
+				var fml string
+				if recID == brtFmlaString {
+					fml = parseXLSBFmlaExpr(payload, nextOff, curRowIdx, col)
+				}
+				addCell(curRowIdx, col, styleIdx, Cell{Type: CellString, Raw: txt, Display: txt, Formula: fml})
 			}
 		case brtCellIsst:
 			if len(payload) >= 12 {
@@ -392,8 +432,26 @@ func parseXLSBSheet(data []byte, meta xlsxSheetEntry, wb *Workbook, sst []string
 	return sh, parsedCount
 }
 
+func parseXLSBFmlaExpr(payload []byte, offsetAfterVal, row, col int) string {
+	if offsetAfterVal+6 > len(payload) {
+		return ""
+	}
+	cce := int(binary.LittleEndian.Uint32(payload[offsetAfterVal+2 : offsetAfterVal+6]))
+	start := offsetAfterVal + 6
+	if cce <= 0 || start+cce > len(payload) {
+		return ""
+	}
+	rgce := payload[start : start+cce]
+	if rgce[0] == 0x01 {
+		return ""
+	}
+	return decompileBIFFFormula(rgce, payload[start+cce:], row, col, false, nil, true)
+}
+
 func walkBIFF12(data []byte, fn func(recID uint32, payload []byte) bool) {
 	pos := 0
+	frtDepth := 0
+	acDepth := 0
 	for pos < len(data) {
 		recID, nID := readBiff12VarUint(data[pos:])
 		if nID == 0 {
@@ -407,6 +465,27 @@ func walkBIFF12(data []byte, fn func(recID uint32, payload []byte) bool) {
 		pos += nLen
 		payload := data[pos : pos+int(recLen)]
 		pos += int(recLen)
+		switch recID {
+		case brtFRTBegin:
+			frtDepth++
+			continue
+		case brtFRTEnd:
+			if frtDepth > 0 {
+				frtDepth--
+			}
+			continue
+		case brtACBegin:
+			acDepth++
+			continue
+		case brtACEnd:
+			if acDepth > 0 {
+				acDepth--
+			}
+			continue
+		}
+		if frtDepth > 0 || acDepth > 0 {
+			continue
+		}
 		if !fn(recID, payload) {
 			break
 		}

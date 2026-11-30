@@ -64,7 +64,7 @@ func (c *SystemOperationsController) DownloadLog(ctx fiber.Ctx) error {
 	if err != nil {
 		return apperrors.HandleError(ctx, err)
 	}
-	return ctx.Download(path, ctx.Params("name"))
+	return downloadLocalFile(ctx, path, ctx.Params("name"))
 }
 
 func (c *SystemOperationsController) ListBackups(ctx fiber.Ctx) error {
@@ -103,7 +103,7 @@ func (c *SystemOperationsController) DownloadBackup(ctx fiber.Ctx) error {
 	if err != nil {
 		return apperrors.HandleError(ctx, err)
 	}
-	return ctx.Download(path, ctx.Params("name"))
+	return downloadLocalFile(ctx, path, ctx.Params("name"))
 }
 
 func (c *SystemOperationsController) DeleteBackup(ctx fiber.Ctx) error {

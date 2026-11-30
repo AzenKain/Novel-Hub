@@ -1,10 +1,8 @@
 package worddoc
 
 import (
-	"archive/zip"
 	"bytes"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -12,7 +10,7 @@ import (
 // Open auto-detects and parses any Word-supported document format
 // (.docx, .docm, .dotx, .dotm, Flat OPC XML, WordML 2003, .doc, .rtf, .odt, .ott, .fodt).
 func Open(filePath string) (*Document, error) {
-	data, err := os.ReadFile(filePath)
+	data, err := readFileBounded(filePath, MaxFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("open word document %s: %w", filePath, err)
 	}
@@ -22,6 +20,9 @@ func Open(filePath string) (*Document, error) {
 
 // ParseBytes auto-detects and parses raw bytes of any supported Word document format.
 func ParseBytes(data []byte, formatHint string) (*Document, error) {
+	if int64(len(data)) > MaxFileBytes {
+		return nil, fmt.Errorf("document size %d exceeds maximum (%d bytes)", len(data), MaxFileBytes)
+	}
 	if len(data) < 4 {
 		return nil, fmt.Errorf("document too small (%d bytes)", len(data))
 	}
@@ -44,16 +45,17 @@ func ParseBytes(data []byte, formatHint string) (*Document, error) {
 
 	// ZIP-based OOXML (.docx/.docm/.dotx) or OpenDocument (.odt/.ott)
 	if data[0] == 'P' && data[1] == 'K' {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err == nil {
-			for _, f := range zr.File {
-				name := strings.ToLower(strings.ReplaceAll(f.Name, "\\", "/"))
-				if strings.HasPrefix(name, "word/") {
-					return ParseDOCXBytes(data)
-				}
-				if name == "content.xml" || name == "styles.xml" {
-					return ParseODTBytes(data)
-				}
+		zr, err := openZipReaderBounded(data)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range zr.File {
+			name := strings.ToLower(cleanZipMemberPath(f.Name))
+			if strings.HasPrefix(name, "word/") {
+				return ParseDOCXBytes(data)
+			}
+			if name == "content.xml" || name == "styles.xml" {
+				return ParseODTBytes(data)
 			}
 		}
 	}

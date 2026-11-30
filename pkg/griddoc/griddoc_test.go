@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"novelhub/pkg/jsonx"
 )
 
 func TestCellRefAndColConversion(t *testing.T) {
@@ -257,10 +259,10 @@ func TestSyntheticXLSB(t *testing.T) {
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	addZipFile(t, zw, "xl/workbook.bin", string(wbBin.Bytes()))
+	addZipFile(t, zw, "xl/workbook.bin", wbBin.String())
 	addZipFile(t, zw, "xl/_rels/workbook.bin.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.bin"/></Relationships>`)
-	addZipFile(t, zw, "xl/sharedStrings.bin", string(sstBin.Bytes()))
-	addZipFile(t, zw, "xl/worksheets/sheet1.bin", string(shBin.Bytes()))
+	addZipFile(t, zw, "xl/sharedStrings.bin", sstBin.String())
+	addZipFile(t, zw, "xl/worksheets/sheet1.bin", shBin.String())
 	_ = zw.Close()
 
 	wb, err := ParseBytes(buf.Bytes(), "book.xlsb")
@@ -474,9 +476,9 @@ func TestParityReviewRegressions(t *testing.T) {
 	shBin.Write(biffRec(brtRowHdr, row1[:]))
 	var xlsbBuf bytes.Buffer
 	zw := zip.NewWriter(&xlsbBuf)
-	addZipFile(t, zw, "xl/workbook.bin", string(wbBin.Bytes()))
+	addZipFile(t, zw, "xl/workbook.bin", wbBin.String())
 	addZipFile(t, zw, "xl/_rels/workbook.bin.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.bin"/></Relationships>`)
-	addZipFile(t, zw, "xl/worksheets/sheet1.bin", string(shBin.Bytes()))
+	addZipFile(t, zw, "xl/worksheets/sheet1.bin", shBin.String())
 	_ = zw.Close()
 	wbXlsb, err := ParseBytes(xlsbBuf.Bytes(), "pane.xlsb")
 	if err != nil {
@@ -580,5 +582,171 @@ func addZipFile(t *testing.T, zw *zip.Writer, name, content string) {
 	}
 	if _, err := w.Write([]byte(content)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNonFiniteFloatsDoNotBreakJSONMarshal(t *testing.T) {
+	mustMarshalDTO := func(name string, wb *Workbook) {
+		t.Helper()
+		dto := wb.ToRenderDTO("/api/v1/reader/b/asset", "", 0, 0, 100)
+		if _, err := jsonx.Marshal(dto); err != nil {
+			t.Fatalf("%s jsonx.Marshal(ToRenderDTO) failed: %v", name, err)
+		}
+	}
+
+	// 1. CSV: "NaN", "Infinity", "-Inf", "1_000" remain strings; JSON marshal succeeds
+	csvWB, err := ParseBytes([]byte("Name,A,B,C\nrow1,NaN,Infinity,1_000\nrow2,-Inf,42.5,0\n"), "floats.csv")
+	if err != nil {
+		t.Fatalf("ParseBytes csv: %v", err)
+	}
+	r1 := csvWB.Sheets[0].Rows[1].Cells
+	if r1[1].Type != CellString || r1[2].Type != CellString || r1[3].Type != CellString {
+		t.Fatalf("expected non-finite / underscore CSV values to remain CellString, got %+v", r1)
+	}
+	mustMarshalDTO("csv", csvWB)
+
+	// 2. XLSX: <v>NaN</v>, <v>+Inf</v>, <sz val="+Inf"/>, <pane xSplit="NaN"/>, chart <c:v>NaN</c:v>
+	var xlsxBuf bytes.Buffer
+	zw := zip.NewWriter(&xlsxBuf)
+	addZipFile(t, zw, "[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`)
+	addZipFile(t, zw, "_rels/.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+	addZipFile(t, zw, "xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+	addZipFile(t, zw, "xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rSt" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`)
+	addZipFile(t, zw, "xl/styles.xml", `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="+Inf"/><name val="Arial"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="1"><xf fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>`)
+	addZipFile(t, zw, "xl/worksheets/_rels/sheet1.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rD1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`)
+	addZipFile(t, zw, "xl/drawings/drawing1.xml", `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:ext cx="1905000" cy="952500"/><xdr:graphicFrame><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rC1"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:oneCellAnchor></xdr:wsDr>`)
+	addZipFile(t, zw, "xl/drawings/_rels/drawing1.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rC1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>`)
+	addZipFile(t, zw, "xl/charts/chart1.xml", `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:lineChart><c:ser><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>NaN</c:v></c:pt><c:pt idx="1"><c:v>5.5</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:lineChart></c:plotArea></c:chart></c:chartSpace>`)
+	addZipFile(t, zw, "xl/worksheets/sheet1.xml", `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"><pane xSplit="NaN" ySplit="1" state="frozen"/></sheetView></sheetViews><sheetData><row r="1"><c r="A1"><v>NaN</v></c><c r="B1"><v>+Inf</v></c></row></sheetData><drawing r:id="rD1"/></worksheet>`)
+	_ = zw.Close()
+	xlsxWB, err := ParseBytes(xlsxBuf.Bytes(), "nan.xlsx")
+	if err != nil {
+		t.Fatalf("ParseBytes xlsx: %v", err)
+	}
+	if xlsxWB.Styles[0].FontSize != 11 {
+		t.Fatalf("expected +Inf font size fallback to 11, got %v", xlsxWB.Styles[0].FontSize)
+	}
+	if xlsxWB.Sheets[0].Rows[0].Cells[0].Type != CellError || xlsxWB.Sheets[0].Rows[0].Cells[0].Display != "#NUM!" {
+		t.Fatalf("expected XLSX NaN cell to become #NUM!, got %+v", xlsxWB.Sheets[0].Rows[0].Cells[0])
+	}
+	mustMarshalDTO("xlsx", xlsxWB)
+
+	// 3. XLSB: IEEE NaN & +Inf in brtCellReal + BrtPane NaN
+	biffRec := func(id uint32, payload []byte) []byte {
+		var out bytes.Buffer
+		if id < 0x80 {
+			out.WriteByte(byte(id))
+		} else {
+			out.WriteByte(byte((id & 0x7F) | 0x80))
+			out.WriteByte(byte(id >> 7))
+		}
+		l := uint32(len(payload))
+		for {
+			b := byte(l & 0x7F)
+			l >>= 7
+			if l > 0 {
+				out.WriteByte(b | 0x80)
+			} else {
+				out.WriteByte(b)
+				break
+			}
+		}
+		out.Write(payload)
+		return out.Bytes()
+	}
+	xlStr := func(s string) []byte {
+		u := utf16.Encode([]rune(s))
+		b := make([]byte, 4+len(u)*2)
+		binary.LittleEndian.PutUint32(b[0:4], uint32(len(u)))
+		for i, v := range u {
+			binary.LittleEndian.PutUint16(b[4+i*2:4+i*2+2], v)
+		}
+		return b
+	}
+	var wbBin, shBin bytes.Buffer
+	var shP bytes.Buffer
+	shP.Write([]byte{0, 0, 0, 0, 1, 0, 0, 0})
+	shP.Write(xlStr("rId1"))
+	shP.Write(xlStr("NanSheet"))
+	wbBin.Write(biffRec(brtBundleSh, shP.Bytes()))
+	var pane [29]byte
+	binary.LittleEndian.PutUint64(pane[0:8], math.Float64bits(math.NaN()))
+	binary.LittleEndian.PutUint64(pane[8:16], math.Float64bits(1))
+	pane[28] = 0x01
+	shBin.Write(biffRec(brtPane, pane[:]))
+	var row0 [12]byte
+	shBin.Write(biffRec(brtRowHdr, row0[:]))
+	var cellNaN [16]byte
+	binary.LittleEndian.PutUint64(cellNaN[8:16], math.Float64bits(math.NaN()))
+	shBin.Write(biffRec(brtCellReal, cellNaN[:]))
+	var xlsbBuf bytes.Buffer
+	zwB := zip.NewWriter(&xlsbBuf)
+	addZipFile(t, zwB, "xl/workbook.bin", wbBin.String())
+	addZipFile(t, zwB, "xl/_rels/workbook.bin.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.bin"/></Relationships>`)
+	addZipFile(t, zwB, "xl/worksheets/sheet1.bin", shBin.String())
+	_ = zwB.Close()
+	xlsbWB, err := ParseBytes(xlsbBuf.Bytes(), "nan.xlsb")
+	if err != nil {
+		t.Fatalf("ParseBytes xlsb: %v", err)
+	}
+	if xlsbWB.Sheets[0].Rows[0].Cells[0].Type != CellError {
+		t.Fatalf("expected XLSB NaN cell -> CellError, got %+v", xlsbWB.Sheets[0].Rows[0].Cells[0])
+	}
+	mustMarshalDTO("xlsb", xlsbWB)
+}
+
+func TestODSRepeatOverflowAndEmptyStyledCells(t *testing.T) {
+	fods := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  office:mimetype="application/vnd.oasis.opendocument.spreadsheet">
+  <office:automatic-styles>
+    <style:style style:name="ceYellow" style:family="table-cell"><style:table-cell-properties fo:background-color="#FFF3CD"/></style:style>
+    <style:style style:name="ceFontInf" style:family="table-cell"><style:text-properties fo:font-size="+Infpt"/></style:style>
+  </office:automatic-styles>
+  <office:body><office:spreadsheet>
+    <table:table table:name="Banner">
+      <table:table-row>
+        <table:table-cell table:style-name="ceYellow" table:number-columns-repeated="3"/>
+        <table:table-cell table:style-name="ceFontInf" office:value-type="float" office:value="Inf"/>
+      </table:table-row>
+      <table:table-row table:number-rows-repeated="9223372036854775807">
+        <table:table-cell table:number-columns-repeated="9223372036854775807"/>
+      </table:table-row>
+      <table:table-row>
+        <table:table-cell office:value-type="string"><text:p>AfterOverflow</text:p></table:table-cell>
+      </table:table-row>
+    </table:table>
+  </office:spreadsheet></office:body>
+</office:document>`
+
+	wb, err := ParseBytes([]byte(fods), "overflow.fods")
+	if err != nil {
+		t.Fatalf("ParseBytes fods: %v", err)
+	}
+	sh := wb.Sheets[0]
+	if len(sh.Rows) != 1 || len(sh.Rows[0].Cells) != 4 {
+		t.Fatalf("expected 1 materialized row with 4 cells (3 shaded empty + 1 #NUM!), got rows=%d cells0=%d", len(sh.Rows), len(sh.Rows[0].Cells))
+	}
+	for col := 0; col < 3; col++ {
+		c := sh.Rows[0].Cells[col]
+		if c.Col != col || wb.Styles[c.StyleIdx].FillColor != "#FFF3CD" {
+			t.Fatalf("expected styled empty col %d fill #FFF3CD, got %+v style=%+v", col, c, wb.Styles[c.StyleIdx])
+		}
+	}
+	if sh.Rows[0].Cells[3].Type != CellError || sh.Rows[0].Cells[3].Display != "#NUM!" {
+		t.Fatalf("expected ODS Inf cell -> #NUM!, got %+v", sh.Rows[0].Cells[3])
+	}
+	for _, r := range sh.Rows {
+		if r.Index < 0 {
+			t.Fatalf("negative row index wrapped from repeat overflow: %d", r.Index)
+		}
+	}
+	dto := wb.ToRenderDTO("/api/v1/reader/b/asset", "", 0, 0, 100)
+	if _, merr := jsonx.Marshal(dto); merr != nil {
+		t.Fatalf("jsonx.Marshal(fods) failed: %v", merr)
 	}
 }

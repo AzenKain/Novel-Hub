@@ -11,6 +11,21 @@ function clampSlide(slide: number, total: number): number {
   return Math.max(1, Math.min(total, slide));
 }
 
+const DECK_VIRTUAL_THRESHOLD = 24;
+
+function isSlideInVirtualWindow(
+  zeroIdx: number,
+  total: number,
+  activeOneBased: number,
+  focusZeroIdx: number | null,
+  radius: number,
+): boolean {
+  if (total <= DECK_VIRTUAL_THRESHOLD) return true;
+  if (Math.abs(zeroIdx - (activeOneBased - 1)) <= 2) return true;
+  const center = focusZeroIdx ?? activeOneBased - 1;
+  return Math.abs(zeroIdx - center) <= radius;
+}
+
 export const DeckReader: React.FC<DeckReaderProps> = ({
   bookId,
   fileId,
@@ -42,9 +57,12 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
   const [showNotes, setShowNotes] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [stageSize, setStageSize] = useState({ width: 960, height: 540 });
+  const [filmstripFocusIdx, setFilmstripFocusIdx] = useState<number | null>(null);
+  const [stageFocusIdx, setStageFocusIdx] = useState<number | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const filmstripRef = useRef<HTMLElement>(null);
   const scrollSlideRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const touchStartXRef = useRef<number | null>(null);
   const onSlideChangeRef = useRef(onSlideChange);
@@ -76,6 +94,11 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
     document.addEventListener("fullscreenchange", onFsChange);
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
+
+  useEffect(() => {
+    setFilmstripFocusIdx(null);
+    setStageFocusIdx(null);
+  }, [currentSlide, viewMode]);
 
   useEffect(() => {
     if (jumpToSlide == null || totalSlides <= 0) return;
@@ -327,10 +350,31 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
 
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {showFilmstrip && viewMode !== "grid" && !isFullscreen && (
-          <aside className="deck-filmstrip hidden sm:flex flex-col gap-2.5 w-44 shrink-0 overflow-y-auto p-2.5 border-r border-(--reader-ui-border) bg-(--reader-ui-surface)">
+          <aside
+            ref={filmstripRef}
+            onScroll={(e) => {
+              if (totalSlides <= DECK_VIRTUAL_THRESHOLD) return;
+              const el = e.currentTarget;
+              const thumbH = Math.max(80, Math.round(slideHeightPt * thumbScale) + 34);
+              const approxIdx = Math.floor(
+                (el.scrollTop + el.clientHeight / 2) / thumbH,
+              );
+              setFilmstripFocusIdx(Math.max(0, Math.min(totalSlides - 1, approxIdx)));
+            }}
+            className="deck-filmstrip hidden sm:flex flex-col gap-2.5 w-44 shrink-0 overflow-y-auto p-2.5 border-r border-(--reader-ui-border) bg-(--reader-ui-surface)"
+          >
             {deck.slides.map((slide, idx) => {
               const num = idx + 1;
               const active = num === clampedSlide;
+              const shouldMount = isSlideInVirtualWindow(
+                idx,
+                totalSlides,
+                clampedSlide,
+                filmstripFocusIdx,
+                8,
+              );
+              const thumbBoxW = Math.round(slideWidthPt * thumbScale);
+              const thumbBoxH = Math.round(slideHeightPt * thumbScale);
               return (
                 <button
                   key={slide.number || num}
@@ -349,13 +393,23 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
                   }`}
                 >
                   <div className="w-full overflow-hidden rounded border border-black/10 bg-white shadow-xs">
-                    <DeckSlideCanvas
-                      slide={slide}
-                      slideWidthPt={slideWidthPt}
-                      slideHeightPt={slideHeightPt}
-                      scale={thumbScale}
-                      interactive={false}
-                    />
+                    {shouldMount ? (
+                      <DeckSlideCanvas
+                        slide={slide}
+                        slideWidthPt={slideWidthPt}
+                        slideHeightPt={slideHeightPt}
+                        scale={thumbScale}
+                        interactive={false}
+                      />
+                    ) : (
+                      <div
+                        data-deck-filmstrip-placeholder={num}
+                        className="flex items-center justify-center text-[11px] font-mono opacity-40 bg-black/5"
+                        style={{ width: `${thumbBoxW}px`, height: `${thumbBoxH}px` }}
+                      >
+                        {num}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center justify-between w-full px-0.5 text-[11px] font-mono opacity-80">
                     <span>{num}</span>
@@ -373,6 +427,30 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
 
         <div
           ref={stageRef}
+          onScroll={(e) => {
+            if (totalSlides <= DECK_VIRTUAL_THRESHOLD || viewMode === "single" || isFullscreen) {
+              return;
+            }
+            const el = e.currentTarget;
+            if (viewMode === "scroll") {
+              const itemH = Math.max(160, Math.round(slideHeightPt * scrollScale) + 52);
+              const approxIdx = Math.floor(
+                (el.scrollTop + el.clientHeight / 2) / itemH,
+              );
+              setStageFocusIdx(Math.max(0, Math.min(totalSlides - 1, approxIdx)));
+            } else if (viewMode === "grid") {
+              const w = stageSize.width || 960;
+              const cols = w >= 1280 ? 4 : w >= 1024 ? 3 : w >= 640 ? 2 : 1;
+              const gScale = Math.min(0.32, 240 / Math.max(100, slideWidthPt));
+              const rowH = Math.max(120, Math.round(slideHeightPt * gScale) + 52);
+              const approxRow = Math.floor(
+                (el.scrollTop + el.clientHeight / 2) / rowH,
+              );
+              setStageFocusIdx(
+                Math.max(0, Math.min(totalSlides - 1, approxRow * cols)),
+              );
+            }
+          }}
           className="flex-1 min-h-0 overflow-auto relative flex flex-col"
           onTouchStart={(e) => {
             if (viewMode === "single" || isFullscreen) {
@@ -433,6 +511,15 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
             <div className="flex flex-col items-center gap-6 py-6 px-4">
               {deck.slides.map((slide, idx) => {
                 const num = idx + 1;
+                const shouldMount = isSlideInVirtualWindow(
+                  idx,
+                  totalSlides,
+                  clampedSlide,
+                  stageFocusIdx,
+                  4,
+                );
+                const boxW = Math.round(slideWidthPt * scrollScale);
+                const boxH = Math.round(slideHeightPt * scrollScale);
                 return (
                   <div
                     key={slide.number || num}
@@ -445,14 +532,24 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
                     }`}
                   >
                     <div className="deck-slide-frame rounded shadow-md border border-black/10 bg-white">
-                      <DeckSlideCanvas
-                        slide={slide}
-                        slideWidthPt={slideWidthPt}
-                        slideHeightPt={slideHeightPt}
-                        scale={scrollScale}
-                        interactive={true}
-                        onImageClick={onImageClick}
-                      />
+                      {shouldMount ? (
+                        <DeckSlideCanvas
+                          slide={slide}
+                          slideWidthPt={slideWidthPt}
+                          slideHeightPt={slideHeightPt}
+                          scale={scrollScale}
+                          interactive={true}
+                          onImageClick={onImageClick}
+                        />
+                      ) : (
+                        <div
+                          data-deck-scroll-placeholder={num}
+                          className="flex items-center justify-center text-sm font-mono opacity-40 bg-black/5"
+                          style={{ width: `${boxW}px`, height: `${boxH}px` }}
+                        >
+                          {num} / {totalSlides}
+                        </div>
+                      )}
                     </div>
                     <span className="text-xs font-mono opacity-70">
                       {num} / {totalSlides}
@@ -469,6 +566,15 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
               {deck.slides.map((slide, idx) => {
                 const num = idx + 1;
                 const gridThumbScale = Math.min(0.32, 240 / Math.max(100, slideWidthPt));
+                const gridBoxW = Math.round(slideWidthPt * gridThumbScale);
+                const gridBoxH = Math.round(slideHeightPt * gridThumbScale);
+                const shouldMount = isSlideInVirtualWindow(
+                  idx,
+                  totalSlides,
+                  clampedSlide,
+                  stageFocusIdx,
+                  12,
+                );
                 return (
                   <button
                     key={slide.number || num}
@@ -484,13 +590,23 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
                     }`}
                   >
                     <div className="overflow-hidden rounded border border-black/10 bg-white shadow-xs">
-                      <DeckSlideCanvas
-                        slide={slide}
-                        slideWidthPt={slideWidthPt}
-                        slideHeightPt={slideHeightPt}
-                        scale={gridThumbScale}
-                        interactive={false}
-                      />
+                      {shouldMount ? (
+                        <DeckSlideCanvas
+                          slide={slide}
+                          slideWidthPt={slideWidthPt}
+                          slideHeightPt={slideHeightPt}
+                          scale={gridThumbScale}
+                          interactive={false}
+                        />
+                      ) : (
+                        <div
+                          data-deck-grid-placeholder={num}
+                          className="flex items-center justify-center text-xs font-mono opacity-40 bg-black/5"
+                          style={{ width: `${gridBoxW}px`, height: `${gridBoxH}px` }}
+                        >
+                          {num}
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center justify-between w-full px-1 text-xs font-mono">
                       <span className="truncate font-sans font-medium">

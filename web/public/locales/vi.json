@@ -1309,7 +1309,8 @@
       "warnings": "Lưu ý nhập: {{count}}",
       "cell_empty": "(Trống)",
       "series_fallback": "Chuỗi {{index}}",
-      "close_charts": "Đóng bảng"
+      "close_charts": "Đóng bảng",
+      "tables_heading": "Bảng dữ liệu"
     }
   },
   "analytics": {

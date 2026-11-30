@@ -22,8 +22,14 @@ type ExtractedImage struct {
 
 // ExtractImages extracts unique Image XObjects across all pages (Page 1 first).
 func (d *Document) ExtractImages() ([]ExtractedImage, error) {
+	out, _ := d.extractImagesWithKeys()
+	return out, nil
+}
+
+func (d *Document) extractImagesWithKeys() ([]ExtractedImage, map[string]string) {
 	var out []ExtractedImage
 	seen := make(map[string]bool)
+	keyToName := make(map[string]string)
 
 	for _, page := range d.pages {
 		pc, err := page.ExtractContent()
@@ -39,10 +45,11 @@ func (d *Document) ExtractImages() ([]ExtractedImage, error) {
 			img, ok := d.decodeImageStream(pim.Obj, pim.Ref, pim.Resources, len(out)+1)
 			if ok {
 				out = append(out, img)
+				keyToName[key] = img.Filename
 			}
 		}
 	}
-	return out, nil
+	return out, keyToName
 }
 
 // ExtractCoverImage scans up to maxPages lazily and returns the first image accepted by accept,

@@ -131,12 +131,59 @@ func TestReaderControllerGetGrid(t *testing.T) {
 	t.Run("bad request on negative row_start or invalid sheet query", func(t *testing.T) {
 		svc := &stubGridBookService{canRead: true}
 		app := setupApp(svc)
-		resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/v1/reader/book-1/grid?row_start=-5", nil))
+		cases := []string{
+			"/api/v1/reader/book-1/grid?row_start=-5",
+			"/api/v1/reader/book-1/grid?row_start=1048577",
+			"/api/v1/reader/book-1/grid?sheet=-1",
+			"/api/v1/reader/book-1/grid?sheet=256",
+			"/api/v1/reader/book-1/grid?row_limit=10001",
+			"/api/v1/reader/book-1/grid?sheet=notanint",
+		}
+		for _, target := range cases {
+			resp, err := app.Test(httptest.NewRequest(http.MethodGet, target, nil))
+			if err != nil {
+				t.Fatalf("app.Test(%s): %v", target, err)
+			}
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("GET %s status = %d, want 400", target, resp.StatusCode)
+			}
+		}
+	})
+
+	t.Run("not found when book does not exist", func(t *testing.T) {
+		svc := &stubGridBookService{
+			canRead: true,
+			bookErr: apperrors.New(apperrors.ErrNotFound, "book not found"),
+		}
+		app := setupApp(svc)
+		resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/v1/reader/missing/grid", nil))
 		if err != nil {
 			t.Fatalf("app.Test: %v", err)
 		}
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", resp.StatusCode)
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", resp.StatusCode)
+		}
+	})
+
+	t.Run("default query forwards nil sheet and zero pagination defaults", func(t *testing.T) {
+		svc := &stubGridBookService{
+			canRead: true,
+			grid: &response.GridDocumentResponse{
+				Format:     "csv",
+				SheetCount: 1,
+				Sheets:     []griddoc.RenderSheetSummaryDTO{{Index: 0, Name: "Sheet1", MaxRow: 1, MaxCol: 1}},
+			},
+		}
+		app := setupApp(svc)
+		resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/v1/reader/book-1/grid", nil))
+		if err != nil {
+			t.Fatalf("app.Test: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		if svc.gotSheet != nil || svc.gotStart != 0 || svc.gotLimit != 0 {
+			t.Fatalf("expected (nil, 0, 0), got (sheet=%v, start=%d, limit=%d)", svc.gotSheet, svc.gotStart, svc.gotLimit)
 		}
 	})
 

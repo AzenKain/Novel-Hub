@@ -4,15 +4,21 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/zlib"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 )
 
+const maxFilterChainDepth = 8
+
 func decodeFilters(raw []byte, dict Dict, budget *budgetTracker) ([]byte, error) {
 	filters, parms := extractFilterPipeline(dict)
 	if len(filters) == 0 {
 		return raw, nil
+	}
+	if len(filters) > maxFilterChainDepth {
+		return nil, fmt.Errorf("%w: filter chain depth %d exceeds limit %d", ErrDecodeBudget, len(filters), maxFilterChainDepth)
 	}
 
 	cur := raw
@@ -83,17 +89,31 @@ func extractFilterPipeline(dict Dict) ([]string, []Dict) {
 	return filters, parms
 }
 
-func readLimited(r io.Reader, budget *budgetTracker) ([]byte, error) {
-	maxBytes := DefaultLimits().MaxStreamDecodeBytes
+func maxStreamBytesFor(budget *budgetTracker) int64 {
 	if budget != nil {
-		maxBytes = budget.limits.MaxStreamDecodeBytes
+		return budget.limits.MaxStreamDecodeBytes
 	}
+	return DefaultLimits().MaxStreamDecodeBytes
+}
+
+func checkStreamOutLimit(budget *budgetTracker, curLen, maxOut int64, label string) error {
+	if curLen <= maxOut {
+		return nil
+	}
+	if budget != nil {
+		_ = budget.reserveStreamBytes(maxOut)
+	}
+	return fmt.Errorf("%w: %s exceeded %d bytes", ErrDecodeBudget, label, maxOut)
+}
+
+func readLimited(r io.Reader, budget *budgetTracker) ([]byte, error) {
+	maxBytes := maxStreamBytesFor(budget)
 	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("%w: decompressed stream exceeds %d bytes", ErrDecodeBudget, maxBytes)
+	if err := checkStreamOutLimit(budget, int64(len(data)), maxBytes, "decompressed stream"); err != nil {
+		return nil, err
 	}
 	if budget != nil {
 		if err := budget.reserveStreamBytes(int64(len(data))); err != nil {
@@ -110,7 +130,7 @@ func decodeFlate(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) 
 		out, err = readLimited(zr, budget)
 		_ = zr.Close()
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrDecodeBudget) {
 		// Handle zlib streams whose trailing Adler-32 checksum is missing/corrupt by stripping the 2-byte zlib header first.
 		var rawOut []byte
 		var rawErr = err
@@ -123,15 +143,21 @@ func decodeFlate(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) 
 			rawOut, rawErr = readLimited(fr, budget)
 			_ = fr.Close()
 		}
-		if rawErr != nil {
+		if rawErr != nil && !errors.Is(rawErr, ErrDecodeBudget) {
 			fr := flate.NewReader(bytes.NewReader(raw))
 			rawOut, rawErr = readLimited(fr, budget)
 			_ = fr.Close()
 		}
 		if rawErr != nil {
+			if errors.Is(rawErr, ErrDecodeBudget) {
+				return nil, rawErr
+			}
 			return nil, fmt.Errorf("flate decode: %w", err)
 		}
 		out = rawOut
+	}
+	if err != nil && errors.Is(err, ErrDecodeBudget) {
+		return nil, err
 	}
 	return applyPredictor(out, parms, budget)
 }
@@ -163,7 +189,14 @@ func applyPredictor(data []byte, parms Dict, budget *budgetTracker) ([]byte, err
 	if cols > (1<<28)/(colors*bpc) {
 		return nil, fmt.Errorf("%w: predictor row width overflow", ErrDecodeBudget)
 	}
+	maxAlloc := DefaultLimits().MaxStreamDecodeBytes
+	if budget != nil {
+		maxAlloc = budget.limits.MaxStreamDecodeBytes
+	}
 	rowBytes64 := (cols*colors*bpc + 7) / 8
+	if rowBytes64 > maxAlloc {
+		return nil, fmt.Errorf("%w: allocation size %d exceeds limit %d", ErrDecodeBudget, rowBytes64, maxAlloc)
+	}
 	if budget != nil {
 		if err := budget.checkAlloc(rowBytes64); err != nil {
 			return nil, err
@@ -171,6 +204,18 @@ func applyPredictor(data []byte, parms Dict, budget *budgetTracker) ([]byte, err
 	}
 
 	if pred == 2 {
+		if bpc < 8 {
+			// Sub-byte TIFF predictor unpacks one byte per sample (cols*colors); bound before allocation.
+			sampleBytes := cols * colors
+			if sampleBytes > maxAlloc {
+				return nil, fmt.Errorf("%w: predictor sample buffer %d exceeds limit %d", ErrDecodeBudget, sampleBytes, maxAlloc)
+			}
+			if budget != nil {
+				if err := budget.checkAlloc(sampleBytes); err != nil {
+					return nil, err
+				}
+			}
+		}
 		return applyTIFFPredictor2(data, int(cols), int(colors), int(bpc)), nil
 	}
 	if pred >= 10 && pred <= 15 {
@@ -209,15 +254,18 @@ func applyTIFFPredictor2(data []byte, cols, colors, bpc int) []byte {
 			}
 		}
 	case 1, 2, 4:
-		mask := (1 << bpc) - 1
+		mask := byte((1 << bpc) - 1)
 		rowSamples := cols * colors
-		samples := make([]int, rowSamples)
+		if len(data) < rowBytes {
+			return out
+		}
+		samples := make([]byte, rowSamples)
 		for rowStart := 0; rowStart+rowBytes <= len(out); rowStart += rowBytes {
 			bitPos := 0
 			for s := 0; s < rowSamples; s++ {
 				b := out[rowStart+(bitPos>>3)]
 				shift := 8 - bpc - (bitPos & 7)
-				samples[s] = int(b>>uint(shift)) & mask
+				samples[s] = byte(b>>uint(shift)) & mask
 				bitPos += bpc
 			}
 			for s := colors; s < rowSamples; s++ {
@@ -229,7 +277,7 @@ func applyTIFFPredictor2(data []byte, cols, colors, bpc int) []byte {
 			bitPos = 0
 			for s := 0; s < rowSamples; s++ {
 				shift := 8 - bpc - (bitPos & 7)
-				out[rowStart+(bitPos>>3)] |= byte((samples[s] & mask) << uint(shift))
+				out[rowStart+(bitPos>>3)] |= (samples[s] & mask) << uint(shift)
 				bitPos += bpc
 			}
 		}
@@ -364,15 +412,15 @@ func decodeASCIIHex(raw []byte, budget *budgetTracker) ([]byte, error) {
 		} else {
 			out = append(out, (high<<4)|n)
 			hasHigh = false
-			if int64(len(out)) > maxOut {
-				return nil, fmt.Errorf("%w: ASCIIHex exceeded stream limit", ErrDecodeBudget)
+			if err := checkStreamOutLimit(budget, int64(len(out)), maxOut, "ASCIIHex"); err != nil {
+				return nil, err
 			}
 		}
 	}
 	if hasHigh {
 		out = append(out, high<<4)
-		if int64(len(out)) > maxOut {
-			return nil, fmt.Errorf("%w: ASCIIHex exceeded stream limit", ErrDecodeBudget)
+		if err := checkStreamOutLimit(budget, int64(len(out)), maxOut, "ASCIIHex"); err != nil {
+			return nil, err
 		}
 	}
 	if budget != nil {
@@ -384,19 +432,26 @@ func decodeASCIIHex(raw []byte, budget *budgetTracker) ([]byte, error) {
 }
 
 func decodeASCII85(raw []byte, budget *budgetTracker) ([]byte, error) {
-	maxOut := DefaultLimits().MaxStreamDecodeBytes
-	if budget != nil {
-		maxOut = budget.limits.MaxStreamDecodeBytes
+	maxOut := maxStreamBytesFor(budget)
+	start := 0
+	for start < len(raw) && isPDFWhitespace(raw[start]) {
+		start++
 	}
-	capHint := len(raw)
+	if start+1 < len(raw) && raw[start] == '<' && raw[start+1] == '~' {
+		start += 2
+	}
+	capHint := len(raw) - start
 	if int64(capHint) > maxOut {
 		capHint = int(maxOut)
+	}
+	if capHint < 0 {
+		capHint = 0
 	}
 	out := make([]byte, 0, capHint)
 	var group [5]uint64
 	count := 0
 
-	for i := 0; i < len(raw); i++ {
+	for i := start; i < len(raw); i++ {
 		c := raw[i]
 		if isPDFWhitespace(c) {
 			continue
@@ -417,8 +472,8 @@ func decodeASCII85(raw []byte, budget *budgetTracker) ([]byte, error) {
 				return nil, fmt.Errorf("ASCII85 'z' inside partial tuple")
 			}
 			out = append(out, 0, 0, 0, 0)
-			if int64(len(out)) > maxOut {
-				return nil, fmt.Errorf("%w: ASCII85 exceeded stream limit", ErrDecodeBudget)
+			if err := checkStreamOutLimit(budget, int64(len(out)), maxOut, "ASCII85"); err != nil {
+				return nil, err
 			}
 			continue
 		}
@@ -433,8 +488,8 @@ func decodeASCII85(raw []byte, budget *budgetTracker) ([]byte, error) {
 				return nil, fmt.Errorf("ASCII85 tuple overflow")
 			}
 			out = append(out, byte(val>>24), byte(val>>16), byte(val>>8), byte(val))
-			if int64(len(out)) > maxOut {
-				return nil, fmt.Errorf("%w: ASCII85 exceeded stream limit", ErrDecodeBudget)
+			if err := checkStreamOutLimit(budget, int64(len(out)), maxOut, "ASCII85"); err != nil {
+				return nil, err
 			}
 			count = 0
 		}
@@ -447,11 +502,14 @@ func decodeASCII85(raw []byte, budget *budgetTracker) ([]byte, error) {
 			group[i] = 84 // 'u' padding
 		}
 		val := (((group[0]*85+group[1])*85+group[2])*85+group[3])*85 + group[4]
+		if val > 0xFFFFFFFF {
+			return nil, fmt.Errorf("ASCII85 trailing tuple overflow")
+		}
 		for k := 0; k < count-1; k++ {
 			out = append(out, byte(val>>(24-8*k)))
 		}
-		if int64(len(out)) > maxOut {
-			return nil, fmt.Errorf("%w: ASCII85 exceeded stream limit", ErrDecodeBudget)
+		if err := checkStreamOutLimit(budget, int64(len(out)), maxOut, "ASCII85"); err != nil {
+			return nil, err
 		}
 	}
 	if budget != nil {
@@ -463,6 +521,7 @@ func decodeASCII85(raw []byte, budget *budgetTracker) ([]byte, error) {
 }
 
 func decodeRunLength(raw []byte, budget *budgetTracker) ([]byte, error) {
+	maxOut := maxStreamBytesFor(budget)
 	var out []byte
 	for i := 0; i < len(raw); {
 		length := raw[i]
@@ -488,8 +547,8 @@ func decodeRunLength(raw []byte, budget *budgetTracker) ([]byte, error) {
 				out = append(out, b)
 			}
 		}
-		if budget != nil && int64(len(out)) > budget.limits.MaxStreamDecodeBytes {
-			return nil, fmt.Errorf("%w: RunLength exceeded stream limit", ErrDecodeBudget)
+		if err := checkStreamOutLimit(budget, int64(len(out)), maxOut, "RunLength"); err != nil {
+			return nil, err
 		}
 	}
 	if budget != nil {
@@ -544,6 +603,7 @@ func decodeLZW(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
 		return val, true
 	}
 
+	maxOut := maxStreamBytesFor(budget)
 	var out []byte
 	var prev []byte
 
@@ -574,8 +634,8 @@ func decodeLZW(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
 		}
 
 		out = append(out, entry...)
-		if budget != nil && int64(len(out)) > budget.limits.MaxStreamDecodeBytes {
-			return nil, fmt.Errorf("%w: LZW exceeded stream limit", ErrDecodeBudget)
+		if err := checkStreamOutLimit(budget, int64(len(out)), maxOut, "LZW"); err != nil {
+			return nil, err
 		}
 
 		if len(prev) > 0 && nextCode < maxTable {

@@ -9,11 +9,13 @@ import (
 
 	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/ebookparse/csv"
+	"novelhub/pkg/ebookparse/doc"
 	"novelhub/pkg/ebookparse/docx"
 	"novelhub/pkg/ebookparse/epub"
 	"novelhub/pkg/ebookparse/fb2"
 	"novelhub/pkg/ebookparse/htmlfile"
 	"novelhub/pkg/ebookparse/odt"
+	"novelhub/pkg/ebookparse/pdf"
 	"novelhub/pkg/ebookparse/plain"
 	"novelhub/pkg/ebookparse/presentation"
 	"novelhub/pkg/ebookparse/rtf"
@@ -177,6 +179,22 @@ func (p *Parser) SaveOriginalMetadataAndFix(filePath string, meta *ebookparse.Bo
 	return ebookparse.SaveMetadataSidecar(filePath, meta)
 }
 
+// ReadPrimaryEntryBytes extracts the primary readable document entry from a ZIP archive.
+func ReadPrimaryEntryBytes(filePath string) (name string, format string, data []byte, err error) {
+	entry, err := readPrimaryEntry(filePath)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return entry.name, entry.format, entry.data, nil
+}
+
+var readableArchiveFormats = []string{
+	"fb2", "epub", "kepub.epub", "pdf", "html", "htm", "md", "markdown", "txt", "rtf",
+	"doc", "docx", "docm", "dotx", "dotm", "odt", "ott", "fodt",
+	"pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pot", "pps", "odp", "otp", "fodp",
+	"xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "xlt", "ods", "ots", "fods", "csv", "tsv", "tab", "slk", "sylk",
+}
+
 func readPrimaryEntry(filePath string) (*entryData, error) {
 	reader, err := zip.OpenReader(filePath)
 	if err != nil {
@@ -186,7 +204,7 @@ func readPrimaryEntry(filePath string) (*entryData, error) {
 	if len(reader.File) > constants.MaxArchiveEntries {
 		return nil, fmt.Errorf("archive has too many entries")
 	}
-	for _, wanted := range []string{"fb2", "epub", "kepub.epub", "html", "htm", "md", "markdown", "txt", "rtf", "docx", "xlsx", "xls", "ods", "csv", "tsv", "slk"} {
+	for _, wanted := range readableArchiveFormats {
 		for _, file := range reader.File {
 			if file.FileInfo().IsDir() || entryFormat(file.Name) != wanted {
 				continue
@@ -260,8 +278,12 @@ func parserForEntry(format string) ebookparse.Parser {
 		return htmlfile.NewParser()
 	case "md", "markdown", "txt":
 		return plain.NewParser()
+	case "pdf":
+		return pdf.NewParser()
 	case "rtf":
 		return rtf.NewParser()
+	case "doc":
+		return doc.NewParser()
 	case "docx", "docm", "dotx", "dotm":
 		return docx.NewParser()
 	case "odt", "ott", "fodt":

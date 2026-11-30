@@ -1309,7 +1309,8 @@
       "warnings": "Уведомления импорта: {{count}}",
       "cell_empty": "(Пусто)",
       "series_fallback": "Ряд {{index}}",
-      "close_charts": "Закрыть панель"
+      "close_charts": "Закрыть панель",
+      "tables_heading": "Таблицы"
     }
   },
   "analytics": {

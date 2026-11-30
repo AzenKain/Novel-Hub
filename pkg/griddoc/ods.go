@@ -94,7 +94,7 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 		return newIdx
 	}
 
-	dec := xml.NewDecoder(bytes.NewReader(contentXML))
+	dec := newBoundedXMLDecoder(contentXML)
 	var curSheet *Sheet
 	var curRowIdx int
 	var curRowHeight float64
@@ -109,9 +109,49 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 	inCell := false
 	inAnnotation := false
 	inTextP := false
+	explicitSpaceEnd := false
+	implicitSpaceEnd := false
 	var textBuf strings.Builder
 	var annoBuf strings.Builder
 	var cellLink string
+
+	activeTextState := func() *strings.Builder {
+		if inAnnotation {
+			return &annoBuf
+		}
+		return &textBuf
+	}
+
+	writeCollapsedODFText := func(raw string) {
+		buf := activeTextState()
+		for i := 0; i < len(raw); i++ {
+			ch := raw[i]
+			if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+				if buf.Len() == 0 || explicitSpaceEnd || implicitSpaceEnd {
+					continue
+				}
+				buf.WriteByte(' ')
+				implicitSpaceEnd = true
+				continue
+			}
+			buf.WriteByte(ch)
+			explicitSpaceEnd = false
+			implicitSpaceEnd = false
+		}
+	}
+
+	trimTrailingImplicitSpace := func() {
+		if implicitSpaceEnd && !explicitSpaceEnd {
+			buf := activeTextState()
+			s := buf.String()
+			if strings.HasSuffix(s, " ") {
+				buf.Reset()
+				buf.WriteString(s[:len(s)-1])
+			}
+		}
+		implicitSpaceEnd = false
+		explicitSpaceEnd = false
+	}
 
 	type odsCellPending struct {
 		valType   string
@@ -138,25 +178,31 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 		if rep < 1 {
 			rep = 1
 		}
-		// Trim trailing empty cells (value-less cells) in the row
+		// Trim trailing empty cells unless they carry a visible fill/border style.
 		for len(curRowCells) > 0 {
 			last := curRowCells[len(curRowCells)-1]
-			if last.Type == CellEmpty && last.Formula == "" && last.Comment == nil && last.Hyperlink == "" {
+			if last.Type == CellEmpty && last.Formula == "" && last.Comment == nil && last.Hyperlink == "" && !odsHasVisibleCellStyle(wb, last.StyleIdx) {
 				curRowCells = curRowCells[:len(curRowCells)-1]
 			} else {
 				break
 			}
 		}
 
-		// Never materialize empty repeated rows or blank rows with no cells
+		// Never materialize empty repeated rows or blank rows with no visible cells
 		if len(curRowCells) == 0 && !curRowHidden && (rep > 1 || curRowHeight == 0) {
-			curRowIdx += rep
+			curRowIdx = addBoundedCursor(curRowIdx, rep, MaxRows)
+			return
+		}
+		if curRowIdx >= MaxRows {
 			return
 		}
 		// Even for rep == 1 empty styled row with default height (LibreOffice trailing row 1048576),
 		// skip materialization unless hidden or later rows exist; trailing empty rows are trimmed after table ends anyway.
 		matRep := rep
 		if matRep > 10000 {
+			if len(curRowCells) > 0 {
+				wb.addWarning(fmt.Sprintf("Sheet %q clipped repeated non-empty row at 10000 rows", curSheet.Name))
+			}
 			matRep = 10000
 		}
 		for k := 0; k < matRep && curRowIdx+k < MaxRows; k++ {
@@ -181,8 +227,8 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 			}
 			curSheet.Rows = append(curSheet.Rows, row)
 		}
-		// Always advance curRowIdx by the full repeat count to preserve alignment!
-		curRowIdx += rep
+		// Advance curRowIdx safely without signed integer wrap.
+		curRowIdx = addBoundedCursor(curRowIdx, rep, MaxRows)
 	}
 
 	finalizeSheetBounds := func(sh *Sheet) {
@@ -255,10 +301,7 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 				curColCursor = 0
 			case "table-column":
 				if inTable && curSheet != nil {
-					rep, _ := strconv.Atoi(attrVal(t.Attr, "number-columns-repeated"))
-					if rep < 1 {
-						rep = 1
-					}
+					rep := parseODSRepeatCount(attrVal(t.Attr, "number-columns-repeated"), MaxCols)
 					stName := attrVal(t.Attr, "style-name")
 					vis := attrVal(t.Attr, "visibility")
 					wPx := colWidthMap[stName]
@@ -278,16 +321,13 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 							Hidden:  hidden,
 						})
 					}
-					curColCursor += rep
+					curColCursor = addBoundedCursor(curColCursor, rep, MaxCols)
 				}
 			case "table-row":
 				if inTable {
 					inRow = true
 					curRowCells = curRowCells[:0]
-					curRowRepeat, _ = strconv.Atoi(attrVal(t.Attr, "number-rows-repeated"))
-					if curRowRepeat < 1 {
-						curRowRepeat = 1
-					}
+					curRowRepeat = parseODSRepeatCount(attrVal(t.Attr, "number-rows-repeated"), MaxRows)
 					curRowHeight = rowHeightMap[attrVal(t.Attr, "style-name")]
 					vis := attrVal(t.Attr, "visibility")
 					curRowHidden = vis == "collapse" || vis == "filter"
@@ -296,10 +336,7 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 			case "table-cell", "covered-table-cell":
 				if inRow {
 					inCell = true
-					rep, _ := strconv.Atoi(attrVal(t.Attr, "number-columns-repeated"))
-					if rep < 1 {
-						rep = 1
-					}
+					rep := parseODSRepeatCount(attrVal(t.Attr, "number-columns-repeated"), MaxCols)
 					cs, _ := strconv.Atoi(attrVal(t.Attr, "number-columns-spanned"))
 					rs, _ := strconv.Atoi(attrVal(t.Attr, "number-rows-spanned"))
 					pending = odsCellPending{
@@ -327,6 +364,8 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 			case "p":
 				if inCell {
 					inTextP = true
+					explicitSpaceEnd = false
+					implicitSpaceEnd = false
 					if textBuf.Len() > 0 && !inAnnotation {
 						textBuf.WriteByte('\n')
 					}
@@ -349,6 +388,8 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 					} else {
 						textBuf.WriteString(spaces)
 					}
+					explicitSpaceEnd = true
+					implicitSpaceEnd = false
 				}
 			case "tab":
 				if inCell && inTextP {
@@ -357,14 +398,19 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 					} else {
 						textBuf.WriteByte('\t')
 					}
+					explicitSpaceEnd = true
+					implicitSpaceEnd = false
 				}
 			case "line-break":
 				if inCell && inTextP {
+					trimTrailingImplicitSpace()
 					if inAnnotation {
 						annoBuf.WriteByte('\n')
 					} else {
 						textBuf.WriteByte('\n')
 					}
+					explicitSpaceEnd = true
+					implicitSpaceEnd = false
 				}
 			case "a":
 				if inCell && !inAnnotation {
@@ -408,12 +454,15 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 			case "annotation":
 				inAnnotation = false
 			case "p":
+				if inCell && inTextP {
+					trimTrailingImplicitSpace()
+				}
 				inTextP = false
 			case "table-cell", "covered-table-cell":
 				if inCell && curSheet != nil {
 					rep := pending.repeat
 					if pending.isCovered {
-						curColCursor += rep
+						curColCursor = addBoundedCursor(curColCursor, rep, MaxCols)
 						inCell = false
 						continue
 					}
@@ -429,12 +478,15 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 					}
 
 					hasValue := cell.Type != CellEmpty || cell.Formula != "" || cell.Comment != nil || cell.Hyperlink != ""
-					// Never materialize repeated empty styled cells (e.g. LibreOffice trailing number-columns-repeated="1016" with ce1)!
-					if !hasValue && (rep > 1 || cell.StyleIdx == 0) {
-						curColCursor += rep
+					// Skip unstyled empty cells, large LibreOffice trailing repeat fillers (>256), and invisible font-only styles.
+					if !hasValue && (cell.StyleIdx == 0 || rep > 256 || !odsHasVisibleCellStyle(wb, cell.StyleIdx)) {
+						curColCursor = addBoundedCursor(curColCursor, rep, MaxCols)
 					} else {
 						matRep := rep
 						if matRep > 256 {
+							if hasValue {
+								wb.addWarning(fmt.Sprintf("Sheet %q clipped repeated non-empty cell at 256 columns", curSheet.Name))
+							}
 							matRep = 256
 						}
 						for k := 0; k < matRep && curColCursor+k < MaxCols; k++ {
@@ -442,7 +494,7 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 							cCopy := cell
 							cCopy.Col = cPos
 							curRowCells = append(curRowCells, cCopy)
-							if pending.colSpan > 1 || pending.rowSpan > 1 {
+							if curRowIdx < MaxRows && (pending.colSpan > 1 || pending.rowSpan > 1) {
 								cs := pending.colSpan
 								rs := pending.rowSpan
 								if cs < 1 {
@@ -459,19 +511,15 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 								})
 							}
 						}
-						// Always advance curColCursor by full rep so columns stay aligned!
-						curColCursor += rep
+						// Advance curColCursor safely without signed integer wrap.
+						curColCursor = addBoundedCursor(curColCursor, rep, MaxCols)
 					}
 					inCell = false
 				}
 			}
 		case xml.CharData:
 			if inCell && inTextP {
-				if inAnnotation {
-					annoBuf.Write(t)
-				} else {
-					textBuf.Write(t)
-				}
+				writeCollapsedODFText(string(t))
 			}
 		}
 	}
@@ -492,6 +540,13 @@ func buildODSCell(valType, valStr, dateVal, timeVal, boolVal, currency, formula,
 	switch valType {
 	case "float", "percentage", "currency":
 		if num, err := strconv.ParseFloat(strings.TrimSpace(valStr), 64); err == nil {
+			if !isFiniteFloat(num) {
+				c.Type = CellError
+				c.Num = 0
+				c.Raw = "#NUM!"
+				c.Display = "#NUM!"
+				return c
+			}
 			c.Type = CellNumber
 			c.Num = num
 			c.Raw = valStr
@@ -541,7 +596,9 @@ func buildODSCell(valType, valStr, dateVal, timeVal, boolVal, currency, formula,
 			return c
 		}
 	case "boolean":
-		b := strings.EqualFold(strings.TrimSpace(boolVal), "true") || strings.EqualFold(strings.TrimSpace(text), "true")
+		trimBool := strings.TrimSpace(boolVal)
+		trimTxt := strings.TrimSpace(text)
+		b := trimBool == "1" || strings.EqualFold(trimBool, "true") || trimTxt == "1" || strings.EqualFold(trimTxt, "true")
 		c.Type = CellBool
 		c.Bool = b
 		if b {
@@ -620,31 +677,60 @@ func parseODSISO8601Date(raw string, date1904 bool) (float64, bool, bool) {
 
 func parseODSTimeDuration(raw string) (float64, bool) {
 	s := strings.TrimSpace(raw)
-	if !strings.HasPrefix(s, "PT") && !strings.HasPrefix(s, "-PT") {
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	if !strings.HasPrefix(s, "P") || len(s) < 2 {
 		return 0, false
 	}
-	neg := strings.HasPrefix(s, "-")
-	s = strings.TrimPrefix(strings.TrimPrefix(s, "-"), "PT")
-	var h, m, sec float64
-	var buf strings.Builder
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		if (ch >= '0' && ch <= '9') || ch == '.' {
-			buf.WriteByte(ch)
-			continue
-		}
-		v, _ := strconv.ParseFloat(buf.String(), 64)
-		buf.Reset()
-		switch ch {
-		case 'H':
-			h = v
-		case 'M':
-			m = v
-		case 'S':
-			sec = v
+	datePart, timePart, hasT := strings.Cut(s[1:], "T")
+	var days, h, m, sec float64
+	if datePart != "" {
+		var buf strings.Builder
+		for i := 0; i < len(datePart); i++ {
+			ch := datePart[i]
+			if (ch >= '0' && ch <= '9') || ch == '.' {
+				buf.WriteByte(ch)
+				continue
+			}
+			v, ok := parseFiniteFloat(buf.String())
+			buf.Reset()
+			if !ok {
+				return 0, false
+			}
+			switch ch {
+			case 'D':
+				days += v
+			case 'W':
+				days += v * 7
+			default:
+				return 0, false
+			}
 		}
 	}
-	serial := (h*3600 + m*60 + sec) / 86400.0
+	if hasT {
+		var buf strings.Builder
+		for i := 0; i < len(timePart); i++ {
+			ch := timePart[i]
+			if (ch >= '0' && ch <= '9') || ch == '.' {
+				buf.WriteByte(ch)
+				continue
+			}
+			v, ok := parseFiniteFloat(buf.String())
+			buf.Reset()
+			if !ok {
+				v = 0
+			}
+			switch ch {
+			case 'H':
+				h = v
+			case 'M':
+				m = v
+			case 'S':
+				sec = v
+			}
+		}
+	}
+	serial := days + (h*3600+m*60+sec)/86400.0
 	if neg {
 		serial = -serial
 	}
@@ -657,7 +743,7 @@ type odsStyleNode struct {
 }
 
 func parseODSStylesXML(data []byte, rawStyles map[string]odsStyleNode, colWidths map[string]float64, rowHeights map[string]float64) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	var curName, curParent, curFamily string
 	var curStyle Style
 	inStyle := false
@@ -896,8 +982,8 @@ func parseODFLengthPx(raw string) float64 {
 	default:
 		return 0
 	}
-	v, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
-	if err != nil || v <= 0 {
+	v, ok := parseFiniteFloat(numStr)
+	if !ok || v <= 0 {
 		return 0
 	}
 	px := v * mult
@@ -910,9 +996,34 @@ func parseODFLengthPx(raw string) float64 {
 func parseODFLengthPt(raw string) float64 {
 	raw = strings.TrimSpace(strings.ToLower(raw))
 	if strings.HasSuffix(raw, "pt") {
-		if v, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(raw, "pt")), 64); err == nil && v > 0 {
+		if v, ok := parseFiniteFloat(strings.TrimSuffix(raw, "pt")); ok && v > 0 && v <= 4096 {
 			return v
 		}
 	}
 	return 0
+}
+
+func parseODSRepeatCount(raw string, maxVal int) int {
+	if raw == "" {
+		return 1
+	}
+	v, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || v < 1 {
+		return 1
+	}
+	if maxVal > 0 && v > maxVal {
+		return maxVal
+	}
+	return v
+}
+
+func odsHasVisibleCellStyle(wb *Workbook, styleIdx int) bool {
+	if wb == nil || styleIdx <= 0 || styleIdx >= len(wb.Styles) {
+		return false
+	}
+	st := wb.Styles[styleIdx]
+	hasBorder := func(b *BorderSide) bool {
+		return b != nil && b.Style != "" && b.Style != "none"
+	}
+	return st.FillColor != "" || hasBorder(st.BorderTop) || hasBorder(st.BorderRight) || hasBorder(st.BorderBottom) || hasBorder(st.BorderLeft)
 }

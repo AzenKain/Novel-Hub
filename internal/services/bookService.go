@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sync/singleflight"
 
 	"novelhub/internal/dtos/request"
 	"novelhub/internal/dtos/response"
@@ -119,6 +120,7 @@ type bookService struct {
 	assetCache     cache.ByteCache
 	gridWbMu       sync.Mutex
 	gridWbLRU      []cachedGridWorkbook
+	gridWbSFG      singleflight.Group
 }
 
 func NewBookService(repo repositories.BookDBRepository, featureRepo repositories.FeatureRepository, libraryRepo repositories.LibraryRepository, fileRepo repositories.BookFileRepository, parsers ebookparse.Registry, txManager database.TxManager, settings SettingsService, permissions PermissionCache, jobQueue *worker.Queue, assetCache cache.ByteCache) BookService {
@@ -1080,14 +1082,32 @@ func (s *bookService) GetChapterHTML(ctx context.Context, bookID string, chapter
 	return rewriteReaderHTML(content, bookID, contentPath, fileID), nil
 }
 
+func isActiveReaderAssetContent(contentType string, data []byte) bool {
+	lowCT := strings.ToLower(contentType)
+	if strings.Contains(lowCT, "html") || strings.Contains(lowCT, "javascript") || strings.Contains(lowCT, "ecmascript") || strings.Contains(lowCT, "svg") {
+		return true
+	}
+	if len(data) > 0 && (strings.Contains(lowCT, "xml") || strings.HasPrefix(lowCT, "text/plain")) {
+		head := data
+		if len(head) > 512 {
+			head = head[:512]
+		}
+		lowHead := strings.ToLower(string(head))
+		if strings.Contains(lowHead, "<svg") || strings.Contains(lowHead, "<!doctype html") || strings.Contains(lowHead, "<html") || strings.Contains(lowHead, "<script") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *bookService) GetAsset(ctx context.Context, bookID string, assetPath string, fileID string) (*models.ReaderAssetEntity, error) {
 	file, err := s.GetBookFile(ctx, bookID, fileID)
 	if err != nil {
 		return nil, err
 	}
 	contentType := readerAssetContentType(assetPath)
-	if contentType == "text/html" || contentType == "application/javascript" || contentType == "image/svg+xml" {
-		return nil, fmt.Errorf("active reader assets are not served inline")
+	if isActiveReaderAssetContent(contentType, nil) {
+		return nil, apperrors.New(apperrors.ErrForbidden, "active reader assets are not served inline")
 	}
 
 	load := func() ([]byte, error) {
@@ -1110,6 +1130,9 @@ func (s *bookService) GetAsset(ctx context.Context, bookID string, assetPath str
 
 	if contentType == "application/octet-stream" {
 		contentType = http.DetectContentType(data)
+		if isActiveReaderAssetContent(contentType, data) {
+			return nil, apperrors.New(apperrors.ErrForbidden, "active reader assets are not served inline")
+		}
 	}
 
 	if contentType == "text/css" {

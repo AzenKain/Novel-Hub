@@ -18,7 +18,12 @@ func decodeTextBytes(data []byte) string {
 		return ""
 	}
 	if len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
-		data = data[3:]
+		rest := data[3:]
+		if utf8.Valid(rest) {
+			return string(rest)
+		}
+		// UTF-8 BOM explicitly declares UTF-8; replace isolated invalid bytes rather than corrupting valid sequences as cp1252.
+		return strings.ToValidUTF8(string(rest), "\uFFFD")
 	} else if len(data) >= 2 && data[0] == 0xFF && data[1] == 0xFE {
 		return decodeUTF16Bytes(data[2:], binary.LittleEndian)
 	} else if len(data) >= 2 && data[0] == 0xFE && data[1] == 0xFF {
@@ -254,18 +259,25 @@ func inferCSVDateRules(records [][]string) ([]csvDateRule, bool) {
 }
 
 func parseDelimitedBytes(data []byte, filename string, forcedDelim rune) (*Workbook, error) {
+	if len(data) > MaxPartBytes {
+		return nil, fmt.Errorf("delimited spreadsheet exceeds maximum size (%d bytes)", MaxPartBytes)
+	}
 	text := decodeTextBytes(data)
-	delim, hasSep, body := extractSepDirective(text)
+	delim := forcedDelim
+	body := text
 	quote := '"'
-	if !hasSep {
-		if forcedDelim != 0 {
-			delim = forcedDelim
+	if forcedDelim == 0 {
+		sepDelim, hasSep, trimmedBody := extractSepDirective(text)
+		if hasSep {
+			delim = sepDelim
+			body = trimmedBody
+			if delim == quote {
+				// Disable quoting when delimiter itself is `"`, matching GridCraft csv.rs
+				quote = 0
+			}
 		} else {
 			delim = sniffDelimiter(body)
 		}
-	} else if delim == quote {
-		// Disable quoting when delimiter itself is `"`, matching GridCraft csv.rs
-		quote = 0
 	}
 
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(filename), "."))
@@ -278,10 +290,26 @@ func parseDelimitedBytes(data []byte, filename string, forcedDelim rune) (*Workb
 	}
 
 	var rawRecords [][]string
+	nonEmptySeen := 0
+	truncatedByCap := false
 	parseDelimitedRecords(body, delim, quote, MaxCols, MaxRows, func(rec []string) bool {
+		rowNonEmpty := 0
+		for cIdx, rawVal := range rec {
+			if cIdx >= MaxCols {
+				break
+			}
+			if strings.TrimSpace(rawVal) != "" {
+				rowNonEmpty++
+			}
+		}
 		cp := make([]string, len(rec))
 		copy(cp, rec)
 		rawRecords = append(rawRecords, cp)
+		nonEmptySeen += rowNonEmpty
+		if nonEmptySeen >= MaxExpandedCells {
+			truncatedByCap = true
+			return false
+		}
 		return true
 	})
 
@@ -302,6 +330,9 @@ func parseDelimitedBytes(data []byte, filename string, forcedDelim rune) (*Workb
 	}
 	if hasDateConflict {
 		wb.addWarning("Some columns contain conflicting date formats (DMY & MDY) and were kept as text.")
+	}
+	if truncatedByCap {
+		wb.addWarning(fmt.Sprintf("Reached workbook cell cap (%d)", MaxExpandedCells))
 	}
 
 	showGrid := true
@@ -472,8 +503,8 @@ func digitsOnlyCount(s string) string {
 }
 
 func parseCommaFloat(s string) (float64, error) {
-	if strings.Contains(s, " ") {
-		return 0, fmt.Errorf("spaces not numeric")
+	if strings.ContainsAny(s, " _") {
+		return 0, fmt.Errorf("invalid numeric characters")
 	}
 	if strings.Contains(s, ",") {
 		unsigned := strings.TrimPrefix(strings.TrimPrefix(s, "-"), "+")
@@ -489,7 +520,11 @@ func parseCommaFloat(s string) (float64, error) {
 		}
 		s = strings.ReplaceAll(s, ",", "")
 	}
-	return strconv.ParseFloat(s, 64)
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || !isFiniteFloat(v) {
+		return 0, fmt.Errorf("non-finite or invalid float")
+	}
+	return v, nil
 }
 
 func splitSlashOrDashDateParts(s string) (a, b, year int, ok bool) {
@@ -515,7 +550,7 @@ func splitSlashOrDashDateParts(s string) (a, b, year int, ok bool) {
 		return 0, 0, 0, false
 	}
 	if p2 >= 0 && p2 < 100 {
-		if p2 >= 70 {
+		if p2 >= 30 {
 			p2 += 1900
 		} else {
 			p2 += 2000
@@ -566,6 +601,7 @@ func parseSYLKBytes(data []byte, filename string) (*Workbook, error) {
 
 	curRow, curCol := 0, 0
 	rowCells := make(map[int]map[int]Cell)
+	sylkFormulas := make(map[[2]int]string)
 	cellCount := 0
 	setCell := func(r, c int, mutate func(*Cell)) {
 		if r < 0 || c < 0 || r >= MaxRows || c >= MaxCols {
@@ -643,8 +679,8 @@ sylkLoop:
 					if len(parts) == 3 {
 						c1, err1 := strconv.Atoi(parts[0])
 						c2, err2 := strconv.Atoi(parts[1])
-						w, err3 := strconv.ParseFloat(parts[2], 64)
-						if err1 == nil && err2 == nil && err3 == nil && c1 > 0 && c2 >= c1 && c2 <= 1024 {
+						w, okW := parseFiniteFloat(parts[2])
+						if err1 == nil && err2 == nil && okW && c1 > 0 && c2 >= c1 && c2 <= 1024 {
 							sh.Cols = append(sh.Cols, ColDef{
 								Start:   c1 - 1,
 								End:     c2 - 1,
@@ -666,6 +702,8 @@ sylkLoop:
 			valStr := ""
 			hasVal := false
 			formulaR1C1 := ""
+			isShared := false
+			sharedRow, sharedCol := -1, -1
 			for _, f := range fields[1:] {
 				if f == "" {
 					continue
@@ -686,11 +724,29 @@ sylkLoop:
 					valStr = f[1:]
 				case 'E':
 					formulaR1C1 = unescapeSYLK(f[1:])
+				case 'S':
+					isShared = true
+				case 'R':
+					if isShared {
+						if parsed, err := strconv.Atoi(f[1:]); err == nil && parsed > 0 {
+							sharedRow = parsed - 1
+						}
+					}
+				case 'C':
+					if isShared {
+						if parsed, err := strconv.Atoi(f[1:]); err == nil && parsed > 0 {
+							sharedCol = parsed - 1
+						}
+					}
 				}
+			}
+			if formulaR1C1 == "" && isShared && sharedRow >= 0 && sharedCol >= 0 {
+				formulaR1C1 = sylkFormulas[[2]int{sharedRow, sharedCol}]
 			}
 			if hasVal || formulaR1C1 != "" {
 				setCell(r, c, func(cell *Cell) {
 					if formulaR1C1 != "" {
+						sylkFormulas[[2]int{r, c}] = formulaR1C1
 						cell.Formula = sylkR1C1ToA1(formulaR1C1, r, c)
 					}
 					if hasVal {
@@ -732,15 +788,9 @@ sylkLoop:
 func splitSYLKFields(line string) []string {
 	var fields []string
 	var cur strings.Builder
-	inQuote := false
 	for i := 0; i < len(line); i++ {
 		ch := line[i]
-		if ch == '"' {
-			inQuote = !inQuote
-			cur.WriteByte(ch)
-			continue
-		}
-		if ch == ';' && !inQuote {
+		if ch == ';' {
 			if i+1 < len(line) && line[i+1] == ';' {
 				cur.WriteString(";;")
 				i++
@@ -790,6 +840,13 @@ func parseSYLKValue(raw string, cell *Cell, _ *Workbook) {
 		return
 	}
 	if num, err := strconv.ParseFloat(s, 64); err == nil {
+		if !isFiniteFloat(num) {
+			cell.Type = CellError
+			cell.Num = 0
+			cell.Raw = "#NUM!"
+			cell.Display = "#NUM!"
+			return
+		}
 		cell.Type = CellNumber
 		cell.Num = num
 		cell.Raw = s

@@ -370,7 +370,15 @@ describe("DeckReader", () => {
               fill: { kind: "picture", opacity: 1, asset_url: "/api/img/tex.png" },
               text: {
                 wrap: true,
-                paragraphs: [{ runs: [{ text: "Readable Unflipped Text" }] }],
+                paragraphs: [
+                  {
+                    runs: [
+                      { text: "Readable Unflipped Text" },
+                      { text: "UnsafeJSLink", hyperlink: "javascript:alert(1)" },
+                      { text: "SafeExtLink", hyperlink: "https://example.com/safe" },
+                    ],
+                  },
+                ],
               },
             },
             {
@@ -439,5 +447,137 @@ describe("DeckReader", () => {
     // 4. Scatter chart renders circle points
     const circles = stageFrame!.querySelectorAll("svg circle");
     expect(circles.length).toBeGreaterThanOrEqual(3);
+
+    // 5. Hyperlinks are filtered via allowlist: javascript: renders as <span>, https: renders as <a>
+    const anchors = Array.from(stageFrame!.querySelectorAll("a"));
+    expect(anchors.some((a) => a.textContent?.includes("UnsafeJSLink"))).toBe(false);
+    expect(stageFrame!.textContent).toContain("UnsafeJSLink");
+    const safeAnchor = anchors.find((a) => a.textContent?.includes("SafeExtLink"));
+    expect(safeAnchor?.getAttribute("href")).toBe("https://example.com/safe");
+  });
+
+  it("renders nested group children, pie slice point_colors, and virtualizes large slide decks", async () => {
+    const slides = Array.from({ length: 30 }, (_, idx) => ({
+      index: idx,
+      number: idx + 1,
+      title: `Slide ${idx + 1}`,
+      elements:
+        idx === 0
+          ? [
+              {
+                kind: "group" as const,
+                x: 20,
+                y: 20,
+                width: 300,
+                height: 120,
+                children: [
+                  {
+                    kind: "shape" as const,
+                    x: 10,
+                    y: 10,
+                    width: 120,
+                    height: 80,
+                    svg_path: "M 0 0 L 120 0 L 120 80 L 0 80 Z",
+                    fill: {
+                      kind: "linear" as const,
+                      opacity: 1,
+                      stops: [
+                        { position: 0, color: "#112233", opacity: 1 },
+                        { position: 1, color: "#445566", opacity: 1 },
+                      ],
+                    },
+                    text: { wrap: true, paragraphs: [{ runs: [{ text: "Grouped Alpha" }] }] },
+                  },
+                  {
+                    kind: "shape" as const,
+                    x: 150,
+                    y: 10,
+                    width: 120,
+                    height: 80,
+                    svg_path: "M 0 0 L 120 0 L 120 80 L 0 80 Z",
+                    fill: {
+                      kind: "linear" as const,
+                      opacity: 1,
+                      stops: [
+                        { position: 0, color: "#778899", opacity: 1 },
+                        { position: 1, color: "#aabbcc", opacity: 1 },
+                      ],
+                    },
+                    text: { wrap: true, paragraphs: [{ runs: [{ text: "Grouped Beta" }] }] },
+                  },
+                ],
+              },
+              {
+                kind: "chart" as const,
+                x: 340,
+                y: 20,
+                width: 320,
+                height: 200,
+                chart: {
+                  chart_type: "pie" as const,
+                  title: "Market Share",
+                  categories: ["Alpha", "Beta"],
+                  series: [
+                    {
+                      name: "Share",
+                      values: [60, 40],
+                      color: "#123456",
+                      point_colors: ["#aa11bb", "#22ccdd"],
+                    },
+                  ],
+                  show_legend: true,
+                },
+              },
+            ]
+          : [
+              {
+                kind: "shape" as const,
+                x: 20,
+                y: 20,
+                width: 200,
+                height: 40,
+                text: { wrap: true, paragraphs: [{ runs: [{ text: `Slide Body ${idx + 1}` }] }] },
+              },
+            ],
+    }));
+
+    mockDeckState.data = {
+      format: "pptx",
+      metadata: { title: "Large Deck", author: "QA" },
+      slide_width_pt: 960,
+      slide_height_pt: 540,
+      slide_count: slides.length,
+      slides,
+    };
+
+    await act(async () => {
+      root.render(<DeckReader bookId="b-large" title="Large Deck" theme="light" />);
+    });
+
+    // Nested group renders both children and gives each gradient a unique ID
+    expect(container.textContent).toContain("Grouped Alpha");
+    expect(container.textContent).toContain("Grouped Beta");
+    const gradIds = Array.from(container.querySelectorAll("linearGradient")).map((g) => g.id);
+    expect(gradIds.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(gradIds).size).toBe(gradIds.length);
+
+    // Pie slice fills honor custom point_colors instead of collapsing onto fallback palette
+    const paths = Array.from(container.querySelectorAll("svg path")).map((p) =>
+      p.getAttribute("fill")?.toLowerCase(),
+    );
+    expect(paths).toContain("#aa11bb");
+    expect(paths).toContain("#22ccdd");
+
+    // Large deck virtualizes distant filmstrip/grid thumbnails behind lightweight placeholders
+    const filmstripPlaceholders = container.querySelectorAll("[data-deck-filmstrip-placeholder]");
+    expect(filmstripPlaceholders.length).toBeGreaterThan(0);
+
+    const gridBtn = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.getAttribute("title") === "Grid",
+    );
+    await act(async () => {
+      gridBtn!.click();
+    });
+    expect(container.querySelectorAll("[data-deck-grid-placeholder]").length).toBeGreaterThan(0);
   });
 });

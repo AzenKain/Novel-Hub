@@ -126,22 +126,23 @@ func parseXRefChain(data []byte, offset, headerOff int64, tbl *xrefTable, limits
 
 		var stepTrailer Dict
 		if tok.kind == tokKeyword && tok.str == "xref" {
-			tr, err := parseClassicXRef(data, lex, headerOff, tbl, limits)
+			tr, classicFree, err := parseClassicXRef(data, lex, headerOff, tbl, limits)
 			if err != nil {
 				return err
 			}
 			stepTrailer = tr
 
-			// Hybrid PDFs (PDF 1.5) may specify /XRefStm alongside classic xref.
+			// Hybrid PDFs (PDF 1.5) may specify /XRefStm alongside classic xref; allow /XRefStm
+			// to fill compressed/uncompressed entries for objects marked free ('f') in this table.
 			if xrefStmOff, ok := tr.GetInt("XRefStm"); ok && xrefStmOff > 0 {
 				resolvedStmOff := resolveXRefOffset(data, headerOff, xrefStmOff)
 				if resolvedStmOff >= 0 && !visited[resolvedStmOff] {
 					visited[resolvedStmOff] = true
-					_, _ = parseXRefStreamAt(data, resolvedStmOff, headerOff, tbl, limits, budget)
+					_, _ = parseXRefStreamAt(data, resolvedStmOff, headerOff, tbl, limits, budget, classicFree)
 				}
 			}
 		} else {
-			tr, err := parseXRefStreamAt(data, curOffset, headerOff, tbl, limits, budget)
+			tr, err := parseXRefStreamAt(data, curOffset, headerOff, tbl, limits, budget, nil)
 			if err != nil {
 				return err
 			}
@@ -174,34 +175,35 @@ func checkXRefObjectBudget(existing int, addCount int64, limits Limits) error {
 	return nil
 }
 
-func parseClassicXRef(data []byte, lex *lexer, headerOff int64, tbl *xrefTable, limits Limits) (Dict, error) {
+func parseClassicXRef(data []byte, lex *lexer, headerOff int64, tbl *xrefTable, limits Limits) (Dict, map[int]bool, error) {
+	var addedFree map[int]bool
 	for {
 		tok := lex.nextToken()
 		if tok.kind == tokEOF {
-			return nil, fmt.Errorf("unexpected EOF in classic xref")
+			return nil, nil, fmt.Errorf("unexpected EOF in classic xref")
 		}
 		if tok.kind == tokKeyword && tok.str == "trailer" {
 			p := newParser(data, lex.pos, limits.MaxRecursionDepth, nil)
 			obj, err := p.parseObject(0)
 			if err != nil {
-				return nil, fmt.Errorf("parse trailer: %w", err)
+				return nil, nil, fmt.Errorf("parse trailer: %w", err)
 			}
 			tr, ok := AsDict(obj)
 			if !ok {
-				return nil, fmt.Errorf("trailer is not a dict")
+				return nil, nil, fmt.Errorf("trailer is not a dict")
 			}
-			return tr, nil
+			return tr, addedFree, nil
 		}
 		if tok.kind != tokInt {
-			return nil, fmt.Errorf("unexpected token %q in xref", tok.str)
+			return nil, nil, fmt.Errorf("unexpected token %q in xref", tok.str)
 		}
 		startObj := int(tok.intVal)
 		cntTok := lex.nextToken()
 		if cntTok.kind != tokInt || cntTok.intVal < 0 {
-			return nil, fmt.Errorf("invalid xref subsection count")
+			return nil, nil, fmt.Errorf("invalid xref subsection count")
 		}
 		if err := checkXRefObjectBudget(len(tbl.entries), cntTok.intVal, limits); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		count := int(cntTok.intVal)
 
@@ -210,7 +212,7 @@ func parseClassicXRef(data []byte, lex *lexer, headerOff int64, tbl *xrefTable, 
 			genTok := lex.nextToken()
 			flagTok := lex.nextToken()
 			if offTok.kind != tokInt || genTok.kind != tokInt || flagTok.kind != tokKeyword {
-				return nil, fmt.Errorf("malformed classic xref entry")
+				return nil, nil, fmt.Errorf("malformed classic xref entry")
 			}
 			objNum := startObj + i
 			if _, exists := tbl.entries[objNum]; exists {
@@ -219,6 +221,10 @@ func parseClassicXRef(data []byte, lex *lexer, headerOff int64, tbl *xrefTable, 
 			switch flagTok.str {
 			case "f":
 				tbl.entries[objNum] = xrefEntry{kind: xrefFree}
+				if addedFree == nil {
+					addedFree = make(map[int]bool)
+				}
+				addedFree[objNum] = true
 			case "n":
 				if offTok.intVal > 0 {
 					entryOff := offTok.intVal
@@ -236,7 +242,7 @@ func parseClassicXRef(data []byte, lex *lexer, headerOff int64, tbl *xrefTable, 
 	}
 }
 
-func parseXRefStreamAt(data []byte, offset, headerOff int64, tbl *xrefTable, limits Limits, budget *budgetTracker) (Dict, error) {
+func parseXRefStreamAt(data []byte, offset, headerOff int64, tbl *xrefTable, limits Limits, budget *budgetTracker, hybridClassicFree map[int]bool) (Dict, error) {
 	p := newParser(data, int(offset), limits.MaxRecursionDepth, nil)
 	t0 := p.next()
 	t1 := p.next()
@@ -316,8 +322,10 @@ func parseXRefStreamAt(data []byte, offset, headerOff int64, tbl *xrefTable, lim
 			pos += entrySize
 
 			objNum := startObj + i
-			if _, exists := tbl.entries[objNum]; exists {
-				continue
+			if existing, exists := tbl.entries[objNum]; exists {
+				if !(hybridClassicFree != nil && hybridClassicFree[objNum] && existing.kind == xrefFree && f0 != 0) {
+					continue
+				}
 			}
 			switch f0 {
 			case 0:
@@ -466,7 +474,7 @@ func repairXRefByScan(data []byte, limits Limits, budget *budgetTracker) (*xrefT
 					tbl.trailer = stm.Dict
 				}
 				// Populate any compressed ObjStm entries from this XRef stream.
-				_, _ = parseXRefStreamAt(data, sc.offset, 0, tbl, limits, budget)
+				_, _ = parseXRefStreamAt(data, sc.offset, 0, tbl, limits, budget, nil)
 			}
 		}
 		if d, ok := AsDict(obj); ok && catalogCandidate == nil {

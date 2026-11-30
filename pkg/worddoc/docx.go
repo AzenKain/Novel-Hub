@@ -7,7 +7,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -19,14 +18,15 @@ type docxPackage interface {
 }
 
 type zipDocxPackage struct {
-	files map[string]*zip.File
-	names []string
+	files     map[string]*zip.File
+	names     []string
+	totalRead int64
 }
 
 func newZipDocxPackage(zr *zip.Reader) *zipDocxPackage {
 	p := &zipDocxPackage{files: make(map[string]*zip.File, len(zr.File))}
 	for _, f := range zr.File {
-		clean := strings.TrimLeft(strings.ReplaceAll(f.Name, "\\", "/"), "/")
+		clean := cleanZipMemberPath(f.Name)
 		p.files[strings.ToLower(clean)] = f
 		p.names = append(p.names, clean)
 	}
@@ -34,9 +34,15 @@ func newZipDocxPackage(zr *zip.Reader) *zipDocxPackage {
 }
 
 func (z *zipDocxPackage) read(name string) ([]byte, bool) {
-	clean := strings.ToLower(strings.TrimLeft(strings.ReplaceAll(name, "\\", "/"), "/"))
+	clean := strings.ToLower(cleanZipMemberPath(name))
 	f, ok := z.files[clean]
 	if !ok {
+		return nil, false
+	}
+	if z.totalRead >= MaxZipTotalBytes {
+		return nil, false
+	}
+	if f.UncompressedSize64 > uint64(MaxZipEntryBytes) {
 		return nil, false
 	}
 	rc, err := f.Open()
@@ -44,10 +50,16 @@ func (z *zipDocxPackage) read(name string) ([]byte, bool) {
 		return nil, false
 	}
 	defer rc.Close()
-	data, err := io.ReadAll(io.LimitReader(rc, 64<<20))
-	if err != nil {
+	remTotal := MaxZipTotalBytes - z.totalRead
+	readLimit := int64(MaxZipEntryBytes)
+	if remTotal < readLimit {
+		readLimit = remTotal
+	}
+	data, err := io.ReadAll(io.LimitReader(rc, readLimit+1))
+	if err != nil || int64(len(data)) > readLimit {
 		return nil, false
 	}
+	z.totalRead += int64(len(data))
 	return data, true
 }
 
@@ -86,7 +98,7 @@ func (m *memDocxPackage) listPrefix(prefix string) []string {
 
 // OpenDOCX opens and parses an OOXML (.docx/.docm/.dotx), Flat OPC XML, or WordML 2003 file.
 func OpenDOCX(filePath string) (*Document, error) {
-	data, err := os.ReadFile(filePath)
+	data, err := readFileBounded(filePath, MaxFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("open docx %s: %w", filePath, err)
 	}
@@ -95,6 +107,9 @@ func OpenDOCX(filePath string) (*Document, error) {
 
 // ParseDOCXBytes parses OOXML ZIP bytes, Flat OPC XML bytes, or WordML 2003 XML bytes.
 func ParseDOCXBytes(data []byte) (*Document, error) {
+	if int64(len(data)) > MaxFileBytes {
+		return nil, fmt.Errorf("docx data %d bytes exceeds maximum (%d)", len(data), MaxFileBytes)
+	}
 	if len(data) < 4 {
 		return nil, fmt.Errorf("docx data too small")
 	}
@@ -106,7 +121,7 @@ func ParseDOCXBytes(data []byte) (*Document, error) {
 	}
 	// Check ZIP magic "PK"
 	if data[0] == 'P' && data[1] == 'K' {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		zr, err := openZipReaderBounded(data)
 		if err != nil {
 			return nil, fmt.Errorf("open docx zip: %w", err)
 		}
@@ -144,16 +159,20 @@ func ParseDOCXFragment(data []byte) (*Document, error) {
 
 func parseFlatOPC(data []byte) (docxPackage, error) {
 	pkg := &memDocxPackage{parts: make(map[string][]byte)}
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(xml.NewDecoder(bytes.NewReader(data)))
 	var curName string
 	var isBinary bool
 	var captureXML bool
+	var binBuf strings.Builder
 	var xmlBuf bytes.Buffer
 	var xmlDepth int
 
 	for {
-		tok, err := dec.Token()
+		tok, err := ctr.next()
 		if err != nil {
+			if err != io.EOF {
+				return nil, err
+			}
 			break
 		}
 		switch t := tok.(type) {
@@ -162,30 +181,40 @@ func parseFlatOPC(data []byte) (docxPackage, error) {
 				curName = strings.TrimLeft(attrVal(t.Attr, "name"), "/")
 				isBinary = false
 				captureXML = false
+				binBuf.Reset()
 				xmlBuf.Reset()
 				xmlDepth = 0
 			} else if t.Name.Local == "binaryData" && curName != "" {
 				isBinary = true
+				binBuf.Reset()
 			} else if t.Name.Local == "xmlData" && curName != "" {
 				captureXML = true
 				xmlDepth = 0
 				xmlBuf.Reset()
 			} else if captureXML {
 				xmlDepth++
-				writeXMLStart(&xmlBuf, t)
+				if xmlDepth <= MaxXMLDepth && xmlBuf.Len() < MaxZipEntryBytes {
+					writeXMLStart(&xmlBuf, t)
+				}
 			}
 		case xml.CharData:
 			if isBinary && curName != "" {
-				decBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(t)))
-				if err == nil {
-					pkg.parts[strings.ToLower(curName)] = decBytes
-					pkg.names = append(pkg.names, curName)
+				if binBuf.Len()+len(t) <= MaxZipEntryBytes*2 {
+					binBuf.Write(t)
 				}
-			} else if captureXML {
-				xmlBuf.Write(t)
+			} else if captureXML && xmlBuf.Len()+len(t) <= MaxZipEntryBytes {
+				_ = xml.EscapeText(&xmlBuf, t)
 			}
 		case xml.EndElement:
 			if t.Name.Local == "binaryData" {
+				if isBinary && curName != "" && binBuf.Len() > 0 {
+					cleaned := strings.TrimSpace(binBuf.String())
+					if decBytes, err := base64.StdEncoding.DecodeString(cleaned); err == nil && len(decBytes) <= MaxZipEntryBytes {
+						pkg.parts[strings.ToLower(curName)] = decBytes
+						pkg.names = append(pkg.names, curName)
+					}
+				}
+				binBuf.Reset()
 				isBinary = false
 			} else if t.Name.Local == "xmlData" && captureXML {
 				captureXML = false
@@ -195,9 +224,11 @@ func parseFlatOPC(data []byte) (docxPackage, error) {
 					pkg.names = append(pkg.names, curName)
 				}
 			} else if captureXML && xmlDepth > 0 {
-				xmlBuf.WriteString("</")
-				xmlBuf.WriteString(t.Name.Local)
-				xmlBuf.WriteString(">")
+				if xmlDepth <= MaxXMLDepth && xmlBuf.Len() < MaxZipEntryBytes {
+					xmlBuf.WriteString("</")
+					xmlBuf.WriteString(t.Name.Local)
+					xmlBuf.WriteString(">")
+				}
 				xmlDepth--
 			} else if t.Name.Local == "part" {
 				curName = ""
@@ -245,9 +276,9 @@ func parseRelsBytes(data []byte, baseDir string) map[string]docxRel {
 	if len(data) == 0 {
 		return out
 	}
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(xml.NewDecoder(bytes.NewReader(data)))
 	for {
-		tok, err := dec.Token()
+		tok, err := ctr.next()
 		if err != nil {
 			break
 		}
@@ -453,10 +484,10 @@ func findRelTarget(rels map[string]docxRel, typeSuffix string) string {
 }
 
 func parseOOXMLCoreProps(meta *Metadata, data []byte) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(xml.NewDecoder(bytes.NewReader(data)))
 	var field string
 	for {
-		tok, err := dec.Token()
+		tok, err := ctr.next()
 		if err != nil {
 			break
 		}
@@ -497,10 +528,10 @@ func parseOOXMLCoreProps(meta *Metadata, data []byte) {
 }
 
 func parseOOXMLAppProps(meta *Metadata, data []byte) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(xml.NewDecoder(bytes.NewReader(data)))
 	var field string
 	for {
-		tok, err := dec.Token()
+		tok, err := ctr.next()
 		if err != nil {
 			break
 		}
@@ -528,8 +559,9 @@ func appendVal(cur, add string) string {
 
 func parseDocxNotesXML(doc *Document, theme *docxTheme, rels map[string]docxRel, data []byte, isEndnote bool) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(dec)
 	for {
-		tok, err := dec.Token()
+		tok, err := ctr.next()
 		if err != nil {
 			break
 		}
@@ -562,9 +594,9 @@ func parseDocxNotesXML(doc *Document, theme *docxTheme, rels map[string]docxRel,
 }
 
 func parseDocxStoryXML(data []byte, theme *docxTheme, rels map[string]docxRel, rootContainer string) ([]Block, error) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(xml.NewDecoder(bytes.NewReader(data)))
 	for {
-		tok, err := dec.Token()
+		tok, err := ctr.next()
 		if err != nil {
 			if err == io.EOF {
 				break
@@ -573,7 +605,13 @@ func parseDocxStoryXML(data []byte, theme *docxTheme, rels map[string]docxRel, r
 		}
 		se, ok := tok.(xml.StartElement)
 		if ok && se.Name.Local == rootContainer {
-			return parseBlocksUntilEnd(dec, rootContainer, theme, rels, false), nil
+			sp := &docxStoryParser{
+				dec:   ctr.dec,
+				ctr:   ctr,
+				theme: theme,
+				rels:  rels,
+			}
+			return sp.readBlocks(rootContainer, 0), nil
 		}
 	}
 	return nil, nil
@@ -589,17 +627,27 @@ type docxFieldFrame struct {
 
 type docxStoryParser struct {
 	dec        *xml.Decoder
+	ctr        *xmlTokenCounter
 	theme      *docxTheme
 	rels       map[string]docxRel
 	inTOC      bool
 	fields     []*docxFieldFrame
 	altChoice  int
 	storyDepth int
+	xmlDepth   int
+}
+
+func (sp *docxStoryParser) nextToken() (xml.Token, error) {
+	if sp.ctr == nil {
+		sp.ctr = newBoundedXMLCounter(sp.dec)
+	}
+	return sp.ctr.next()
 }
 
 func parseBlocksUntilEnd(dec *xml.Decoder, endLocal string, theme *docxTheme, rels map[string]docxRel, inTOC bool) []Block {
 	sp := &docxStoryParser{
 		dec:   dec,
+		ctr:   newBoundedXMLCounter(dec),
 		theme: theme,
 		rels:  rels,
 		inTOC: inTOC,
@@ -608,9 +656,16 @@ func parseBlocksUntilEnd(dec *xml.Decoder, endLocal string, theme *docxTheme, re
 }
 
 func (sp *docxStoryParser) readBlocks(endLocal string, tableDepth int) []Block {
+	if sp.xmlDepth >= MaxXMLDepth {
+		sp.skipCurrent(endLocal)
+		return nil
+	}
+	sp.xmlDepth++
+	defer func() { sp.xmlDepth-- }()
+
 	var blocks []Block
 	for len(blocks) < MaxBlocks {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -629,17 +684,17 @@ func (sp *docxStoryParser) readBlocks(endLocal string, tableDepth int) []Block {
 						blocks = append(blocks, NewTableBlock(tbl))
 					}
 				} else {
-					skipElement(sp.dec)
+					skipElementBounded(sp.dec, sp.ctr)
 				}
 			case "sdt":
 				// Structured Document Tag: inspect <w:sdtPr> for TOC gallery, then read <w:sdtContent>.
 				sdtBlocks := sp.readSDT(tableDepth)
 				blocks = append(blocks, sdtBlocks...)
 			case "del", "moveFrom":
-				skipElement(sp.dec)
+				skipElementBounded(sp.dec, sp.ctr)
 			case "Fallback":
 				// Inside <mc:AlternateContent>, skip Fallback if Choice was already visited.
-				skipElement(sp.dec)
+				skipElementBounded(sp.dec, sp.ctr)
 			}
 		case xml.EndElement:
 			if t.Name.Local == endLocal {
@@ -650,11 +705,15 @@ func (sp *docxStoryParser) readBlocks(endLocal string, tableDepth int) []Block {
 	return blocks
 }
 
+func (sp *docxStoryParser) skipCurrent(_ string) {
+	skipElementBounded(sp.dec, sp.ctr)
+}
+
 func (sp *docxStoryParser) readSDT(tableDepth int) []Block {
 	isTOC := false
 	var blocks []Block
 	for {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -737,7 +796,7 @@ func (sp *docxStoryParser) readParagraph() *Paragraph {
 	}
 
 	for {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -806,7 +865,7 @@ func (sp *docxStoryParser) readSimpleFieldRuns(p *Paragraph, linkStack *[]string
 		href = (*linkStack)[len(*linkStack)-1]
 	}
 	for {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -852,7 +911,7 @@ func (sp *docxStoryParser) readRun(inheritedLink string) []Run {
 	}
 
 	for {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -998,7 +1057,7 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 	txbxChoiceDone := false
 
 	for {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -1076,7 +1135,7 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 func (sp *docxStoryParser) readTable(tableDepth int) *Table {
 	tbl := &Table{}
 	for {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -1103,7 +1162,7 @@ func (sp *docxStoryParser) readTable(tableDepth int) *Table {
 func (sp *docxStoryParser) readTableProps(tbl *Table) {
 	depth := 1
 	for depth > 0 {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -1132,7 +1191,7 @@ func (sp *docxStoryParser) readTableProps(tbl *Table) {
 func (sp *docxStoryParser) readTableRow(tableDepth int) TableRow {
 	var row TableRow
 	for {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -1142,7 +1201,7 @@ func (sp *docxStoryParser) readTableRow(tableDepth int) TableRow {
 			case "trPr":
 				depth := 1
 				for depth > 0 {
-					tok2, err2 := sp.dec.Token()
+					tok2, err2 := sp.nextToken()
 					if err2 != nil {
 						break
 					}
@@ -1177,7 +1236,7 @@ func (sp *docxStoryParser) readTableRow(tableDepth int) TableRow {
 func (sp *docxStoryParser) readTableCell(tableDepth int) TableCell {
 	cell := TableCell{ColSpan: 1}
 	for {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -1216,7 +1275,7 @@ func (sp *docxStoryParser) readTableCellProps(cell *TableCell) {
 	depth := 1
 	inTcBorders := false
 	for depth > 0 {
-		tok, err := sp.dec.Token()
+		tok, err := sp.nextToken()
 		if err != nil {
 			break
 		}
@@ -1236,7 +1295,7 @@ func (sp *docxStoryParser) readTableCellProps(cell *TableCell) {
 					cell.VMerge = "continue"
 				}
 			case "vAlign":
-				cell.VAlign = strings.ToLower(attrVal(t.Attr, "val"))
+				cell.VAlign = parseTableCellVAlign(attrVal(t.Attr, "val"))
 			case "tcBorders":
 				inTcBorders = true
 			case "shd":
@@ -1294,19 +1353,7 @@ func readMathText(dec *xml.Decoder, endLocal string) string {
 }
 
 func skipElement(dec *xml.Decoder) {
-	depth := 1
-	for depth > 0 {
-		tok, err := dec.Token()
-		if err != nil {
-			break
-		}
-		switch tok.(type) {
-		case xml.StartElement:
-			depth++
-		case xml.EndElement:
-			depth--
-		}
-	}
+	skipElementBounded(dec, nil)
 }
 
 func parseFieldHyperlinkTarget(instr string) string {
@@ -1360,13 +1407,17 @@ func isTOCFieldInstr(instr string) bool {
 func parseWordML2003(data []byte) (*Document, error) {
 	doc := NewDocument(FormatWordML)
 	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(dec)
 	var field string
 	var curStyle *Style
 	var inDocPr bool
 
 	for {
-		tok, err := dec.Token()
+		tok, err := ctr.next()
 		if err != nil {
+			if err != io.EOF {
+				return nil, fmt.Errorf("decode wordml: %w", err)
+			}
 			break
 		}
 		switch t := tok.(type) {

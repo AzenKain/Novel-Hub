@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => {
     streamTextContent: () => new ReadableStream(),
   }));
 
+  const mockDocDestroy = vi.fn(async () => {});
+
   const mockGetDocument = vi.fn((opts: { password?: string }) => {
     if (opts?.password === undefined && mocks.requirePassword) {
       const err = Object.assign(new Error("Need password"), {
@@ -45,7 +47,8 @@ const mocks = vi.hoisted(() => {
       promise: Promise.resolve({
         numPages: 5,
         getPage: mockGetPage,
-        destroy: vi.fn(),
+        destroy: mockDocDestroy,
+        cleanup: vi.fn(),
       }),
       destroy: vi.fn(),
     };
@@ -56,6 +59,7 @@ const mocks = vi.hoisted(() => {
     requirePassword: false,
     mockGetPage,
     mockGetDocument,
+    mockDocDestroy,
     mockExtractOutlines: vi.fn(async () => outlines),
   };
 });
@@ -206,5 +210,48 @@ describe("PdfReader", () => {
 
     expect(host.querySelector('input[type="password"]')).toBeNull();
     expect(host.querySelector("[data-pdf-page]")).not.toBeNull();
+  });
+
+  it("destroys PDF document worker on unmount and avoids redundant scroll-mode canvas re-renders", async () => {
+    await act(async () => {
+      root.render(
+        React.createElement(PdfReader, {
+          url: "/api/reader/book-1/file",
+          title: "Scroll Stability",
+          theme: "light",
+          initialPage: 1,
+        }),
+      );
+    });
+    await flush();
+
+    const scrollModeBtn = host.querySelector(
+      'button[aria-label="Scroll"]',
+    ) as HTMLButtonElement;
+    expect(scrollModeBtn).not.toBeNull();
+    await act(async () => {
+      scrollModeBtn.click();
+    });
+    await flush();
+
+    // Clear initial render counts once scroll mode pages (1..3) are mounted
+    mocks.mockGetPage.mockClear();
+    const nextBtn = host.querySelector(
+      'button[aria-label="Next page"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      nextBtn.click();
+    });
+    await flush();
+
+    // Changing currentPage to 2 mounts newly entering window page 4, not page 1 again
+    const fetchedPages = mocks.mockGetPage.mock.calls.map((args) => args[0]);
+    expect(fetchedPages).not.toContain(1);
+
+    await act(async () => {
+      root.unmount();
+    });
+    expect(mocks.mockDocDestroy).toHaveBeenCalledTimes(1);
+    root = createRoot(host);
   });
 });

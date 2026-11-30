@@ -22,6 +22,13 @@ type docAnchorMaps struct {
 
 // OpenDOC opens and parses a binary MS-DOC (.doc) file.
 func OpenDOC(filePath string) (*Document, error) {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("open doc %s: %w", filePath, err)
+	}
+	if info.Size() > MaxFileBytes {
+		return nil, fmt.Errorf("doc file size %d exceeds maximum (%d bytes)", info.Size(), MaxFileBytes)
+	}
 	f, err := os.Open(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("open doc %s: %w", filePath, err)
@@ -145,6 +152,7 @@ func buildDocBlocks(
 	var blocks []Block
 	var activeTable *Table
 	var curRowCells []TableCell
+	pendingNewCell := false
 	var fieldStack []*docFieldFrame
 	referencedPics := make(map[string]bool)
 
@@ -163,6 +171,7 @@ func buildDocBlocks(
 		}
 		activeTable = nil
 		curRowCells = nil
+		pendingNewCell = false
 	}
 
 	currentFieldState := func() (inInstr bool, hyperlink string, inTOC bool) {
@@ -233,6 +242,7 @@ func buildDocBlocks(
 				activeTable.Rows = append(activeTable.Rows, row)
 			}
 			curRowCells = nil
+			pendingNewCell = false
 			paraStart = idx + 1
 			continue
 		}
@@ -385,13 +395,14 @@ func buildDocBlocks(
 			if activeTable == nil {
 				activeTable = &Table{}
 			}
-			if len(curRowCells) == 0 {
+			if len(curRowCells) == 0 || pendingNewCell {
 				curRowCells = append(curRowCells, TableCell{ColSpan: 1})
+				pendingNewCell = false
 			}
 			lastCell := &curRowCells[len(curRowCells)-1]
 			flushParagraphInto(p, &lastCell.Blocks)
 			if isCellMark {
-				curRowCells = append(curRowCells, TableCell{ColSpan: 1})
+				pendingNewCell = true
 			}
 		} else {
 			flushActiveTable()
@@ -479,11 +490,9 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 				}
 			}
 		case sprmTSetShd:
-			if len(prl.operand) >= 11 {
-				for c := prl.operand[0]; c < prl.operand[1]; c++ {
-					cvBack := prl.operand[7:10]
-					hex := fmt.Sprintf("%02X%02X%02X", cvBack[0], cvBack[1], cvBack[2])
-					if hex != "FFFFFF" {
+			if len(prl.operand) >= 10 {
+				if hex, ok := parseDocShd10RGB(prl.operand[2:]); ok && hex != "FFFFFF" {
+					for c := prl.operand[0]; c < prl.operand[1]; c++ {
 						rm.shading[c] = hex
 					}
 				}
@@ -504,12 +513,8 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 				baseCell = 44
 			}
 			for k := 0; k*10+10 <= len(prl.operand); k++ {
-				cvBack := prl.operand[k*10+4 : k*10+8]
-				if cvBack[3] == 0 {
-					hex := fmt.Sprintf("%02X%02X%02X", cvBack[0], cvBack[1], cvBack[2])
-					if hex != "FFFFFF" {
-						rm.shading[uint8(baseCell+k)] = hex
-					}
+				if hex, ok := parseDocShd10RGB(prl.operand[k*10 : k*10+10]); ok && hex != "FFFFFF" {
+					rm.shading[uint8(baseCell+k)] = hex
 				}
 			}
 		}
@@ -517,13 +522,27 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 	return rm
 }
 
-func applyRowMetaToCells(row *TableRow, rm docRowMeta) {
-	if len(row.Cells) > 0 {
-		last := row.Cells[len(row.Cells)-1]
-		if len(last.Blocks) == 0 {
-			row.Cells = row.Cells[:len(row.Cells)-1]
+func parseDocShd10RGB(shd []byte) (string, bool) {
+	if len(shd) < 8 {
+		return "", false
+	}
+	cv := shd[4:8]
+	if len(shd) >= 10 {
+		ipat := binary.LittleEndian.Uint16(shd[8:10])
+		switch ipat {
+		case 0xFFFF:
+			return "", false
+		case 1:
+			cv = shd[0:4]
 		}
 	}
+	if cv[3] == 0xFF {
+		return "", false
+	}
+	return fmt.Sprintf("%02X%02X%02X", cv[0], cv[1], cv[2]), true
+}
+
+func applyRowMetaToCells(row *TableRow, rm docRowMeta) {
 	for i := range row.Cells {
 		idx := uint8(i)
 		if vm, ok := rm.vmerge[idx]; ok {
@@ -536,7 +555,21 @@ func applyRowMetaToCells(row *TableRow, rm docRowMeta) {
 			row.Cells[i].ShadingHex = sh
 		}
 	}
-	for _, m := range rm.merges {
+	if len(rm.merges) == 0 {
+		return
+	}
+	merges := append([][2]uint8(nil), rm.merges...)
+	// Process horizontal merges right-to-left so earlier merge column indices never shift.
+	for i := 1; i < len(merges); i++ {
+		cur := merges[i]
+		j := i - 1
+		for j >= 0 && merges[j][0] < cur[0] {
+			merges[j+1] = merges[j]
+			j--
+		}
+		merges[j+1] = cur
+	}
+	for _, m := range merges {
 		first, lim := int(m[0]), int(m[1])
 		if first >= 0 && first < len(row.Cells) && lim > first+1 && lim <= len(row.Cells) {
 			span := lim - first

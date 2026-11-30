@@ -137,6 +137,8 @@ export interface GridSheetData {
   default_row_height_px: number;
   show_grid_lines: boolean;
   cols?: GridColDef[];
+  frozen_rows?: GridRow[];
+  carry_rows?: GridRow[];
   rows: GridRow[];
   merges?: GridMerge[];
   freeze?: GridFreezePane;
@@ -244,7 +246,12 @@ export interface GridCanvasProps {
   activeMatchIdx: number;
   sortState: GridSortState | null;
   customColWidths: Record<number, number>;
-  scrollToRowSignal?: { row: number; token: number } | null;
+  scrollToRowSignal?: {
+    row: number;
+    col?: number;
+    sheetIndex?: number;
+    token: number;
+  } | null;
   onSelectCell: (pos: GridCellPos) => void;
   onToggleSort: (col: number) => void;
   onResizeCol: (col: number, widthPx: number) => void;
@@ -255,6 +262,8 @@ export interface GridChartsPanelProps {
   t: TFunction;
   charts: GridChart[];
   images: GridImage[];
+  tables?: GridTableDef[];
+  onSelectTable?: (tableRef: string) => void;
   onClose: () => void;
   onImageClick?: (src: string, alt?: string) => void;
 }

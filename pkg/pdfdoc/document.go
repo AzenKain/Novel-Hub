@@ -218,7 +218,11 @@ func (d *Document) loadObject(objNum int, seen map[int]bool) (Object, error) {
 			return nil, err
 		}
 		if d.sec != nil {
-			obj = d.sec.decryptObject(obj, objNum, entry.gen, 0)
+			decObj, decErr := d.sec.decryptObject(obj, objNum, entry.gen, 0)
+			if decErr != nil {
+				return nil, decErr
+			}
+			obj = decObj
 		}
 		d.objects[objNum] = obj
 		return obj, nil
@@ -334,12 +338,21 @@ func (d *Document) loadObjectStream(stmObjNum int, seen map[int]bool) (map[int]O
 	}
 
 	result := make(map[int]Object, len(pairs))
+	parsedByOff := make(map[int]Object, len(pairs))
 	for _, pair := range pairs {
 		if pair.off < 0 || pair.off >= len(decoded) {
 			continue
 		}
+		if _, dupNum := result[pair.num]; dupNum {
+			continue
+		}
+		if cachedObj, seenOff := parsedByOff[pair.off]; seenOff {
+			result[pair.num] = cachedObj
+			continue
+		}
 		p := newParser(decoded, pair.off, d.limits.MaxRecursionDepth, nil)
 		if obj, err := p.parseObject(0); err == nil {
+			parsedByOff[pair.off] = obj
 			result[pair.num] = obj
 		}
 	}

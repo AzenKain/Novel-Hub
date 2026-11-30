@@ -1309,7 +1309,8 @@
       "warnings": "インポート通知: {{count}}",
       "cell_empty": "(空)",
       "series_fallback": "系列 {{index}}",
-      "close_charts": "パネルを閉じる"
+      "close_charts": "パネルを閉じる",
+      "tables_heading": "テーブル"
     }
   },
   "analytics": {

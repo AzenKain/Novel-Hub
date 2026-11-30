@@ -1309,7 +1309,8 @@
       "warnings": "导入提示: {{count}}",
       "cell_empty": "(空)",
       "series_fallback": "系列 {{index}}",
-      "close_charts": "关闭面板"
+      "close_charts": "关闭面板",
+      "tables_heading": "表格"
     }
   },
   "analytics": {

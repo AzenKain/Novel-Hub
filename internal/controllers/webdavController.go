@@ -80,7 +80,7 @@ func (h *WebDAVController) HandleGet(c fiber.Ctx) error {
 
 	c.Set("Content-Type", mimeType)
 	c.Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, downloadName))
-	return c.SendFile(filePath)
+	return sendLocalFile(c, filePath)
 }
 
 // HandleHead responds to HEAD requests for a WebDAV resource.
@@ -98,5 +98,5 @@ func (h *WebDAVController) HandleHead(c fiber.Ctx) error {
 
 	c.Set("Content-Type", mimeType)
 	c.Set("Content-Disposition", fmt.Sprintf(`inline; filename="%s"`, downloadName))
-	return c.SendFile(filePath)
+	return sendLocalFile(c, filePath)
 }

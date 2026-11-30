@@ -276,7 +276,7 @@ func (c *OPDSController) GetBookCover(ctx fiber.Ctx) error {
 
 	ctx.Set("Cache-Control", "public, max-age=86400")
 	ctx.Set("X-Content-Type-Options", "nosniff")
-	return ctx.SendFile(filePath)
+	return sendLocalFile(ctx, filePath)
 }
 
 func (c *OPDSController) DownloadBook(ctx fiber.Ctx) error {
@@ -290,7 +290,7 @@ func (c *OPDSController) DownloadBook(ctx fiber.Ctx) error {
 		return apperrors.HandleError(ctx, err)
 	}
 
-	return ctx.Download(filePath, downloadName)
+	return downloadLocalFile(ctx, filePath, downloadName)
 }
 
 // OPDS 2.0 Handlers

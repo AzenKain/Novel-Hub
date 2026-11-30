@@ -86,6 +86,9 @@ func readZipEntry(files map[string]*zip.File, target string) ([]byte, bool) {
 }
 
 func readZipFileBytes(f *zip.File) ([]byte, bool) {
+	if f.UncompressedSize64 > uint64(MaxAssetSize) {
+		return nil, false
+	}
 	rc, err := f.Open()
 	if err != nil {
 		return nil, false
@@ -1267,25 +1270,139 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 	}
 	emuW := w * emuPerPoint
 	emuH := h * emuPerPoint
-	ss := math.Min(emuW, emuH)
-	ls := math.Max(emuW, emuH)
-	guides := map[string]float64{
-		"w": emuW, "h": emuH,
-		"wd2": emuW / 2, "hd2": emuH / 2,
-		"wd3": emuW / 3, "hd3": emuH / 3,
-		"wd4": emuW / 4, "hd4": emuH / 4,
-		"wd5": emuW / 5, "hd5": emuH / 5,
-		"wd6": emuW / 6, "hd6": emuH / 6,
-		"wd8": emuW / 8, "hd8": emuH / 8,
-		"wd10": emuW / 10, "hd10": emuH / 10,
-		"wd12": emuW / 12, "hd12": emuH / 12,
-		"l": 0, "t": 0, "r": emuW, "b": emuH,
-		"hc": emuW / 2, "vc": emuH / 2,
-		"ss": ss, "ls": ls,
-		"ssd2": ss / 2, "ssd4": ss / 4, "ssd6": ss / 6, "ssd8": ss / 8,
-		"cd2": 10800000, "cd4": 5400000, "cd8": 2700000, "3cd4": 16200000, "3cd8": 8100000, "5cd8": 13500000, "7cd8": 18900000,
+
+	type custGuideDef struct {
+		name string
+		fmla string
+	}
+	var guideDefs []custGuideDef
+
+	buildGuides := func(gw, gh float64) map[string]float64 {
+		ss := math.Min(gw, gh)
+		ls := math.Max(gw, gh)
+		guides := map[string]float64{
+			"w": gw, "h": gh,
+			"wd2": gw / 2, "hd2": gh / 2,
+			"wd3": gw / 3, "hd3": gh / 3,
+			"wd4": gw / 4, "hd4": gh / 4,
+			"wd5": gw / 5, "hd5": gh / 5,
+			"wd6": gw / 6, "hd6": gh / 6,
+			"wd8": gw / 8, "hd8": gh / 8,
+			"wd10": gw / 10, "hd10": gh / 10,
+			"wd12": gw / 12, "hd12": gh / 12,
+			"l": 0, "t": 0, "r": gw, "b": gh,
+			"hc": gw / 2, "vc": gh / 2,
+			"ss": ss, "ls": ls,
+			"ssd2": ss / 2, "ssd4": ss / 4, "ssd6": ss / 6, "ssd8": ss / 8,
+			"cd2": 10800000, "cd4": 5400000, "cd8": 2700000, "3cd4": 16200000, "3cd8": 8100000, "5cd8": 13500000, "7cd8": 18900000,
+		}
+		resolveLocal := func(s string) float64 {
+			s = strings.TrimSpace(s)
+			if s == "" {
+				return 0
+			}
+			if v, err := strconv.ParseFloat(s, 64); err == nil {
+				return v
+			}
+			if v, ok := guides[s]; ok {
+				return v
+			}
+			return 0
+		}
+		evalFmla := func(fmla string) float64 {
+			parts := strings.Fields(fmla)
+			if len(parts) == 0 {
+				return 0
+			}
+			arg := func(i int) float64 {
+				if i < len(parts) {
+					return resolveLocal(parts[i])
+				}
+				return 0
+			}
+			switch parts[0] {
+			case "val":
+				return arg(1)
+			case "*/":
+				den := arg(3)
+				if den == 0 {
+					return 0
+				}
+				return arg(1) * arg(2) / den
+			case "+-":
+				return arg(1) + arg(2) - arg(3)
+			case "+/":
+				den := arg(3)
+				if den == 0 {
+					return 0
+				}
+				return (arg(1) + arg(2)) / den
+			case "?:":
+				if arg(1) > 0 {
+					return arg(2)
+				}
+				return arg(3)
+			case "min":
+				return math.Min(arg(1), arg(2))
+			case "max":
+				return math.Max(arg(1), arg(2))
+			case "abs":
+				return math.Abs(arg(1))
+			case "sqrt":
+				return math.Sqrt(math.Max(0, arg(1)))
+			case "mod":
+				x, y, z := arg(1), arg(2), arg(3)
+				return math.Sqrt(x*x + y*y + z*z)
+			case "at2":
+				return math.Atan2(arg(2), arg(1)) * 180.0 / math.Pi * 60000.0
+			case "cat2":
+				return arg(1) * math.Cos(math.Atan2(arg(3), arg(2)))
+			case "sat2":
+				return arg(1) * math.Sin(math.Atan2(arg(3), arg(2)))
+			case "sin":
+				return arg(1) * math.Sin(arg(2)*math.Pi/(60000.0*180.0))
+			case "cos":
+				return arg(1) * math.Cos(arg(2)*math.Pi/(60000.0*180.0))
+			case "tan":
+				return arg(1) * math.Tan(arg(2)*math.Pi/(60000.0*180.0))
+			case "pin":
+				x, y, z := arg(1), arg(2), arg(3)
+				if y < x {
+					return x
+				}
+				if y > z {
+					return z
+				}
+				return y
+			default:
+				return 0
+			}
+		}
+		for _, gd := range guideDefs {
+			if len(guides) < 10_000 {
+				guides[gd.name] = evalFmla(gd.fmla)
+			}
+		}
+		return guides
 	}
 
+	type spaceKey struct {
+		w, h float64
+	}
+	spaceCache := make(map[spaceKey]map[string]float64)
+	getSpaceGuides := func(gw, gh float64) map[string]float64 {
+		k := spaceKey{w: gw, h: gh}
+		if g, ok := spaceCache[k]; ok {
+			return g
+		}
+		g := buildGuides(gw, gh)
+		if len(spaceCache) < 16 {
+			spaceCache[k] = g
+		}
+		return g
+	}
+
+	activeGuides := getSpaceGuides(emuW, emuH)
 	resolveArg := func(s string) float64 {
 		s = strings.TrimSpace(s)
 		if s == "" {
@@ -1294,68 +1411,10 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 		if v, err := strconv.ParseFloat(s, 64); err == nil {
 			return v
 		}
-		if v, ok := guides[s]; ok {
+		if v, ok := activeGuides[s]; ok {
 			return v
 		}
 		return 0
-	}
-	evalFormula := func(fmla string) float64 {
-		parts := strings.Fields(fmla)
-		if len(parts) == 0 {
-			return 0
-		}
-		arg := func(i int) float64 {
-			if i < len(parts) {
-				return resolveArg(parts[i])
-			}
-			return 0
-		}
-		switch parts[0] {
-		case "val":
-			return arg(1)
-		case "*/":
-			den := arg(3)
-			if den == 0 {
-				return 0
-			}
-			return arg(1) * arg(2) / den
-		case "+-":
-			return arg(1) + arg(2) - arg(3)
-		case "+/":
-			den := arg(3)
-			if den == 0 {
-				return 0
-			}
-			return (arg(1) + arg(2)) / den
-		case "?:":
-			if arg(1) > 0 {
-				return arg(2)
-			}
-			return arg(3)
-		case "min":
-			return math.Min(arg(1), arg(2))
-		case "max":
-			return math.Max(arg(1), arg(2))
-		case "abs":
-			return math.Abs(arg(1))
-		case "sin":
-			return arg(1) * math.Sin(arg(2)*math.Pi/(60000.0*180.0))
-		case "cos":
-			return arg(1) * math.Cos(arg(2)*math.Pi/(60000.0*180.0))
-		case "tan":
-			return arg(1) * math.Tan(arg(2)*math.Pi/(60000.0*180.0))
-		case "pin":
-			x, y, z := arg(1), arg(2), arg(3)
-			if y < x {
-				return x
-			}
-			if y > z {
-				return z
-			}
-			return y
-		default:
-			return 0
-		}
 	}
 
 	var paths []string
@@ -1378,7 +1437,7 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 		return scaleX(resolveArg(xAttr(attrs, "x"))), scaleY(resolveArg(xAttr(attrs, "y")))
 	}
 
-	var curX, curY float64
+	var curX, curY, subX, subY float64
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 	for {
 		tok, err := dec.Token()
@@ -1392,16 +1451,26 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 				nm := xAttr(t.Attr, "name")
 				fmla := xAttr(t.Attr, "fmla")
 				if nm != "" && fmla != "" {
-					guides[nm] = evalFormula(fmla)
+					guideDefs = append(guideDefs, custGuideDef{name: nm, fmla: fmla})
+					spaceCache = make(map[spaceKey]map[string]float64)
 				}
 			case "path":
 				curPath.Reset()
+				curX, curY, subX, subY = 0, 0, 0, 0
 				pw, ph = emuW, emuH
+				hasSpace := false
 				if vw, ok := xAttrInt(t.Attr, "w"); ok && vw > 0 {
 					pw = float64(vw)
+					hasSpace = true
 				}
 				if vh, ok := xAttrInt(t.Attr, "h"); ok && vh > 0 {
 					ph = float64(vh)
+					hasSpace = true
+				}
+				if hasSpace {
+					activeGuides = getSpaceGuides(pw, ph)
+				} else {
+					activeGuides = getSpaceGuides(emuW, emuH)
 				}
 			case "moveTo":
 				pDepth := 1
@@ -1415,6 +1484,7 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 						if pt.Name.Local == "pt" {
 							x, y := readPt(pt.Attr)
 							curX, curY = x, y
+							subX, subY = x, y
 							curPath.WriteString(fmt.Sprintf("M %.2f %.2f ", x, y))
 						}
 						pDepth++
@@ -1488,18 +1558,39 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 					curPath.WriteString(fmt.Sprintf("Q %.2f %.2f %.2f %.2f ", coords[0], coords[1], coords[2], coords[3]))
 				}
 			case "arcTo":
-				rx := scaleX(resolveArg(xAttr(t.Attr, "wR")))
-				ry := scaleY(resolveArg(xAttr(t.Attr, "hR")))
+				wr := resolveArg(xAttr(t.Attr, "wR"))
+				hr := resolveArg(xAttr(t.Attr, "hR"))
+				rx := scaleX(wr)
+				ry := scaleY(hr)
 				stAng := resolveArg(xAttr(t.Attr, "stAng")) / 60000.0 * math.Pi / 180.0
 				swAng := resolveArg(xAttr(t.Attr, "swAng")) / 60000.0 * math.Pi / 180.0
 				if rx > 0 && ry > 0 && swAng != 0 {
-					cx := curX - rx*math.Cos(stAng)
-					cy := curY - ry*math.Sin(stAng)
-					endAng := stAng + swAng
-					endX := cx + rx*math.Cos(endAng)
-					endY := cy + ry*math.Sin(endAng)
+					// ECMA-376 §20.1.9.3: convert visual angle onto ellipse parametric angle atan2(wR*sin, hR*cos).
+					ellipParam := func(ang float64) float64 {
+						return math.Atan2(wr*math.Sin(ang), hr*math.Cos(ang))
+					}
+					t0 := ellipParam(stAng)
+					t1 := ellipParam(stAng + swAng)
+					if math.Abs(swAng) >= 2*math.Pi-1e-9 {
+						if swAng > 0 {
+							t1 = t0 + 2*math.Pi
+						} else {
+							t1 = t0 - 2*math.Pi
+						}
+					} else {
+						for swAng > 0 && t1 < t0 {
+							t1 += 2 * math.Pi
+						}
+						for swAng < 0 && t1 > t0 {
+							t1 -= 2 * math.Pi
+						}
+					}
+					cx := curX - rx*math.Cos(t0)
+					cy := curY - ry*math.Sin(t0)
+					endX := cx + rx*math.Cos(t1)
+					endY := cy + ry*math.Sin(t1)
 					largeArc := 0
-					if math.Abs(swAng) > math.Pi {
+					if math.Abs(t1-t0) > math.Pi {
 						largeArc = 1
 					}
 					sweep := 1
@@ -1512,6 +1603,7 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 				skipXMLElement(dec)
 			case "close":
 				curPath.WriteString("Z ")
+				curX, curY = subX, subY
 				skipXMLElement(dec)
 			}
 		case xml.EndElement:

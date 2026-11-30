@@ -2,6 +2,11 @@ package controllers
 
 import (
 	"context"
+	"fmt"
+	"mime"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"novelhub/internal/dtos/response"
@@ -50,4 +55,52 @@ func getUserIdFromLocals(ctx fiber.Ctx) (string, bool) {
 		return "", false
 	}
 	return userID, true
+}
+
+// sendLocalFile avoids fasthttp v1.80+ rejecting Windows drive-letter colons ("C:/...")
+// when Fiber's SendFile uses osFS with an empty root.
+func sendLocalFile(c fiber.Ctx, filePath string, config ...fiber.SendFile) error {
+	if filePath == "" {
+		return c.SendFile(filePath, config...)
+	}
+	var cfg fiber.SendFile
+	if len(config) > 0 {
+		cfg = config[0]
+	}
+	if cfg.FS == nil {
+		if absPath, err := filepath.Abs(filePath); err == nil {
+			if vol := filepath.VolumeName(absPath); vol != "" {
+				root := vol + string(filepath.Separator)
+				rel := strings.TrimPrefix(absPath, root)
+				rel = strings.TrimLeft(filepath.ToSlash(rel), "/")
+				if rel != "" {
+					cfg.FS = os.DirFS(root)
+					return c.SendFile(rel, cfg)
+				}
+			}
+		}
+	}
+	return c.SendFile(filePath, config...)
+}
+
+func downloadLocalFile(c fiber.Ctx, filePath string, filename ...string) error {
+	if filePath != "" {
+		if absPath, err := filepath.Abs(filePath); err == nil && filepath.VolumeName(absPath) != "" {
+			fname := filepath.Base(absPath)
+			if len(filename) > 0 && filename[0] != "" {
+				fname = filepath.Base(filename[0])
+			}
+			fname = strings.NewReplacer("\r", "_", "\n", "_", `"`, "_").Replace(fname)
+			if fname == "" || fname == "." || fname == string(filepath.Separator) {
+				fname = "download"
+			}
+			if cd := mime.FormatMediaType("attachment", map[string]string{"filename": fname}); cd != "" {
+				c.Set(fiber.HeaderContentDisposition, cd)
+			} else {
+				c.Set(fiber.HeaderContentDisposition, fmt.Sprintf(`attachment; filename="%s"`, fname))
+			}
+			return sendLocalFile(c, absPath)
+		}
+	}
+	return c.Download(filePath, filename...)
 }

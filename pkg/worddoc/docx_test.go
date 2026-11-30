@@ -242,3 +242,40 @@ func TestDOCXTextBoxLinearTintImageOrder(t *testing.T) {
 		t.Fatalf("expected single Box Text without Fallback duplicate, got %s", html)
 	}
 }
+
+func TestDOCXTableVAlignColorAndLinkSanitization(t *testing.T) {
+	raw := buildTestZIP(map[string]string{
+		"word/_rels/document.xml.rels": `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rBad" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="java&#x9;script:alert(1)" TargetMode="External"/>
+</Relationships>`,
+		"word/document.xml": `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <w:body>
+    <w:tbl><w:tr><w:tc>
+      <w:tcPr>
+        <w:vAlign w:val="top&quot; onmouseover=&quot;alert(1)"/>
+        <w:shd w:fill="nothex;background:url(x)"/>
+      </w:tcPr>
+      <w:p>
+        <w:r><w:rPr><w:color w:val="badcolor&quot;onclick=1"/></w:rPr><w:t>Body</w:t></w:r>
+        <w:hyperlink r:id="rBad"><w:r><w:t>BadLink</w:t></w:r></w:hyperlink>
+      </w:p>
+    </w:tc></w:tr></w:tbl>
+  </w:body>
+</w:document>`,
+	})
+	doc, err := ParseDOCXBytes(raw)
+	if err != nil {
+		t.Fatalf("ParseDOCXBytes: %v", err)
+	}
+	html := doc.RenderHTML(RenderOptions{})
+	for _, bad := range []string{"onmouseover", "onclick", "url(", "javascript", "java\tscript", "badcolor", "nothex"} {
+		if strings.Contains(strings.ToLower(html), bad) {
+			t.Fatalf("DOCX rendered unsafe payload %q in HTML: %s", bad, html)
+		}
+	}
+	if !strings.Contains(html, "Body") || !strings.Contains(html, "BadLink") {
+		t.Fatalf("expected visible cell text kept: %s", html)
+	}
+}

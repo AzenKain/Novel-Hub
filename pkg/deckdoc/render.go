@@ -273,9 +273,10 @@ func renderRunsHTML(out *strings.Builder, runs []TextRun) {
 		if r.Text == "" {
 			continue
 		}
-		if r.Hyperlink != "" {
+		safeLink := SafeHyperlink(r.Hyperlink)
+		if safeLink != "" {
 			out.WriteString(`<a href="`)
-			out.WriteString(html.EscapeString(r.Hyperlink))
+			out.WriteString(html.EscapeString(safeLink))
 			out.WriteString(`" target="_blank" rel="noopener noreferrer">`)
 		}
 		if r.Bold {
@@ -297,7 +298,7 @@ func renderRunsHTML(out *strings.Builder, runs []TextRun) {
 		if r.Bold {
 			out.WriteString("</strong>")
 		}
-		if r.Hyperlink != "" {
+		if safeLink != "" {
 			out.WriteString("</a>")
 		}
 	}

@@ -1309,7 +1309,8 @@
       "warnings": "Import notices: {{count}}",
       "cell_empty": "(Empty)",
       "series_fallback": "Series {{index}}",
-      "close_charts": "Close panel"
+      "close_charts": "Close panel",
+      "tables_heading": "Tables"
     }
   },
   "analytics": {

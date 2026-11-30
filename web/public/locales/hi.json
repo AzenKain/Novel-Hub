@@ -1309,7 +1309,8 @@
       "warnings": "आयात सूचनाएं: {{count}}",
       "cell_empty": "(खाली)",
       "series_fallback": "श्रृंखला {{index}}",
-      "close_charts": "पैनल बंद करें"
+      "close_charts": "पैनल बंद करें",
+      "tables_heading": "तालिकाएँ"
     }
   },
   "analytics": {

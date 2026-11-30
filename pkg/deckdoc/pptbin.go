@@ -12,6 +12,9 @@ import (
 
 // ParsePPTBytes parses a legacy MS-PPT 97-2003 binary file (.ppt, .pot, .pps).
 func ParsePPTBytes(data []byte) (*Deck, error) {
+	if int64(len(data)) > MaxFileBytes {
+		return nil, fmt.Errorf("ppt size %d exceeds maximum (%d)", len(data), MaxFileBytes)
+	}
 	if len(data) < 8 || !bytes.Equal(data[:8], []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}) {
 		return nil, fmt.Errorf("invalid MS-PPT OLE2 header")
 	}
@@ -487,12 +490,26 @@ func readPPTStreams(data []byte) (map[string][]byte, error) {
 		return nil, fmt.Errorf("open MS-PPT OLE2: %w", err)
 	}
 	out := make(map[string][]byte)
+	var totalBytes int64
+	streamCount := 0
 	for entry, err := doc.Next(); err == nil; entry, err = doc.Next() {
+		streamCount++
+		if streamCount > MaxOLEStreams {
+			return nil, fmt.Errorf("MS-PPT OLE2 stream count exceeds maximum (%d)", MaxOLEStreams)
+		}
 		if entry == nil || entry.Name == "" || entry.Size <= 0 {
 			continue
 		}
-		b, rerr := io.ReadAll(io.LimitReader(doc, MaxAssetSize))
-		if rerr == nil && len(b) > 0 {
+		if totalBytes >= MaxZipTotalBytes {
+			return nil, fmt.Errorf("MS-PPT OLE2 cumulative size exceeds maximum (%d)", MaxZipTotalBytes)
+		}
+		limit := int64(MaxAssetSize)
+		if rem := MaxZipTotalBytes - totalBytes; rem < limit {
+			limit = rem
+		}
+		b, rerr := io.ReadAll(io.LimitReader(doc, limit+1))
+		if rerr == nil && int64(len(b)) <= limit && len(b) > 0 {
+			totalBytes += int64(len(b))
 			out[entry.Name] = b
 		}
 	}

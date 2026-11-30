@@ -1,7 +1,6 @@
 package griddoc
 
 import (
-	"bytes"
 	"encoding/xml"
 	"io"
 	"math"
@@ -59,7 +58,7 @@ func parseXLSXTheme(data []byte) [12]uint32 {
 	if len(data) == 0 {
 		return theme
 	}
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	inClrScheme := false
 	currentSlot := -1
 	for {
@@ -225,7 +224,7 @@ func captureColorSpec(attrs []xml.Attr) rawColorSpec {
 			spec.hasTheme = true
 			spec.themeIdx = tIdx
 			if tintStr := attrVal(attrs, "tint"); tintStr != "" {
-				if tint, terr := strconv.ParseFloat(tintStr, 64); terr == nil {
+				if tint, ok := parseFiniteFloat(tintStr); ok {
 					spec.hasTint = true
 					spec.tint = tint
 				}
@@ -326,7 +325,7 @@ func parseXLSXStyles(data []byte, theme [12]uint32) ([]Style, map[int]string) {
 	var borders []rawBorder
 	var xfs []rawXF
 
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	var section string
 	inIndexedColors := false
 	customIdx := 0
@@ -384,7 +383,7 @@ func parseXLSXStyles(data []byte, theme [12]uint32) ([]Style, map[int]string) {
 				}
 			case "sz":
 				if curFont != nil {
-					if sz, perr := strconv.ParseFloat(attrVal(t.Attr, "val"), 64); perr == nil && sz > 0 {
+					if sz, ok := parseFiniteFloat(attrVal(t.Attr, "val")); ok && sz > 0 && sz <= 4096 {
 						curFont.size = sz
 					}
 				}

@@ -17,6 +17,9 @@ const (
 	MaxRows                   = 1048576
 	MaxCols                   = 16384
 	MaxExpandedCells          = 2_000_000
+	MaxXMLDepth               = 256
+	MaxXMLTokens              = 20_000_000
+	MaxSharedFormulaBytes     = 16 << 20 // 16 MiB cap on expanded shared formula text
 
 	DefaultRowHeightPx = 22.0
 	DefaultColWidthPx  = 96.0
@@ -221,6 +224,8 @@ type RenderSheetDTO struct {
 	DefaultRowHeightPx float64         `json:"default_row_height_px"`
 	ShowGridLines      bool            `json:"show_grid_lines"`
 	Cols               []ColDef        `json:"cols,omitempty"`
+	FrozenRows         []Row           `json:"frozen_rows,omitempty"`
+	CarryRows          []Row           `json:"carry_rows,omitempty"`
 	Rows               []Row           `json:"rows"`
 	Merges             []MergeRange    `json:"merges,omitempty"`
 	Freeze             *FreezePane     `json:"freeze,omitempty"`
@@ -455,4 +460,29 @@ func truncateRunes(s string, maxRunes int) string {
 		return "…"
 	}
 	return string(r[:maxRunes-1]) + "…"
+}
+
+func isFiniteFloat(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func parseFiniteFloat(s string) (float64, bool) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || !isFiniteFloat(v) {
+		return 0, false
+	}
+	return v, true
+}
+
+func addBoundedCursor(cur, delta, limit int) int {
+	if delta < 1 {
+		delta = 1
+	}
+	if cur >= limit {
+		return limit
+	}
+	if delta > limit-cur {
+		return limit
+	}
+	return cur + delta
 }

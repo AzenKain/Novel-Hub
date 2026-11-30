@@ -89,6 +89,34 @@ func (wb *Workbook) ToRenderDTO(assetURLPrefix, fileID string, sheetIdx int, row
 	windowRows := make([]Row, endIdx-startIdx)
 	copy(windowRows, src.Rows[startIdx:endIdx])
 
+	var frozenRows []Row
+	var carryRows []Row
+	if startIdx > 0 && len(windowRows) > 0 {
+		winFirstRowIdx := windowRows[0].Index
+		freezeLimit := 0
+		if src.Freeze != nil && src.Freeze.Rows > 0 {
+			freezeLimit = src.Freeze.Rows
+		}
+		carryNeed := make(map[int]bool)
+		for _, m := range src.Merges {
+			if m.StartRow < winFirstRowIdx && m.EndRow >= winFirstRowIdx && m.StartRow >= freezeLimit {
+				carryNeed[m.StartRow] = true
+				if len(carryNeed) >= 64 {
+					break
+				}
+			}
+		}
+		if freezeLimit > 0 || len(carryNeed) > 0 {
+			for _, r := range src.Rows[:startIdx] {
+				if freezeLimit > 0 && r.Index < freezeLimit {
+					frozenRows = append(frozenRows, r)
+				} else if carryNeed[r.Index] {
+					carryRows = append(carryRows, r)
+				}
+			}
+		}
+	}
+
 	showGrid := true
 	if src.ShowGridLines != nil {
 		showGrid = *src.ShowGridLines
@@ -115,6 +143,8 @@ func (wb *Workbook) ToRenderDTO(assetURLPrefix, fileID string, sheetIdx int, row
 		DefaultRowHeightPx: src.DefaultRowHeightPx,
 		ShowGridLines:      showGrid,
 		Cols:               src.Cols,
+		FrozenRows:         frozenRows,
+		CarryRows:          carryRows,
 		Rows:               windowRows,
 		Merges:             src.Merges,
 		Freeze:             src.Freeze,
@@ -205,7 +235,8 @@ func (wb *Workbook) RenderSheetHTML(sheetIdx int, maxRows int) string {
 			if r.Index == 0 {
 				tag = "th"
 			}
-			out.WriteString("<" + tag)
+			out.WriteString("<")
+			out.WriteString(tag)
 			if sp, ok := masterSpan[[2]int{r.Index, cIdx}]; ok {
 				if sp.cs > 1 {
 					fmt.Fprintf(&out, ` colspan="%d"`, sp.cs)
@@ -230,7 +261,9 @@ func (wb *Workbook) RenderSheetHTML(sheetIdx int, maxRows int) string {
 					out.WriteString(html.EscapeString(text))
 				}
 			}
-			out.WriteString("</" + tag + ">")
+			out.WriteString("</")
+			out.WriteString(tag)
+			out.WriteString(">")
 		}
 		out.WriteString(`</tr>`)
 	}

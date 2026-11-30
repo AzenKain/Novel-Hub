@@ -1,12 +1,10 @@
 package worddoc
 
 import (
-	"archive/zip"
 	"bytes"
 	"encoding/xml"
 	"fmt"
 	"io"
-	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -14,7 +12,7 @@ import (
 
 // OpenODT opens and parses an OpenDocument Text file (.odt, .ott, or Flat .fodt).
 func OpenODT(filePath string) (*Document, error) {
-	data, err := os.ReadFile(filePath)
+	data, err := readFileBounded(filePath, MaxFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("open odt %s: %w", filePath, err)
 	}
@@ -23,12 +21,15 @@ func OpenODT(filePath string) (*Document, error) {
 
 // ParseODTBytes parses ODT/OTT ZIP bytes or Flat ODT (.fodt) XML bytes into a Document.
 func ParseODTBytes(data []byte) (*Document, error) {
+	if int64(len(data)) > MaxFileBytes {
+		return nil, fmt.Errorf("odt data %d bytes exceeds maximum (%d)", len(data), MaxFileBytes)
+	}
 	if len(data) < 4 {
 		return nil, fmt.Errorf("odt data too small")
 	}
 	doc := NewDocument(FormatODT)
 	if data[0] == 'P' && data[1] == 'K' {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		zr, err := openZipReaderBounded(data)
 		if err != nil {
 			return nil, fmt.Errorf("open odt zip: %w", err)
 		}
@@ -84,10 +85,10 @@ func ParseODTBytes(data []byte) (*Document, error) {
 }
 
 func parseODTMetaXML(meta *Metadata, data []byte) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(xml.NewDecoder(bytes.NewReader(data)))
 	var field string
 	for {
-		tok, err := dec.Token()
+		tok, err := ctr.next()
 		if err != nil {
 			break
 		}
@@ -124,14 +125,14 @@ func parseODTMetaXML(meta *Metadata, data []byte) {
 }
 
 func parseODTStylesXML(doc *Document, data []byte, listIDMap map[string]int, fontFaces map[string]string) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(xml.NewDecoder(bytes.NewReader(data)))
 	var curStyle *Style
 	var isDefaultPara bool
 	var curListStyle *AbstractNum
 	pctSizes := make(map[string]float64)
 
 	for {
-		tok, err := dec.Token()
+		tok, err := ctr.next()
 		if err != nil {
 			break
 		}
@@ -180,7 +181,7 @@ func parseODTStylesXML(doc *Document, data []byte, listIDMap map[string]int, fon
 				if curStyle != nil {
 					parseODTCharProps(t.Attr, &curStyle.Char, fontFaces)
 					if szStr := strings.TrimSpace(attrVal(t.Attr, "font-size")); strings.HasSuffix(szStr, "%") {
-						if pct, err := strconv.ParseFloat(strings.TrimSuffix(szStr, "%"), 64); err == nil && pct > 0 {
+						if pct, err := strconv.ParseFloat(strings.TrimSuffix(szStr, "%"), 64); err == nil && isFinitePositiveFloat(pct) {
 							pctSizes[curStyle.ID] = pct / 100.0
 						}
 					}
@@ -392,17 +393,39 @@ func parseODTCharProps(attrs []xml.Attr, c *CharProps, fontFaces map[string]stri
 }
 
 type odtBodyParser struct {
-	doc       *Document
-	dec       *xml.Decoder
-	listIDMap map[string]int
-	listStack []int // stack of list numIDs matching nesting level
-	inTOC     bool
+	doc               *Document
+	dec               *xml.Decoder
+	ctr               *xmlTokenCounter
+	listIDMap         map[string]int
+	listStack         []int // stack of list numIDs matching nesting level
+	itemParaSeen      []bool
+	usedNumIDs        map[int]bool
+	lastListIDByStyle map[string]int
+	lastListIDAny     int
+	listIDByXMLID     map[string]int
+	nextSynthListID   int
+	inTOC             bool
+	xmlDepth          int
+}
+
+func (op *odtBodyParser) nextToken() (xml.Token, error) {
+	if op.ctr == nil {
+		op.ctr = newBoundedXMLCounter(op.dec)
+	}
+	return op.ctr.next()
 }
 
 func parseODTBodyXML(doc *Document, data []byte, listIDMap map[string]int) ([]Block, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(dec)
+	maxID := 10000
+	for _, id := range listIDMap {
+		if id >= maxID {
+			maxID = id + 1
+		}
+	}
 	for {
-		tok, err := dec.Token()
+		tok, err := ctr.next()
 		if err != nil {
 			if err == io.EOF {
 				break
@@ -412,9 +435,14 @@ func parseODTBodyXML(doc *Document, data []byte, listIDMap map[string]int) ([]Bl
 		se, ok := tok.(xml.StartElement)
 		if ok && se.Name.Local == "text" {
 			op := &odtBodyParser{
-				doc:       doc,
-				dec:       dec,
-				listIDMap: listIDMap,
+				doc:               doc,
+				dec:               dec,
+				ctr:               ctr,
+				listIDMap:         listIDMap,
+				usedNumIDs:        make(map[int]bool),
+				lastListIDByStyle: make(map[string]int),
+				listIDByXMLID:     make(map[string]int),
+				nextSynthListID:   maxID,
 			}
 			return op.readBlocks("text", 0), nil
 		}
@@ -423,9 +451,16 @@ func parseODTBodyXML(doc *Document, data []byte, listIDMap map[string]int) ([]Bl
 }
 
 func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
+	if op.xmlDepth >= MaxXMLDepth {
+		skipElementBounded(op.dec, op.ctr)
+		return nil
+	}
+	op.xmlDepth++
+	defer func() { op.xmlDepth-- }()
+
 	var blocks []Block
 	for len(blocks) < MaxBlocks {
-		tok, err := op.dec.Token()
+		tok, err := op.nextToken()
 		if err != nil {
 			break
 		}
@@ -433,7 +468,7 @@ func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "tracked-changes":
-				skipElement(op.dec)
+				skipElementBounded(op.dec, op.ctr)
 			case "table-of-content":
 				prevTOC := op.inTOC
 				op.inTOC = true
@@ -441,13 +476,20 @@ func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
 				blocks = append(blocks, tocBlks...)
 				op.inTOC = prevTOC
 			case "list":
-				numID := op.resolveListNumID(attrVal(t.Attr, "style-name"))
+				numID := op.resolveListOpenNumID(t.Attr)
 				op.listStack = append(op.listStack, numID)
 				listBlks := op.readBlocks("list", tableDepth)
 				if len(op.listStack) > 0 {
 					op.listStack = op.listStack[:len(op.listStack)-1]
 				}
 				blocks = append(blocks, listBlks...)
+			case "list-item":
+				op.itemParaSeen = append(op.itemParaSeen, false)
+				itemBlks := op.readBlocks("list-item", tableDepth)
+				if len(op.itemParaSeen) > 0 {
+					op.itemParaSeen = op.itemParaSeen[:len(op.itemParaSeen)-1]
+				}
+				blocks = append(blocks, itemBlks...)
 			case "list-header":
 				hdrBlks := op.readBlocks("list-header", tableDepth)
 				for _, hb := range hdrBlks {
@@ -468,7 +510,7 @@ func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
 						blocks = append(blocks, NewTableBlock(tbl))
 					}
 				} else {
-					skipElement(op.dec)
+					skipElementBounded(op.dec, op.ctr)
 				}
 			}
 		case xml.EndElement:
@@ -478,6 +520,68 @@ func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
 		}
 	}
 	return blocks
+}
+
+func (op *odtBodyParser) resolveListOpenNumID(attrs []xml.Attr) int {
+	styleName := attrVal(attrs, "style-name")
+	if len(op.listStack) > 0 {
+		if styleName == "" {
+			return op.listStack[len(op.listStack)-1]
+		}
+		return op.resolveListNumID(styleName)
+	}
+
+	contNum := strings.EqualFold(attrVal(attrs, "continue-numbering"), "true")
+	contList := attrVal(attrs, "continue-list")
+	xmlID := attrVal(attrs, "id")
+
+	var numID int
+	if contList != "" {
+		if prev, ok := op.listIDByXMLID[contList]; ok {
+			numID = prev
+		}
+	}
+	if numID == 0 && contNum {
+		if styleName != "" {
+			if prev, ok := op.lastListIDByStyle[styleName]; ok {
+				numID = prev
+			}
+		}
+		if numID == 0 && op.lastListIDAny > 0 {
+			numID = op.lastListIDAny
+		}
+	}
+	if numID == 0 {
+		baseID := op.resolveListNumID(styleName)
+		if !op.usedNumIDs[baseID] {
+			numID = baseID
+		} else if op.doc != nil && op.doc.Numbering != nil && len(op.doc.Numbering.Nums) < MaxLists {
+			newID := op.nextSynthListID
+			op.nextSynthListID++
+			absID := baseID
+			if inst, ok := op.doc.Numbering.Nums[baseID]; ok {
+				absID = inst.AbstractNumID
+			}
+			op.doc.Numbering.Nums[newID] = &NumInstance{
+				NumID:          newID,
+				AbstractNumID:  absID,
+				StartOverrides: make(map[int]int),
+			}
+			numID = newID
+		} else {
+			numID = baseID
+		}
+	}
+
+	op.usedNumIDs[numID] = true
+	op.lastListIDAny = numID
+	if styleName != "" {
+		op.lastListIDByStyle[styleName] = numID
+	}
+	if xmlID != "" {
+		op.listIDByXMLID[xmlID] = numID
+	}
+	return numID
 }
 
 func (op *odtBodyParser) resolveListNumID(styleName string) int {
@@ -514,13 +618,30 @@ func (op *odtBodyParser) readParagraph(start xml.StartElement) *Paragraph {
 		v := ol - 1
 		p.Props.OutlineLevel = &v
 	} else if len(op.listStack) > 0 {
-		nid := op.listStack[len(op.listStack)-1]
-		lvl := len(op.listStack) - 1
-		if lvl > 8 {
-			lvl = 8
+		// Inside a <text:list-item>, only the first paragraph carries the list marker; subsequent paragraphs are body continuations.
+		if len(op.itemParaSeen) > 0 {
+			topIdx := len(op.itemParaSeen) - 1
+			if !op.itemParaSeen[topIdx] {
+				op.itemParaSeen[topIdx] = true
+				nid := op.listStack[len(op.listStack)-1]
+				lvl := len(op.listStack) - 1
+				if lvl > 8 {
+					lvl = 8
+				}
+				p.Props.NumID = &nid
+				p.Props.NumLevel = &lvl
+			} else {
+				p.Props.SuppressNum = true
+			}
+		} else {
+			nid := op.listStack[len(op.listStack)-1]
+			lvl := len(op.listStack) - 1
+			if lvl > 8 {
+				lvl = 8
+			}
+			p.Props.NumID = &nid
+			p.Props.NumLevel = &lvl
 		}
-		p.Props.NumID = &nid
-		p.Props.NumLevel = &lvl
 	}
 
 	op.readInlineNodes(start.Name.Local, "", &p.Runs, CharProps{})
@@ -528,8 +649,15 @@ func (op *odtBodyParser) readParagraph(start xml.StartElement) *Paragraph {
 }
 
 func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *[]Run, curProps CharProps) {
+	if op.xmlDepth >= MaxXMLDepth {
+		skipElementBounded(op.dec, op.ctr)
+		return
+	}
+	op.xmlDepth++
+	defer func() { op.xmlDepth-- }()
+
 	for {
-		tok, err := op.dec.Token()
+		tok, err := op.nextToken()
 		if err != nil {
 			break
 		}
@@ -618,7 +746,7 @@ func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *
 func (op *odtBodyParser) readNoteBody(endLocal string) []Block {
 	var blks []Block
 	for {
-		tok, err := op.dec.Token()
+		tok, err := op.nextToken()
 		if err != nil {
 			break
 		}
@@ -641,7 +769,7 @@ func (op *odtBodyParser) readTable(tableDepth int) *Table {
 	inHeaderRows := false
 
 	for {
-		tok, err := op.dec.Token()
+		tok, err := op.nextToken()
 		if err != nil {
 			break
 		}
@@ -671,7 +799,7 @@ func (op *odtBodyParser) readTable(tableDepth int) *Table {
 func (op *odtBodyParser) readTableRow(isHeader bool, tableDepth int) TableRow {
 	row := TableRow{IsHeader: isHeader}
 	for {
-		tok, err := op.dec.Token()
+		tok, err := op.nextToken()
 		if err != nil {
 			break
 		}
@@ -721,17 +849,21 @@ func odtLenPt(raw string) (float64, bool) {
 	}
 	switch {
 	case strings.HasSuffix(s, "pt"):
-		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "pt"), 64)
-		return v, err == nil
+		if v, err := strconv.ParseFloat(strings.TrimSuffix(s, "pt"), 64); err == nil && isFiniteFloat(v) {
+			return v, true
+		}
 	case strings.HasSuffix(s, "cm"):
-		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "cm"), 64)
-		return v * 28.3465, err == nil
+		if v, err := strconv.ParseFloat(strings.TrimSuffix(s, "cm"), 64); err == nil && isFiniteFloat(v) {
+			return v * 28.3465, true
+		}
 	case strings.HasSuffix(s, "mm"):
-		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "mm"), 64)
-		return v * 2.83465, err == nil
+		if v, err := strconv.ParseFloat(strings.TrimSuffix(s, "mm"), 64); err == nil && isFiniteFloat(v) {
+			return v * 2.83465, true
+		}
 	case strings.HasSuffix(s, "in"):
-		v, err := strconv.ParseFloat(strings.TrimSuffix(s, "in"), 64)
-		return v * 72.0, err == nil
+		if v, err := strconv.ParseFloat(strings.TrimSuffix(s, "in"), 64); err == nil && isFiniteFloat(v) {
+			return v * 72.0, true
+		}
 	}
 	return 0, false
 }

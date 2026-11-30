@@ -4,14 +4,66 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
+func readFileBounded(filePath string, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		limit = MaxFileBytes
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > limit {
+		return nil, fmt.Errorf("file size %d exceeds maximum allowed (%d bytes)", info.Size(), limit)
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file size exceeds maximum allowed (%d bytes)", limit)
+	}
+	return data, nil
+}
+
+func openZipReaderBounded(data []byte) (*zip.Reader, error) {
+	if int64(len(data)) > MaxFileBytes {
+		return nil, fmt.Errorf("zip size %d exceeds maximum (%d)", len(data), MaxFileBytes)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, err
+	}
+	if len(zr.File) > MaxZipEntries {
+		return nil, fmt.Errorf("zip entry count %d exceeds maximum (%d)", len(zr.File), MaxZipEntries)
+	}
+	var totalDeclared uint64
+	for _, f := range zr.File {
+		if f.UncompressedSize64 > uint64(MaxZipTotalBytes) {
+			return nil, fmt.Errorf("zip entry %q exceeds total budget", f.Name)
+		}
+		totalDeclared += f.UncompressedSize64
+		if totalDeclared > uint64(MaxZipTotalBytes) {
+			return nil, fmt.Errorf("zip cumulative uncompressed size exceeds maximum (%d)", MaxZipTotalBytes)
+		}
+	}
+	return zr, nil
+}
+
 // Open reads and auto-detects a presentation file (.pptx, .pptm, .potx, .potm, .ppsx, .ppsm, .ppt, .pot, .pps, .odp, .otp, .fodp).
 func Open(filePath string) (*Deck, error) {
-	data, err := os.ReadFile(filePath)
+	data, err := readFileBounded(filePath, MaxFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read presentation %q: %w", filePath, err)
 	}
@@ -22,6 +74,9 @@ func Open(filePath string) (*Deck, error) {
 func ParseBytes(data []byte, filename string) (*Deck, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("empty presentation data")
+	}
+	if int64(len(data)) > MaxFileBytes {
+		return nil, fmt.Errorf("presentation size %d exceeds maximum (%d)", len(data), MaxFileBytes)
 	}
 
 	// OLE2 magic -> check MS-PPT binary vs encrypted OOXML package
@@ -36,8 +91,10 @@ func ParseBytes(data []byte, filename string) (*Deck, error) {
 
 	// ZIP magic -> inspect container entries for PPTX vs ODP
 	if len(data) >= 4 && data[0] == 'P' && data[1] == 'K' && (data[2] == 3 || data[2] == 5) {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err == nil {
+		zr, err := openZipReaderBounded(data)
+		if err != nil {
+			return nil, err
+		}
 			for _, f := range zr.File {
 				low := strings.ToLower(strings.ReplaceAll(f.Name, "\\", "/"))
 				if low == "ppt/presentation.xml" {
@@ -57,7 +114,6 @@ func ParseBytes(data []byte, filename string) (*Deck, error) {
 			default:
 				return ParsePPTXBytes(data)
 			}
-		}
 	}
 
 	// Flat XML (.fodp)
@@ -108,6 +164,9 @@ func ReadAsset(filePath, assetPath string) ([]byte, error) {
 		zr, zerr := zip.OpenReader(filePath)
 		if zerr == nil {
 			defer zr.Close()
+			if len(zr.File) > MaxZipEntries {
+				return nil, fmt.Errorf("zip entry count %d exceeds maximum (%d)", len(zr.File), MaxZipEntries)
+			}
 			files := readZipFileMap(&zr.Reader)
 			if data, ok := readZipEntry(files, norm); ok {
 				return data, nil
@@ -118,7 +177,7 @@ func ReadAsset(filePath, assetPath string) ([]byte, error) {
 
 	// Fast-path 2: OLE2 MS-PPT binary (.ppt/.pot/.pps) — read only Pictures / BStore BLIPs without parsing slides
 	if n >= 8 && bytes.Equal(hdr[:8], []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}) {
-		raw, rerr := os.ReadFile(filePath)
+		raw, rerr := readFileBounded(filePath, MaxFileBytes)
 		if rerr != nil {
 			return nil, rerr
 		}

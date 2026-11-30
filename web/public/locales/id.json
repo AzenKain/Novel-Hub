@@ -1309,7 +1309,8 @@
       "warnings": "Catatan impor: {{count}}",
       "cell_empty": "(Kosong)",
       "series_fallback": "Seri {{index}}",
-      "close_charts": "Tutup panel"
+      "close_charts": "Tutup panel",
+      "tables_heading": "Tabel"
     }
   },
   "analytics": {

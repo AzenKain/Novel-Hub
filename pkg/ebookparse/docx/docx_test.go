@@ -280,3 +280,25 @@ func TestDOCXParserAlignmentAndAdvancedTypography(t *testing.T) {
 		t.Errorf("expected smallcaps text, got %q", html)
 	}
 }
+
+func TestDOCXParserGeneratesDefaultCoverFallback(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "no_cover.docx")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(file)
+	w, _ := zw.Create("word/document.xml")
+	_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>`))
+	_ = zw.Close()
+	_ = file.Close()
+
+	meta, err := NewParser().ParseMetadata(path)
+	if err != nil {
+		t.Fatalf("ParseMetadata: %v", err)
+	}
+	if !meta.IsDefaultCover || len(meta.CoverData) == 0 || meta.CoverType != "image/svg+xml" {
+		t.Fatalf("expected SVG default cover fallback, got IsDefault=%v type=%q len=%d", meta.IsDefaultCover, meta.CoverType, len(meta.CoverData))
+	}
+}

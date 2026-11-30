@@ -1,6 +1,6 @@
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import type { PdfOutlineItem } from "@/types";
+import type { PdfOutlineItem, RawPdfOutlineNode } from "@/types";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs",
@@ -9,12 +9,6 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 
 export { pdfjsLib };
 export type { PDFDocumentProxy };
-
-type RawOutlineNode = {
-  title: string;
-  dest: string | unknown[] | null;
-  items?: RawOutlineNode[];
-};
 
 async function resolveOutlinePageNumber(
   doc: PDFDocumentProxy,
@@ -49,12 +43,12 @@ export async function extractPdfOutlines(
   doc: PDFDocumentProxy,
 ): Promise<PdfOutlineItem[]> {
   try {
-    const raw = (await doc.getOutline()) as RawOutlineNode[] | null;
+    const raw = (await doc.getOutline()) as RawPdfOutlineNode[] | null;
     if (!raw || raw.length === 0) {
       return [];
     }
     const mapNodes = async (
-      nodes: RawOutlineNode[],
+      nodes: RawPdfOutlineNode[],
       depth: number,
     ): Promise<PdfOutlineItem[]> => {
       if (depth > 8) return [];

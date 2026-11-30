@@ -162,7 +162,7 @@ func (h *ReaderController) GetFile(c fiber.Ctx) error {
 	}
 	c.Set("Content-Disposition", inlineContentDisposition(filepath.Base(file.Path)))
 	c.Set("Accept-Ranges", "bytes")
-	return c.SendFile(file.Path, fiber.SendFile{ByteRange: true})
+	return sendLocalFile(c, file.Path, fiber.SendFile{ByteRange: true})
 }
 
 func (h *ReaderController) GetAsset(c fiber.Ctx) error {
@@ -270,12 +270,24 @@ func rawFileContentType(filePath string) string {
 		return "application/pdf"
 	case ".txt", ".md", ".markdown":
 		return "text/plain; charset=utf-8"
-	case ".docx":
+	case ".docx", ".docm":
 		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	case ".dotx", ".dotm":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
 	case ".doc":
 		return "application/msword"
-	case ".odt":
+	case ".odt", ".ott", ".fodt":
 		return "application/vnd.oasis.opendocument.text"
+	case ".pptx", ".pptm":
+		return "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	case ".potx", ".potm":
+		return "application/vnd.openxmlformats-officedocument.presentationml.template"
+	case ".ppsx", ".ppsm":
+		return "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
+	case ".ppt", ".pot", ".pps":
+		return "application/vnd.ms-powerpoint"
+	case ".odp", ".otp", ".fodp":
+		return "application/vnd.oasis.opendocument.presentation"
 	case ".html", ".htm":
 		return "text/html; charset=utf-8"
 	case ".rtf":

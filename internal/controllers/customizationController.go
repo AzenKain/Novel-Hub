@@ -162,7 +162,7 @@ func (h *CustomizationController) StreamSoundscape(c fiber.Ctx) error {
 	c.Set("Content-Type", mimeType)
 	c.Set("Cache-Control", "public, max-age=86400")
 
-	return c.SendFile(filePath, fiber.SendFile{ByteRange: true})
+	return sendLocalFile(c, filePath, fiber.SendFile{ByteRange: true})
 }
 
 func (h *CustomizationController) ListCustomFonts(c fiber.Ctx) error {
@@ -316,7 +316,7 @@ func (h *CustomizationController) ServeFontFile(c fiber.Ctx) error {
 	c.Set("Cache-Control", "public, max-age=31536000, immutable")
 	c.Set("Access-Control-Allow-Origin", "*")
 
-	return c.SendFile(filePath, fiber.SendFile{ByteRange: true})
+	return sendLocalFile(c, filePath, fiber.SendFile{ByteRange: true})
 }
 
 func (h *CustomizationController) ListCustomThemes(c fiber.Ctx) error {

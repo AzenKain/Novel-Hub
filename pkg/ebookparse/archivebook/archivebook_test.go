@@ -62,6 +62,32 @@ func TestParserReadsFBZ(t *testing.T) {
 	}
 }
 
+func TestParserReadsZippedSpreadsheetAndPresentationFormats(t *testing.T) {
+	// Zipped .sylk (formerly omitted from archive wanted list)
+	slkZip := filepath.Join(t.TempDir(), "sheet.zip")
+	writeZip(t, slkZip, map[string]string{
+		"folder/ledger.sylk": "ID;PWXL\nC;Y1;X1;K\"Hello\"\nE\n",
+	})
+	name, fmtName, data, err := ReadPrimaryEntryBytes(slkZip)
+	if err != nil {
+		t.Fatalf("ReadPrimaryEntryBytes sylk: %v", err)
+	}
+	if name != "folder/ledger.sylk" || fmtName != "sylk" || len(data) == 0 {
+		t.Fatalf("unexpected entry: name=%q fmt=%q len=%d", name, fmtName, len(data))
+	}
+	spine, err := NewParser("zip").ParseSpine(slkZip)
+	if err != nil || len(spine) == 0 || !strings.HasPrefix(spine[0].ContentPath, "folder/ledger.sylk/") {
+		t.Fatalf("ParseSpine sylk zip = %+v, err=%v", spine, err)
+	}
+
+	// Verify parserForEntry handles doc, pdf, odt, odp, xlsb, sylk
+	for _, ext := range []string{"doc", "pdf", "docm", "odt", "fodt", "pptx", "odp", "fodp", "xlsb", "xlsm", "ods", "tab", "sylk"} {
+		if p := parserForEntry(ext); p == nil {
+			t.Errorf("parserForEntry(%q) returned nil", ext)
+		}
+	}
+}
+
 func writeZip(t *testing.T, path string, entries map[string]string) {
 	t.Helper()
 	file, err := os.Create(path)

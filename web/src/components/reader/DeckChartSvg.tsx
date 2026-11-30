@@ -44,7 +44,13 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
     series[idx]?.color || PALETTE[idx % PALETTE.length];
 
   if (chart.chart_type === "pie" || chart.chart_type === "doughnut") {
-    const vals = series[0]?.values || [];
+    const firstSer = series[0];
+    const vals = firstSer?.values || [];
+    const sliceColor = (idx: number) =>
+      firstSer?.point_colors?.[idx] ||
+      series[idx]?.color ||
+      (idx === 0 ? firstSer?.color : undefined) ||
+      PALETTE[idx % PALETTE.length];
     const total = vals.reduce((acc, v) => acc + Math.max(0, v), 0) || 1;
     const cx = w / 2;
     const cy = padTop + plotH / 2;
@@ -58,6 +64,7 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
       const a0 = angle;
       const a1 = angle + frac * Math.PI * 2;
       angle = a1;
+      const fill = sliceColor(idx);
 
       if (frac >= 0.9999) {
         if (innerR > 0) {
@@ -68,7 +75,7 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
             <path
               key={idx}
               d={ringD}
-              fill={PALETTE[idx % PALETTE.length]}
+              fill={fill}
               fillRule="evenodd"
             />
           );
@@ -79,7 +86,7 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
             cx={cx}
             cy={cy}
             r={r}
-            fill={PALETTE[idx % PALETTE.length]}
+            fill={fill}
           />
         );
       }
@@ -104,7 +111,7 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
         <path
           key={idx}
           d={d}
-          fill={PALETTE[idx % PALETTE.length]}
+          fill={fill}
           stroke="#FFFFFF"
           strokeWidth={1}
         />
@@ -144,7 +151,7 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
                     width={8}
                     height={8}
                     rx={1.5}
-                    fill={PALETTE[idx % PALETTE.length]}
+                    fill={sliceColor(idx)}
                   />
                   <text x={11} y={0} fontSize={9} fill="#374151">
                     {label.slice(0, 10)}

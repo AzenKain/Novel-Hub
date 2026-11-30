@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"path/filepath"
 	"sort"
@@ -96,7 +97,7 @@ func parseRelsPart(idx zipIndex, partPath string) map[string]opcRel {
 		return nil
 	}
 	rels := make(map[string]opcRel)
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -129,7 +130,7 @@ func parseCorePropsXML(data []byte, wb *Workbook) {
 	if len(data) == 0 {
 		return
 	}
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	var cur string
 	for {
 		tok, err := dec.Token()
@@ -173,7 +174,7 @@ func parseXLSXSharedStrings(data []byte) []string {
 		return nil
 	}
 	var out []string
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	inSI := false
 	inT := false
 	inRPh := false
@@ -203,7 +204,7 @@ func parseXLSXSharedStrings(data []byte) []string {
 			switch t.Name.Local {
 			case "si":
 				if inSI {
-					out = append(out, buf.String())
+					out = append(out, decodeOOXMLXString(buf.String()))
 					inSI = false
 				}
 			case "rPh":
@@ -268,7 +269,7 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 	wbRels := parseRelsPart(idx, wbPath)
 
 	var sheetsMeta []xlsxSheetEntry
-	dec := xml.NewDecoder(bytes.NewReader(wbData))
+	dec := newBoundedXMLDecoder(wbData)
 	inDefinedName := false
 	var curDN DefinedName
 	var dnBuf strings.Builder
@@ -296,7 +297,7 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 						vis = "visible"
 					}
 					sheetsMeta = append(sheetsMeta, xlsxSheetEntry{
-						name:       attrVal(t.Attr, "name"),
+						name:       decodeOOXMLXString(attrVal(t.Attr, "name")),
 						visibility: vis,
 						relID:      attrVal(t.Attr, "id"),
 					})
@@ -436,8 +437,11 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 	}
 
 	sharedFormulas := make(map[string]sharedFormulaBase)
+	sharedFormulaBytes := 0
+	sharedFormulaLimitWarned := false
 	hyperlinks := make(map[[2]int]string)
 
+	var drawingTargets []string
 	commentsMap := make(map[[2]int]Comment)
 	for _, rel := range rels {
 		lowType := strings.ToLower(rel.Type)
@@ -457,14 +461,13 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				}
 			}
 		case strings.HasSuffix(lowType, "/drawing"):
-			if dData, err := readZipPart(idx, rel.Target); err == nil {
-				drawingRels := parseRelsPart(idx, rel.Target)
-				parseXLSXDrawing(dData, drawingRels, idx, wb, &sh)
+			if rel.Target != "" {
+				drawingTargets = append(drawingTargets, rel.Target)
 			}
 		}
 	}
 
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	var curRow *Row
 	nextRowIdx := 0
 	nextColIdx := 0
@@ -509,8 +512,14 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				}
 			case "pane":
 				if state := attrVal(t.Attr, "state"); state == "frozen" || state == "frozenSplit" {
-					xs, _ := strconv.ParseFloat(attrVal(t.Attr, "xSplit"), 64)
-					ys, _ := strconv.ParseFloat(attrVal(t.Attr, "ySplit"), 64)
+					xs, okX := parseFiniteFloat(attrVal(t.Attr, "xSplit"))
+					ys, okY := parseFiniteFloat(attrVal(t.Attr, "ySplit"))
+					if !okX || xs < 0 || xs > float64(MaxCols) {
+						xs = 0
+					}
+					if !okY || ys < 0 || ys > float64(MaxRows) {
+						ys = 0
+					}
 					if xs > 0 || ys > 0 {
 						sh.Freeze = &FreezePane{
 							Cols: int(xs),
@@ -520,12 +529,12 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				}
 			case "sheetFormatPr":
 				if wStr := attrVal(t.Attr, "defaultColWidth"); wStr != "" {
-					if w, perr := strconv.ParseFloat(wStr, 64); perr == nil && w > 0 {
+					if w, ok := parseFiniteFloat(wStr); ok && w > 0 {
 						sh.DefaultColWidthPx = ColWidthToPx(w)
 					}
 				}
 				if hStr := attrVal(t.Attr, "defaultRowHeight"); hStr != "" {
-					if h, perr := strconv.ParseFloat(hStr, 64); perr == nil && h > 0 {
+					if h, ok := parseFiniteFloat(hStr); ok && h > 0 {
 						sh.DefaultRowHeightPx = PtToPx(h)
 					}
 				}
@@ -543,7 +552,7 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 					}
 					widthPt := sh.DefaultColWidthPx
 					if wStr := attrVal(t.Attr, "width"); wStr != "" {
-						if w, perr := strconv.ParseFloat(wStr, 64); perr == nil && w > 0 {
+						if w, ok := parseFiniteFloat(wStr); ok && w > 0 {
 							widthPt = ColWidthToPx(w)
 						}
 					}
@@ -573,7 +582,7 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				}
 				row := Row{Index: rIdx}
 				if htStr := attrVal(t.Attr, "ht"); htStr != "" {
-					if ht, perr := strconv.ParseFloat(htStr, 64); perr == nil && ht > 0 {
+					if ht, ok := parseFiniteFloat(htStr); ok && ht > 0 {
 						row.HeightPx = PtToPx(ht)
 						sh.RowHeights[rIdx] = row.HeightPx
 					}
@@ -696,9 +705,26 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 								baseCol: curCellCol,
 								formula: fmla,
 							}
-							curCell.Formula = fmla
+							if sharedFormulaBytes+len(fmla) <= MaxSharedFormulaBytes {
+								sharedFormulaBytes += len(fmla)
+								curCell.Formula = fmla
+							}
 						} else if base, ok := sharedFormulas[curFSI]; ok {
-							curCell.Formula = shiftFormulaA1(base.formula, curCellRow-base.baseRow, curCellCol-base.baseCol)
+							if sharedFormulaBytes >= MaxSharedFormulaBytes {
+								if !sharedFormulaLimitWarned {
+									wb.addWarning("Shared formula expansion byte limit reached")
+									sharedFormulaLimitWarned = true
+								}
+							} else {
+								shifted := shiftFormulaA1(base.formula, curCellRow-base.baseRow, curCellCol-base.baseCol)
+								if sharedFormulaBytes+len(shifted) <= MaxSharedFormulaBytes {
+									sharedFormulaBytes += len(shifted)
+									curCell.Formula = shifted
+								} else if !sharedFormulaLimitWarned {
+									wb.addWarning("Shared formula expansion byte limit reached")
+									sharedFormulaLimitWarned = true
+								}
+							}
 						}
 					} else if fmla != "" {
 						curCell.Formula = fmla
@@ -730,13 +756,15 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 							curCell.Display = sst[idx]
 						}
 					case "inlineStr":
+						decVal := decodeOOXMLXString(inlineV)
 						curCell.Type = CellString
-						curCell.Raw = inlineV
-						curCell.Display = inlineV
+						curCell.Raw = decVal
+						curCell.Display = decVal
 					case "str":
+						decVal := decodeOOXMLXString(rawV)
 						curCell.Type = CellString
-						curCell.Raw = rawV
-						curCell.Display = rawV
+						curCell.Raw = decVal
+						curCell.Display = decVal
 					case "b":
 						curCell.Type = CellBool
 						curCell.Bool = strings.TrimSpace(rawV) == "1" || strings.EqualFold(strings.TrimSpace(rawV), "true")
@@ -772,6 +800,13 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 					default:
 						if strings.TrimSpace(rawV) != "" {
 							if num, perr := strconv.ParseFloat(strings.TrimSpace(rawV), 64); perr == nil {
+								if !isFiniteFloat(num) {
+									curCell.Type = CellError
+									curCell.Num = 0
+									curCell.Raw = "#NUM!"
+									curCell.Display = "#NUM!"
+									break
+								}
 								curCell.Num = num
 								curCell.Raw = strings.TrimSpace(rawV)
 								if IsDateFormat(numFmt) {
@@ -824,6 +859,14 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 
 	if parsedCount >= cellBudget {
 		wb.addWarning(fmt.Sprintf("Sheet %q reached workbook cell cap (%d)", sh.Name, MaxExpandedCells))
+	}
+
+	// Parse drawings after sheet column widths & row heights are populated so twoCellAnchor bounds resolve accurately.
+	for _, target := range drawingTargets {
+		if dData, derr := readZipPart(idx, target); derr == nil {
+			drawingRels := parseRelsPart(idx, target)
+			parseXLSXDrawing(dData, drawingRels, idx, wb, &sh)
+		}
 	}
 
 	// Attach hyperlinks parsed after <sheetData>
@@ -913,6 +956,22 @@ func shiftFormulaA1(formula string, dRow, dCol int) string {
 					}
 					j++
 					break
+				}
+				j++
+			}
+			out.WriteString(formula[i:j])
+			i = j
+			continue
+		}
+		// Structured table reference `[Column]` or external workbook `[Book.xlsx]`; skip bracketed content verbatim.
+		if ch == '[' {
+			depth := 1
+			j := i + 1
+			for j < n && depth > 0 {
+				if formula[j] == '[' {
+					depth++
+				} else if formula[j] == ']' {
+					depth--
 				}
 				j++
 			}
@@ -1134,7 +1193,7 @@ func shiftRowBounded(row1Based int, abs bool, dRow int) string {
 }
 
 func parseXLSXComments(data []byte, dst map[[2]int]Comment) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	var authors []string
 	inAuthor := false
 	inComment := false
@@ -1182,9 +1241,12 @@ func parseXLSXComments(data []byte, dst map[[2]int]Comment) {
 					if r, c, ok := ParseCellRef(curRef); ok {
 						author := ""
 						if curAuthorID >= 0 && curAuthorID < len(authors) {
-							author = authors[curAuthorID]
+							author = decodeOOXMLXString(authors[curAuthorID])
 						}
-						txt := strings.TrimSpace(textBuf.String())
+						txt := decodeOOXMLXString(strings.TrimSpace(textBuf.String()))
+						if author != "" && strings.HasPrefix(txt, author+":") {
+							txt = strings.TrimSpace(strings.TrimPrefix(txt, author+":"))
+						}
 						if txt != "" {
 							dst[[2]int{r, c}] = Comment{Author: author, Text: txt}
 						}
@@ -1204,7 +1266,7 @@ func parseXLSXComments(data []byte, dst map[[2]int]Comment) {
 }
 
 func parseXLSXPersons(data []byte, persons map[string]string) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -1212,7 +1274,7 @@ func parseXLSXPersons(data []byte, persons map[string]string) {
 		}
 		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "person" {
 			id := attrVal(se.Attr, "id")
-			name := attrVal(se.Attr, "displayName")
+			name := decodeOOXMLXString(attrVal(se.Attr, "displayName"))
 			if id != "" && name != "" {
 				persons[id] = name
 			}
@@ -1221,7 +1283,7 @@ func parseXLSXPersons(data []byte, persons map[string]string) {
 }
 
 func parseXLSXThreadedComments(data []byte, persons map[string]string, dst map[[2]int]Comment) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	inComment := false
 	inText := false
 	var curRef, curAuthor string
@@ -1252,11 +1314,15 @@ func parseXLSXThreadedComments(data []byte, persons map[string]string, dst map[[
 			case "threadedComment":
 				if inComment {
 					if r, c, ok := ParseCellRef(curRef); ok {
-						txt := strings.TrimSpace(textBuf.String())
+						txt := decodeOOXMLXString(strings.TrimSpace(textBuf.String()))
 						if txt != "" {
 							key := [2]int{r, c}
 							if existing, has := dst[key]; has && existing.Text != "" {
-								existing.Text += "\n" + txt
+								if curAuthor != "" {
+									existing.Text += "\n" + curAuthor + ": " + txt
+								} else {
+									existing.Text += "\n" + txt
+								}
 								dst[key] = existing
 							} else {
 								dst[key] = Comment{Author: curAuthor, Text: txt}
@@ -1275,7 +1341,7 @@ func parseXLSXThreadedComments(data []byte, persons map[string]string, dst map[[
 }
 
 func parseXLSXTable(data []byte) (TableDef, bool) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	var tbl TableDef
 	found := false
 	for {
@@ -1308,18 +1374,109 @@ func parseXLSXTable(data []byte) (TableDef, bool) {
 	return tbl, found && tbl.Ref != ""
 }
 
+func sheetColSpanPx(sh *Sheet, cStart, cEnd int) float64 {
+	if sh == nil || cEnd <= cStart {
+		return 0
+	}
+	defW := sh.DefaultColWidthPx
+	if defW <= 0 {
+		defW = DefaultColWidthPx
+	}
+	total := float64(cEnd-cStart) * defW
+	for _, c := range sh.Cols {
+		lo := c.Start
+		if lo < cStart {
+			lo = cStart
+		}
+		hi := c.End + 1
+		if hi > cEnd {
+			hi = cEnd
+		}
+		if hi <= lo {
+			continue
+		}
+		overlap := float64(hi - lo)
+		w := c.WidthPx
+		if c.Hidden {
+			w = 0
+		}
+		total += overlap * (w - defW)
+	}
+	return total
+}
+
+func sheetRowSpanPx(sh *Sheet, rStart, rEnd int) float64 {
+	if sh == nil || rEnd <= rStart {
+		return 0
+	}
+	defH := sh.DefaultRowHeightPx
+	if defH <= 0 {
+		defH = DefaultRowHeightPx
+	}
+	total := float64(rEnd-rStart) * defH
+	for rIdx, hidden := range sh.HiddenRows {
+		if hidden && rIdx >= rStart && rIdx < rEnd {
+			total -= defH
+		}
+	}
+	for rIdx, ht := range sh.RowHeights {
+		if rIdx >= rStart && rIdx < rEnd && !sh.HiddenRows[rIdx] {
+			total += ht - defH
+		}
+	}
+	return total
+}
+
+func computeTwoCellDimensions(sh *Sheet, fromCol, fromRow, toCol, toRow int, fromColOffPx, fromRowOffPx, toColOffPx, toRowOffPx float64) (float64, float64) {
+	if sh == nil {
+		return 0, 0
+	}
+	var wPx float64
+	if toCol >= fromCol {
+		wPx = sheetColSpanPx(sh, fromCol, toCol) + toColOffPx - fromColOffPx
+	} else {
+		wPx = -sheetColSpanPx(sh, toCol, fromCol) + toColOffPx - fromColOffPx
+	}
+	var hPx float64
+	if toRow >= fromRow {
+		hPx = sheetRowSpanPx(sh, fromRow, toRow) + toRowOffPx - fromRowOffPx
+	} else {
+		hPx = -sheetRowSpanPx(sh, toRow, fromRow) + toRowOffPx - fromRowOffPx
+	}
+	if wPx < 0 {
+		wPx = 0
+	}
+	if hPx < 0 {
+		hPx = 0
+	}
+	return math.Round(wPx), math.Round(hPx)
+}
+
 func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Workbook, sh *Sheet) {
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	inAnchor := false
+	isTwoCell := false
 	inFrom := false
+	inTo := false
+	hasTo := false
 	altDepth := 0
 	altChoiceSeen := false
 	inFallback := false
 	var curTag string
-	var anchorCol, anchorRow int
+	var anchorCol, anchorRow, toCol, toRow int
+	var fromColOffPx, fromRowOffPx, toColOffPx, toRowOffPx float64
 	var anchorWidthPx, anchorHeightPx float64
-	var colBuf, rowBuf strings.Builder
+	var colBuf, rowBuf, offBuf strings.Builder
 	var altDesc string
+
+	resolveAnchorSize := func() (float64, float64) {
+		if isTwoCell && hasTo {
+			if w, h := computeTwoCellDimensions(sh, anchorCol, anchorRow, toCol, toRow, fromColOffPx, fromRowOffPx, toColOffPx, toRowOffPx); w > 0 || h > 0 {
+				return w, h
+			}
+		}
+		return anchorWidthPx, anchorHeightPx
+	}
 
 	for {
 		tok, err := dec.Token()
@@ -1351,27 +1508,41 @@ func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Wor
 			switch curTag {
 			case "twoCellAnchor", "oneCellAnchor", "absoluteAnchor":
 				inAnchor = true
-				anchorCol, anchorRow = 0, 0
+				isTwoCell = curTag == "twoCellAnchor"
+				hasTo = false
+				anchorCol, anchorRow, toCol, toRow = 0, 0, 0, 0
+				fromColOffPx, fromRowOffPx, toColOffPx, toRowOffPx = 0, 0, 0, 0
 				anchorWidthPx, anchorHeightPx = 0, 0
 				altDesc = ""
 			case "from":
 				if inAnchor {
 					inFrom = true
+					inTo = false
+				}
+			case "to":
+				if inAnchor {
+					inTo = true
+					inFrom = false
+					hasTo = true
 				}
 			case "col":
-				if inFrom {
+				if inFrom || inTo {
 					colBuf.Reset()
 				}
 			case "row":
-				if inFrom {
+				if inFrom || inTo {
 					rowBuf.Reset()
 				}
+			case "colOff", "rowOff":
+				if inFrom || inTo {
+					offBuf.Reset()
+				}
 			case "ext":
-				if inAnchor && !inFrom {
-					if cx, err := strconv.ParseFloat(attrVal(t.Attr, "cx"), 64); err == nil && cx > 0 {
+				if inAnchor && !inFrom && !inTo {
+					if cx, ok := parseFiniteFloat(attrVal(t.Attr, "cx")); ok && cx > 0 {
 						anchorWidthPx = cx / 9525.0
 					}
-					if cy, err := strconv.ParseFloat(attrVal(t.Attr, "cy"), 64); err == nil && cy > 0 {
+					if cy, ok := parseFiniteFloat(attrVal(t.Attr, "cy")); ok && cy > 0 {
 						anchorHeightPx = cy / 9525.0
 					}
 				}
@@ -1389,8 +1560,7 @@ func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Wor
 						if imgData, ierr := readZipPart(idx, rel.Target); ierr == nil {
 							normPath := filepath.ToSlash(rel.Target)
 							wb.Assets[normPath] = imgData
-							wPx := anchorWidthPx
-							hPx := anchorHeightPx
+							wPx, hPx := resolveAnchorSize()
 							if wPx <= 0 {
 								wPx = 320
 							}
@@ -1416,13 +1586,14 @@ func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Wor
 							if ch, ok := parseXLSXChart(cData); ok {
 								ch.AnchorCol = anchorCol
 								ch.AnchorRow = anchorRow
-								if anchorWidthPx > 0 {
-									ch.WidthPx = anchorWidthPx
+								rw, rh := resolveAnchorSize()
+								if rw > 0 {
+									ch.WidthPx = rw
 								} else if ch.WidthPx == 0 {
 									ch.WidthPx = 480
 								}
-								if anchorHeightPx > 0 {
-									ch.HeightPx = anchorHeightPx
+								if rh > 0 {
+									ch.HeightPx = rh
 								} else if ch.HeightPx == 0 {
 									ch.HeightPx = 300
 								}
@@ -1443,24 +1614,60 @@ func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Wor
 				altChoiceSeen = false
 				inFallback = false
 			case "col":
-				if inFrom && !inFallback {
-					anchorCol, _ = strconv.Atoi(strings.TrimSpace(colBuf.String()))
+				if !inFallback {
+					if inFrom {
+						anchorCol, _ = strconv.Atoi(strings.TrimSpace(colBuf.String()))
+					} else if inTo {
+						toCol, _ = strconv.Atoi(strings.TrimSpace(colBuf.String()))
+					}
 				}
 			case "row":
-				if inFrom && !inFallback {
-					anchorRow, _ = strconv.Atoi(strings.TrimSpace(rowBuf.String()))
+				if !inFallback {
+					if inFrom {
+						anchorRow, _ = strconv.Atoi(strings.TrimSpace(rowBuf.String()))
+					} else if inTo {
+						toRow, _ = strconv.Atoi(strings.TrimSpace(rowBuf.String()))
+					}
+				}
+			case "colOff":
+				if !inFallback {
+					if emu, ok := parseFiniteFloat(offBuf.String()); ok {
+						if inFrom {
+							fromColOffPx = emu / 9525.0
+						} else if inTo {
+							toColOffPx = emu / 9525.0
+						}
+					}
+				}
+			case "rowOff":
+				if !inFallback {
+					if emu, ok := parseFiniteFloat(offBuf.String()); ok {
+						if inFrom {
+							fromRowOffPx = emu / 9525.0
+						} else if inTo {
+							toRowOffPx = emu / 9525.0
+						}
+					}
 				}
 			case "from":
 				inFrom = false
+			case "to":
+				inTo = false
 			case "twoCellAnchor", "oneCellAnchor", "absoluteAnchor":
 				inAnchor = false
+				isTwoCell = false
 			}
 			curTag = ""
 		case xml.CharData:
-			if inFrom && !inFallback && curTag == "col" {
-				colBuf.Write(t)
-			} else if inFrom && !inFallback && curTag == "row" {
-				rowBuf.Write(t)
+			if (inFrom || inTo) && !inFallback {
+				switch curTag {
+				case "col":
+					colBuf.Write(t)
+				case "row":
+					rowBuf.Write(t)
+				case "colOff", "rowOff":
+					offBuf.Write(t)
+				}
 			}
 		}
 	}
@@ -1468,7 +1675,7 @@ func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Wor
 
 func parseXLSXChart(data []byte) (Chart, bool) {
 	ch := Chart{Kind: "column"}
-	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec := newBoundedXMLDecoder(data)
 	var stack []string
 	inChartTitle := false
 	inSer := false
@@ -1589,7 +1796,7 @@ func parseXLSXChart(data []byte) (Chart, bool) {
 							catSlots[idx] = val
 						}
 					} else if inVal {
-						if num, perr := strconv.ParseFloat(val, 64); perr == nil {
+						if num, ok := parseFiniteFloat(val); ok {
 							idx := curPtIdx
 							if idx < 0 {
 								idx = len(valSlots)

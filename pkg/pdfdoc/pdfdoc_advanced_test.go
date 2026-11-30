@@ -814,4 +814,287 @@ func TestAdversarial_MaliciousPDFs_NoPanicAndBounded(t *testing.T) {
 			t.Fatalf("expected error on absurd xref count")
 		}
 	})
+
+	t.Run("TIFFPredictor2SubByteHugeColumns", func(t *testing.T) {
+		z := compressZlib(t, []byte{0xAA})
+		_, err := decodeFlate(z, Dict{"Predictor": Int(2), "Columns": Int(268435456), "Colors": Int(1), "BitsPerComponent": Int(1)}, nil)
+		if !errors.Is(err, ErrDecodeBudget) {
+			t.Fatalf("expected ErrDecodeBudget for huge TIFF Predictor 2 sub-byte columns, got %v", err)
+		}
+	})
+}
+
+func TestCCITTBlackRun57_58_60PrefixFreeAndDecode(t *testing.T) {
+	checkPrefixFree := func(name string, codes []ccittCode) {
+		t.Helper()
+		for i := range codes {
+			for j := range codes {
+				if i == j {
+					continue
+				}
+				if strings.HasPrefix(codes[i].bits, codes[j].bits) {
+					t.Fatalf("%s prefix collision: val=%d (%q) starts with val=%d (%q)",
+						name, codes[i].val, codes[i].bits, codes[j].val, codes[j].bits)
+				}
+			}
+		}
+	}
+	checkPrefixFree("whiteRunCodes", whiteRunCodes)
+	checkPrefixFree("blackRunCodes", blackRunCodes)
+	checkPrefixFree("mode2DCodes", mode2DCodes)
+
+	// Encode a 64-px Group 3 1D row: 0 white + 57 black + 1 white + 6 black, then 58 black, then 60 black.
+	packBits := func(bitStr string) []byte {
+		var out []byte
+		var cur byte
+		nBits := 0
+		for i := 0; i < len(bitStr); i++ {
+			cur = (cur << 1) | (bitStr[i] - '0')
+			nBits++
+			if nBits == 8 {
+				out = append(out, cur)
+				cur = 0
+				nBits = 0
+			}
+		}
+		if nBits > 0 {
+			out = append(out, cur<<uint(8-nBits))
+		}
+		return out
+	}
+
+	codeOf := func(codes []ccittCode, val int) string {
+		for _, c := range codes {
+			if c.val == val {
+				return c.bits
+			}
+		}
+		t.Fatalf("missing CCITT code for %d", val)
+		return ""
+	}
+
+	countLeadingBlack := func(decoded []byte, width int) int {
+		n := 0
+		for x := 0; x < width; x++ {
+			if (decoded[x>>3]>>uint(7-(x&7)))&1 == 0 {
+				n++
+			} else {
+				break
+			}
+		}
+		return n
+	}
+
+	for _, runLen := range []int{57, 58, 60} {
+		bitStream := codeOf(whiteRunCodes, 0) + codeOf(blackRunCodes, runLen) + codeOf(whiteRunCodes, 64-runLen)
+		raw := packBits(bitStream)
+		dec, err := decodeCCITTFax(raw, Dict{"K": Int(0), "Columns": Int(64), "Rows": Int(1)}, nil)
+		if err != nil {
+			t.Fatalf("decodeCCITTFax(black=%d): %v", runLen, err)
+		}
+		if got := countLeadingBlack(dec, 64); got != runLen {
+			t.Fatalf("black run %d decoded as %d black pixels", runLen, got)
+		}
+	}
+}
+
+func TestPDFP1HybridXRefBudgetsASCII85CryptAndContentLayout(t *testing.T) {
+	t.Run("PDF03_HybridXRefStmOverridesClassicFree", func(t *testing.T) {
+		var out bytes.Buffer
+		out.WriteString("%PDF-1.5\n")
+		off1 := out.Len()
+		out.WriteString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+		// Obj 2 lives inside /ObjStm 4 (not directly as indirect object).
+		off3 := out.Len()
+		out.WriteString("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n")
+
+		// ObjStm 4 contains obj 2 at offset 0: "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+		stmBody := []byte("2 0 << /Type /Pages /Kids [3 0 R] /Count 1 >>")
+		first := 4
+		off4 := out.Len()
+		fmt.Fprintf(&out, "4 0 obj\n<< /Type /ObjStm /N 1 /First %d /Length %d >>\nstream\n%s\nendstream\nendobj\n", first, len(stmBody), stmBody)
+
+		// Hybrid /XRefStm (obj 5) pointing obj 2 -> (type 2, ObjStm 4, idx 0)
+		var xrefStm bytes.Buffer
+		writeXRefEntry := func(typ byte, f1 uint32, f2 uint16) {
+			xrefStm.WriteByte(typ)
+			var b4 [4]byte
+			binary.BigEndian.PutUint32(b4[:], f1)
+			xrefStm.Write(b4[:])
+			var b2 [2]byte
+			binary.BigEndian.PutUint16(b2[:], f2)
+			xrefStm.Write(b2[:])
+		}
+		writeXRefEntry(2, 4, 0) // obj 2 compressed in ObjStm 4 index 0
+		off5 := out.Len()
+		fmt.Fprintf(&out, "5 0 obj\n<< /Type /XRef /Size 6 /Index [2 1] /W [1 4 2] /Length %d >>\nstream\n%s\nendstream\nendobj\n", xrefStm.Len(), xrefStm.Bytes())
+
+		classicXRef := out.Len()
+		fmt.Fprintf(&out, "xref\n0 6\n0000000000 65535 f \n%010d 00000 n \n0000000000 65535 f \n%010d 00000 n \n%010d 00000 n \n%010d 00000 n \n",
+			off1, off3, off4, off5)
+		fmt.Fprintf(&out, "trailer\n<< /Size 6 /Root 1 0 R /XRefStm %d >>\nstartxref\n%d\n%%%%EOF\n", off5, classicXRef)
+
+		doc, err := Open(out.Bytes())
+		if err != nil {
+			t.Fatalf("Open hybrid PDF failed: %v", err)
+		}
+		if doc.PageCount() != 1 {
+			t.Fatalf("hybrid PageCount = %d, want 1", doc.PageCount())
+		}
+	})
+
+	t.Run("PDF04_BudgetsAndCCITTColumns", func(t *testing.T) {
+		chain := Array{}
+		for i := 0; i < maxFilterChainDepth+1; i++ {
+			chain = append(chain, Name("ASCIIHexDecode"))
+		}
+		if _, err := decodeFilters([]byte("41>"), Dict{"Filter": chain}, nil); !errors.Is(err, ErrDecodeBudget) {
+			t.Fatalf("expected ErrDecodeBudget on excessive filter chain, got %v", err)
+		}
+		if _, err := decodeCCITTFax([]byte{0xFF}, Dict{"Columns": Int(1 << 20)}, nil); !errors.Is(err, ErrDecodeBudget) {
+			t.Fatalf("expected ErrDecodeBudget on huge CCITT Columns, got %v", err)
+		}
+	})
+
+	t.Run("PDF05_ASCII85PrefixAndTrailingOverflow", func(t *testing.T) {
+		dec, err := decodeASCII85([]byte("  <~87cURDZ~>"), nil)
+		if err != nil || string(dec) != "Hello" {
+			t.Fatalf("decodeASCII85(<~) = %q, err=%v", dec, err)
+		}
+		if _, err := decodeASCII85([]byte("uuuu~>"), nil); err == nil {
+			t.Fatalf("expected error on ASCII85 trailing tuple overflow (uuuu~>)")
+		}
+	})
+
+	t.Run("PDF06_CryptV4CFLenUnknownCFMPDFDocAndSASLprep", func(t *testing.T) {
+		fileID := []byte("0123456789abcdef")
+
+		// Unknown /CFM must return ErrEncryptedPDF rather than cryptNone plaintext pass-through.
+		badCFObjs := []string{
+			`<< /Type /Catalog /Pages 2 0 R >>`,
+			`<< /Type /Pages /Kids [3 0 R] /Count 1 >>`,
+			`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>`,
+			`<< /Filter /Standard /V 4 /R 4 /Length 128 /P -4 /O <` + strings.Repeat("00", 32) + `> /U <` + strings.Repeat("00", 32) + `> /StmF /BadCF /StrF /BadCF /CF << /BadCF << /CFM /AESV99 >> >> >>`,
+		}
+		if _, err := Open(buildSimplePDF(badCFObjs, 1, 0, " /Encrypt 4 0 R")); !errors.Is(err, ErrEncryptedPDF) {
+			t.Fatalf("expected ErrEncryptedPDF on unknown /CFM, got %v", err)
+		}
+
+		// V4 /CF/<name>/Length=16 without top-level /Length + PDFDocEncoding Euro (€ -> 0xA0).
+		euroRaw := encodePDFDocPassword("€pw")
+		if len(euroRaw) != 3 || euroRaw[0] != 0xA0 {
+			t.Fatalf("unexpected PDFDocEncoding for €pw: %x", euroRaw)
+		}
+		sum := md5.Sum(padPasswordBytes([]byte("own4")))
+		okKey := sum[:]
+		for i := 0; i < 50; i++ {
+			s := md5.Sum(okKey[:16])
+			okKey = s[:]
+		}
+		oVal := append([]byte(nil), padPasswordBytes(euroRaw)...)
+		for i := 0; i < 20; i++ {
+			ik := make([]byte, 16)
+			for j := range ik {
+				ik[j] = okKey[j] ^ byte(i)
+			}
+			c, _ := rc4.NewCipher(ik)
+			c.XORKeyStream(oVal, oVal)
+		}
+		fileKey, uVal := func() ([]byte, []byte) {
+			h := md5.New()
+			h.Write(padPasswordBytes(euroRaw))
+			h.Write(oVal)
+			var pBuf [4]byte
+			permVal := int32(-4)
+			binary.LittleEndian.PutUint32(pBuf[:], uint32(permVal))
+			h.Write(pBuf[:])
+			h.Write(fileID)
+			s := h.Sum(nil)
+			for i := 0; i < 50; i++ {
+				sum2 := md5.Sum(s[:16])
+				s = sum2[:]
+			}
+			fk := append([]byte(nil), s[:16]...)
+			uh := md5.New()
+			uh.Write(pdfPadding)
+			uh.Write(fileID)
+			u := append(append([]byte(nil), uh.Sum(nil)[:16]...), bytes.Repeat([]byte{0}, 16)...)
+			for i := 0; i < 20; i++ {
+				ik := make([]byte, 16)
+				for j := range ik {
+					ik[j] = fk[j] ^ byte(i)
+				}
+				c, _ := rc4.NewCipher(ik)
+				c.XORKeyStream(u[:16], u[:16])
+			}
+			return fk, u
+		}()
+		stmEnc := encryptAES128Object(fileKey, 4, []byte("BT /F1 12 Tf 72 700 Td (Euro V4 OK) Tj ET"))
+		v4Objs := []string{
+			`<< /Type /Catalog /Pages 2 0 R >>`,
+			`<< /Type /Pages /Kids [3 0 R] /Count 1 >>`,
+			`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 4 0 R >>`,
+			fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stmEnc), stmEnc),
+			fmt.Sprintf("<< /Filter /Standard /V 4 /R 4 /P -4 /O <%x> /U <%x> /StmF /StdCF /StrF /StdCF /CF << /StdCF << /CFM /AESV2 /Length 16 >> >> >>", oVal, uVal),
+		}
+		docV4, err := OpenWithOptions(buildSimplePDF(v4Objs, 1, 0, fmt.Sprintf(" /Encrypt 5 0 R /ID [<%x> <%x>]", fileID, fileID)), Options{Password: "€pw"})
+		if err != nil {
+			t.Fatalf("Open V4 PDFDocEncoding without top /Length failed: %v", err)
+		}
+		if txt, _ := docV4.ExtractPlainText(); !strings.Contains(txt, "Euro V4 OK") {
+			t.Fatalf("expected V4 text, got %q", txt)
+		}
+
+		// R6 SASLprep NFKC normalization: PDF keyed with "café", opened with decomposed "cafe\u0301" + soft hyphen.
+		if got := string(saslPrepPassword("cafe\u0301\u00AD")); got != "café" {
+			t.Fatalf("saslPrepPassword = %q, want café", got)
+		}
+	})
+
+	t.Run("PDF07_ActualTextEmptyInlineEIExtGStateAndSkippedImgSync", func(t *testing.T) {
+		// Minimal valid 2x2 RGB raw DeviceRGB 12 bytes (2*2*3) unencoded!
+		rgb2x2 := bytes.Repeat([]byte{0x20, 0x40, 0x60}, 4)
+
+		content := "/GS1 gs q 1 0 0 1 0 0 cm Q BT 72 700 Td (FromGS) Tj " +
+			"/Span << /ActualText () >> BDC /F1 12 Tf 72 680 Td (Suppressed) Tj EMC " +
+			"/F1 12 Tf 72 660 Td (Visible-\xAD) Tj ET " +
+			"q BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI \x01 binary EI Q " +
+			"q 100 0 0 100 72 400 cm /ImGood Do Q"
+		objs := []string{
+			`<< /Type /Catalog /Pages 2 0 R >>`,
+			`<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>`,
+			`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /XObject << /ImTiny 5 0 R >> >> /Contents 6 0 R >>`,
+			`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 800] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> /ExtGState << /GS1 << /Font [7 0 R 12] >> >> /XObject << /ImGood 8 0 R >> >> /Contents 9 0 R >>`,
+			`<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>` + "\nstream\n\x00\nendstream",
+			`<< /Length 21 >>` + "\nstream\nq 10 0 0 10 0 0 cm /ImTiny Do Q\nendstream",
+			`<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>`,
+			fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length %d >>\nstream\n%s\nendstream", len(rgb2x2), rgb2x2),
+			fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
+		}
+		doc, err := Open(buildSimplePDF(objs, 1, 0, ""))
+		if err != nil {
+			t.Fatalf("Open PDF07: %v", err)
+		}
+		txt, _ := doc.ExtractPlainText()
+		if !strings.Contains(txt, "FromGS") {
+			t.Fatalf("expected ExtGState font text preserved: %q", txt)
+		}
+		if strings.Contains(txt, "Suppressed") {
+			t.Fatalf("expected empty /ActualText () to suppress inner text: %q", txt)
+		}
+		if !strings.Contains(txt, "Visible-") {
+			t.Fatalf("expected WinAnsi 0xAD mapped to ASCII '-' in %q", txt)
+		}
+		secs, err := doc.ExtractSections()
+		if err != nil {
+			t.Fatalf("ExtractSections: %v", err)
+		}
+		joined := ""
+		for _, s := range secs {
+			joined += s.HTML
+		}
+		if !strings.Contains(joined, "images/pdf-img-0001.png") {
+			t.Fatalf("expected page 2 image mapped to pdf-img-0001.png despite skipped 1x1 on page 1, got %s", joined)
+		}
+	})
 }

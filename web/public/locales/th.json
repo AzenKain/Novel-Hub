@@ -1309,7 +1309,8 @@
       "warnings": "แจ้งเตือนการนำเข้า: {{count}}",
       "cell_empty": "(ว่าง)",
       "series_fallback": "ชุดข้อมูล {{index}}",
-      "close_charts": "ปิดแผง"
+      "close_charts": "ปิดแผง",
+      "tables_heading": "ตาราง"
     }
   },
   "analytics": {

@@ -23,9 +23,88 @@ const (
 	MaxSlides           = 2000
 	MaxElementsPerSlide = 5000
 	MaxGroupDepth       = 16
-	MaxAssetSize        = 64 << 20 // 64 MiB
+	MaxFileBytes        = 128 << 20 // 128 MiB
+	MaxAssetSize        = 64 << 20  // 64 MiB
+	MaxZipEntries       = 20_000
+	MaxZipTotalBytes    = 256 << 20
+	MaxOLEStreams       = 4096
 	MaxStyleChainDepth  = 16
+	MaxChartPoints      = 10_000
+	MaxODPSpaceCount    = 1024
 )
+
+// SafeHyperlink validates external/fragment link URLs with an allowlist
+// (#..., http://, https://, mailto:) and rejects control-character smuggling.
+func SafeHyperlink(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	for i := 0; i < len(u); i++ {
+		if u[i] < 0x20 || u[i] == 0x7f {
+			return ""
+		}
+	}
+	if strings.HasPrefix(u, "#") {
+		if len(strings.TrimSpace(u)) > 1 {
+			return u
+		}
+		return ""
+	}
+	colon := strings.IndexByte(u, ':')
+	if colon <= 0 {
+		return ""
+	}
+	scheme := strings.ToLower(u[:colon])
+	rest := u[colon+1:]
+	switch scheme {
+	case "http", "https":
+		if !strings.HasPrefix(rest, "//") {
+			return ""
+		}
+		after := rest[2:]
+		auth := after
+		if idx := strings.IndexAny(after, "/?#\\"); idx >= 0 {
+			auth = after[:idx]
+		}
+		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+			auth = auth[at+1:]
+		}
+		host := auth
+		if strings.HasPrefix(auth, "[") {
+			if closeIdx := strings.IndexByte(auth, ']'); closeIdx > 1 {
+				host = auth[1:closeIdx]
+			} else {
+				return ""
+			}
+		} else if colIdx := strings.IndexByte(auth, ':'); colIdx >= 0 {
+			host = auth[:colIdx]
+		}
+		if host != "" {
+			return u
+		}
+		return ""
+	case "mailto":
+		toPart := rest
+		query := ""
+		if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
+			toPart = rest[:qIdx]
+			query = rest[qIdx+1:]
+		}
+		if strings.TrimSpace(toPart) != "" {
+			return u
+		}
+		for _, kv := range strings.Split(query, "&") {
+			k, v, ok := strings.Cut(kv, "=")
+			if ok && strings.EqualFold(k, "to") && strings.TrimSpace(v) != "" {
+				return u
+			}
+		}
+		return ""
+	default:
+		return ""
+	}
+}
 
 // Metadata holds deck-level document properties.
 type Metadata struct {
@@ -222,10 +301,11 @@ type Table struct {
 
 // ChartSeries represents a single data series inside a native chart.
 type ChartSeries struct {
-	Name    string    `json:"name,omitempty"`
-	Color   string    `json:"color,omitempty"`
-	XValues []float64 `json:"x_values,omitempty"`
-	Values  []float64 `json:"values"`
+	Name        string    `json:"name,omitempty"`
+	Color       string    `json:"color,omitempty"`
+	PointColors []string  `json:"point_colors,omitempty"`
+	XValues     []float64 `json:"x_values,omitempty"`
+	Values      []float64 `json:"values"`
 }
 
 // Chart represents an extracted native presentation chart.

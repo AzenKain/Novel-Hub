@@ -118,6 +118,7 @@ export interface DeckTable {
 export interface DeckChartSeries {
   name?: string;
   color?: string;
+  point_colors?: string[];
   x_values?: number[];
   values: number[];
 }

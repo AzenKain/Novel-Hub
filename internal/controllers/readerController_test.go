@@ -94,3 +94,24 @@ func TestAuthCookieSecureFollowsRequestScheme(t *testing.T) {
 		t.Errorf("cookie must stay host-scoped, got a Domain: %s", got)
 	}
 }
+
+func TestRawFileContentTypeOfficeAndPresentation(t *testing.T) {
+	cases := map[string]string{
+		"deck.pptx":  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+		"deck.pptm":  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+		"tpl.potx":   "application/vnd.openxmlformats-officedocument.presentationml.template",
+		"show.ppsx":  "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+		"old.ppt":    "application/vnd.ms-powerpoint",
+		"slide.odp":  "application/vnd.oasis.opendocument.presentation",
+		"flat.fodp":  "application/vnd.oasis.opendocument.presentation",
+		"doc.docm":   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+		"tmpl.dotx":  "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+		"flat.fodt":  "application/vnd.oasis.opendocument.text",
+		"sheet.xlsb": "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+	}
+	for filename, want := range cases {
+		if got := rawFileContentType(filename); got != want {
+			t.Errorf("rawFileContentType(%q) = %q, want %q", filename, got, want)
+		}
+	}
+}

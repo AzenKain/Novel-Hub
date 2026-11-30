@@ -41,7 +41,7 @@ func (d *Document) resolveTopBlocks() []resolvedBlock {
 		if blk.Kind == BlockParagraph && blk.Paragraph != nil {
 			rp := ResolveParagraph(d, blk.Paragraph)
 			if rp.ListNumID != nil && *rp.ListNumID > 0 {
-				rp.ListMarker = tracker.nextMarker(*rp.ListNumID, rp.ListLevel)
+				rp.ListMarker, rp.ListCounter = tracker.nextMarkerWithCount(*rp.ListNumID, rp.ListLevel)
 			}
 			cleanParagraphArtifactRuns(blk.Paragraph)
 			out = append(out, resolvedBlock{block: blk, para: rp})
@@ -384,6 +384,9 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 				}
 			}
 			if len(listStack) == 0 || listStack[len(listStack)-1].level < lvl {
+				if tag == "ol" && rp.ListCounter > 1 {
+					olStart = rp.ListCounter
+				}
 				out.WriteByte('<')
 				out.WriteString(tag)
 				if tag == "ol" {
@@ -831,11 +834,7 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 			if shd := normalizeHexColor(cell.ShadingHex); shd != "" && !strings.EqualFold(shd, "auto") && !strings.EqualFold(shd, "FFFFFF") {
 				cellStyles = append(cellStyles, "background-color: #"+shd)
 			}
-			if cell.VAlign != "" {
-				va := cell.VAlign
-				if va == "center" {
-					va = "middle"
-				}
+			if va := renderVAlignCSS(cell.VAlign); va != "" {
 				cellStyles = append(cellStyles, "vertical-align: "+va)
 			}
 			if a := cell.Align.String(); a != "" {
@@ -1016,21 +1015,84 @@ func formatCSSFontFamily(raw string) string {
 }
 
 func sanitizeFontName(name string) string {
-	name = strings.ReplaceAll(name, `'`, "")
-	name = strings.ReplaceAll(name, `"`, "")
-	name = strings.ReplaceAll(name, `;`, "")
-	name = strings.ReplaceAll(name, `<`, "")
-	name = strings.ReplaceAll(name, `>`, "")
-	return strings.TrimSpace(name)
+	var b strings.Builder
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		switch r {
+		case '\'', '"', ';', '<', '>', '\\', ':', '(', ')', '{', '}':
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
 }
 
+// safeHref permits only document-internal fragments (#...) and safe external web/mail links
+// (http://, https://, mailto:), matching storytold craft-pdf safe_url semantics and rejecting
+// ASCII control characters that browsers strip when sniffing schemes (e.g. "java\tscript:").
 func safeHref(href string) bool {
-	lower := strings.ToLower(strings.TrimSpace(href))
-	if lower == "" {
+	u := strings.TrimSpace(href)
+	if u == "" {
 		return false
 	}
-	if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "vbscript:") || strings.HasPrefix(lower, "data:") {
+	for i := 0; i < len(u); i++ {
+		if u[i] < 0x20 || u[i] == 0x7f {
+			return false
+		}
+	}
+	if strings.HasPrefix(u, "#") {
+		return len(u) > 1
+	}
+	colon := strings.IndexByte(u, ':')
+	if colon <= 0 {
 		return false
 	}
-	return true
+	scheme := strings.ToLower(u[:colon])
+	rest := u[colon+1:]
+	switch scheme {
+	case "http", "https":
+		if !strings.HasPrefix(rest, "//") {
+			return false
+		}
+		after := rest[2:]
+		auth := after
+		if idx := strings.IndexAny(after, "/?#\\"); idx >= 0 {
+			auth = after[:idx]
+		}
+		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+			auth = auth[at+1:]
+		}
+		host := auth
+		if strings.HasPrefix(auth, "[") {
+			if closeIdx := strings.IndexByte(auth, ']'); closeIdx > 1 {
+				host = auth[1:closeIdx]
+			} else {
+				return false
+			}
+		} else if colIdx := strings.IndexByte(auth, ':'); colIdx >= 0 {
+			host = auth[:colIdx]
+		}
+		return host != ""
+	case "mailto":
+		toPart := rest
+		query := ""
+		if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
+			toPart = rest[:qIdx]
+			query = rest[qIdx+1:]
+		}
+		if strings.TrimSpace(toPart) != "" {
+			return true
+		}
+		for _, kv := range strings.Split(query, "&") {
+			k, v, ok := strings.Cut(kv, "=")
+			if ok && strings.EqualFold(k, "to") && strings.TrimSpace(v) != "" {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
 }

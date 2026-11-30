@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -103,8 +102,9 @@ type rtfParser struct {
 	styles          map[int]*rtfStyleEntry
 
 	// active building state
-	state rtfGroupState
-	stack []rtfGroupState
+	state       rtfGroupState
+	stack       []rtfGroupState
+	excessDepth int
 
 	// header builders
 	curFontID     int
@@ -157,7 +157,7 @@ type rtfParser struct {
 
 // OpenRTF opens and parses an RTF document file.
 func OpenRTF(filePath string) (*Document, error) {
-	data, err := os.ReadFile(filePath)
+	data, err := readFileBounded(filePath, MaxFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("open rtf %s: %w", filePath, err)
 	}
@@ -166,6 +166,9 @@ func OpenRTF(filePath string) (*Document, error) {
 
 // ParseRTFBytes parses RTF bytes into a Document.
 func ParseRTFBytes(data []byte) (*Document, error) {
+	if int64(len(data)) > MaxFileBytes {
+		return nil, fmt.Errorf("rtf size %d exceeds maximum (%d bytes)", len(data), MaxFileBytes)
+	}
 	p := &rtfParser{
 		src:             string(data),
 		doc:             NewDocument(FormatRTF),
@@ -286,14 +289,19 @@ func (p *rtfParser) parse() {
 					if ctrl == "bin" && hasParam && param > 0 {
 						flushSurrogate()
 						skipChars = 0
-						endPos := p.pos + param
-						if endPos > n {
-							endPos = n
+						avail := n - p.pos
+						skip := param
+						if skip > avail {
+							skip = avail
 						}
-						if p.state.dest == rtfDestPict {
-							p.pictBin = append(p.pictBin, p.src[p.pos:endPos]...)
+						if p.state.dest == rtfDestPict && len(p.pictBin) < MaxImageBytes {
+							take := skip
+							if rem := MaxImageBytes - len(p.pictBin); take > rem {
+								take = rem
+							}
+							p.pictBin = append(p.pictBin, p.src[p.pos:p.pos+take]...)
 						}
-						p.pos = endPos
+						p.pos += skip
 						continue
 					}
 					if ctrl == "u" && hasParam {
@@ -330,28 +338,41 @@ func (p *rtfParser) parse() {
 				p.pos++
 				continue
 			}
-			// Decode UTF-8 rune or raw byte
-			r, size := utf8.DecodeRuneInString(p.src[p.pos:])
-			if r == utf8.RuneError && size == 1 {
-				rawByte := p.src[p.pos]
+			if ch < 0x80 {
 				p.pos++
 				if skipChars > 0 {
 					skipChars--
 					continue
 				}
 				flushSurrogate()
-				for _, dr := range decodeSingleByteCodepage([]byte{rawByte}, p.activeCodepage()) {
-					p.emitRune(dr)
-				}
+				p.emitRune(rune(ch))
 				continue
 			}
-			p.pos += size
+			cp := p.activeCodepage()
+			// Only interpret multi-byte UTF-8 when the active RTF codepage is UTF-8 (65001) or unspecified.
+			if cp == 65001 || cp == 0 {
+				r, size := utf8.DecodeRuneInString(p.src[p.pos:])
+				if !(r == utf8.RuneError && size == 1) {
+					p.pos += size
+					if skipChars > 0 {
+						skipChars--
+						continue
+					}
+					flushSurrogate()
+					p.emitRune(r)
+					continue
+				}
+			}
+			rawByte := p.src[p.pos]
+			p.pos++
 			if skipChars > 0 {
 				skipChars--
 				continue
 			}
 			flushSurrogate()
-			p.emitRune(r)
+			for _, dr := range decodeSingleByteCodepage([]byte{rawByte}, cp) {
+				p.emitRune(dr)
+			}
 		}
 	}
 	flushSurrogate()
@@ -395,11 +416,19 @@ func (p *rtfParser) readControlWord() (name string, hasParam bool, param int) {
 }
 
 func (p *rtfParser) pushGroup() {
+	if len(p.stack) >= MaxRTFGroupDepth {
+		p.excessDepth++
+		return
+	}
 	cp := p.state
 	p.stack = append(p.stack, cp)
 }
 
 func (p *rtfParser) popGroup() {
+	if p.excessDepth > 0 {
+		p.excessDepth--
+		return
+	}
 	if len(p.stack) == 0 {
 		return
 	}
@@ -730,8 +759,10 @@ func (p *rtfParser) handleControlWord(ctrl string, hasParam bool, param int) {
 	}
 
 	// Body processing:
-	if ctrl == "ansicpg" && hasParam {
-		p.defaultCodepage = uint16(param)
+	if (ctrl == "ansicpg" || ctrl == "cpg") && hasParam {
+		if ctrl == "ansicpg" {
+			p.defaultCodepage = uint16(param)
+		}
 		p.state.codepage = uint16(param)
 		return
 	}

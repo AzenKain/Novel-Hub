@@ -59,6 +59,7 @@ type PageContent struct {
 type graphicsState struct {
 	ctm       matrix
 	fontName  string
+	gsFontKey string
 	fontSize  float64
 	charSpace float64
 	wordSpace float64
@@ -170,7 +171,9 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 	propMap := ci.subDict(res, "Properties")
 
 	var curFont *fontDecoder
-	if gs.fontName != "" {
+	if gs.gsFontKey != "" {
+		curFont = ci.fontCache[gs.gsFontKey]
+	} else if gs.fontName != "" {
 		curFont = ci.getFont(fontMap, gs.fontName)
 	}
 
@@ -226,7 +229,9 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 				if len(stack) > 0 {
 					gs = stack[len(stack)-1]
 					stack = stack[:len(stack)-1]
-					if gs.fontName != "" {
+					if gs.gsFontKey != "" {
+						curFont = ci.fontCache[gs.gsFontKey]
+					} else if gs.fontName != "" {
 						curFont = ci.getFont(fontMap, gs.fontName)
 					} else {
 						curFont = nil
@@ -252,6 +257,8 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 									ci.fontCache[key] = fd
 								}
 								curFont = fd
+								gs.fontName = ""
+								gs.gsFontKey = key
 								if sz, ok := AsFloat(ci.doc.Resolve(fArr[1])); ok {
 									gs.fontSize = sz
 								}
@@ -286,10 +293,8 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 				frame := markedContentFrame{tag: tag, isArtifact: tag == "Artifact", actualRunIdx: -1}
 				if props != nil {
 					if atBytes, ok := AsString(props.Get("ActualText")); ok {
-						if decoded := DecodePDFTextString(atBytes); decoded != "" {
-							frame.hasActualText = true
-							frame.actualText = decoded
-						}
+						frame.hasActualText = true
+						frame.actualText = DecodePDFTextString(atBytes)
 					}
 				}
 				if frame.isArtifact {
@@ -313,6 +318,7 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 				if len(operands) >= 2 {
 					if fn, ok := AsName(operands[len(operands)-2]); ok {
 						gs.fontName = fn
+						gs.gsFontKey = ""
 						curFont = ci.getFont(fontMap, fn)
 					}
 					if sz, ok := AsFloat(operands[len(operands)-1]); ok {
@@ -539,8 +545,16 @@ func (ci *contentInterpreter) skipInlineImage(lex *lexer) {
 		if data[lex.pos] == 'E' && data[lex.pos+1] == 'I' &&
 			(lex.pos == 0 || isPDFWhitespace(data[lex.pos-1]) || isPDFDelimiter(data[lex.pos-1])) &&
 			(lex.pos+2 == len(data) || isPDFWhitespace(data[lex.pos+2]) || isPDFDelimiter(data[lex.pos+2])) {
-			lex.pos += 2
-			return
+			after := lex.pos + 2
+			scan := after
+			for scan < len(data) && isPDFWhitespace(data[scan]) {
+				scan++
+			}
+			// Guard against random binary "EI" bytes inside compressed inline images by checking next stream token is EOF or printable PDF ASCII.
+			if scan == len(data) || (data[scan] >= 0x21 && data[scan] <= 0x7E) {
+				lex.pos = after
+				return
+			}
 		}
 		lex.pos++
 	}
@@ -555,6 +569,10 @@ func (ci *contentInterpreter) appendRunWithActualText(run TextRun) {
 		frame := &ci.mcStack[i]
 		if !frame.hasActualText {
 			continue
+		}
+		if frame.actualText == "" {
+			// Empty /ActualText () explicitly suppresses enclosed visual text.
+			return
 		}
 		if frame.actualRunIdx >= 0 && frame.actualRunIdx < len(ci.out.Runs) {
 			prev := &ci.out.Runs[frame.actualRunIdx]

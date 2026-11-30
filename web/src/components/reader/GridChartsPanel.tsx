@@ -1,5 +1,5 @@
 import React from "react";
-import { X } from "lucide-react";
+import { Table2, X } from "lucide-react";
 import type { GridChartsPanelProps, GridChartSvgProps } from "@/types";
 
 const CHART_PALETTE = [
@@ -34,6 +34,10 @@ const ChartSVG: React.FC<GridChartSvgProps> = ({ chart }) => {
     const cx = width / 2;
     const cy = height / 2;
     const r = Math.min(plotW, plotH) * 0.45;
+    const sliceColor = (idx: number) =>
+      (idx === 0 && chart.series[0]?.color) ||
+      chart.series[idx]?.color ||
+      CHART_PALETTE[idx % CHART_PALETTE.length];
 
     // SVG arcs with identical start/end endpoints vanish when a single slice equals 100%.
     if (vals.length === 1) {
@@ -43,7 +47,7 @@ const ChartSVG: React.FC<GridChartSvgProps> = ({ chart }) => {
             cx={cx}
             cy={cy}
             r={r}
-            fill={chart.series[0]?.color || CHART_PALETTE[0]}
+            fill={sliceColor(0)}
             stroke="#fff"
             strokeWidth={1}
           />
@@ -70,7 +74,7 @@ const ChartSVG: React.FC<GridChartSvgProps> = ({ chart }) => {
             <path
               key={i}
               d={path}
-              fill={CHART_PALETTE[i % CHART_PALETTE.length]}
+              fill={sliceColor(i)}
               stroke="#fff"
               strokeWidth={1}
             />
@@ -154,26 +158,65 @@ const ChartSVG: React.FC<GridChartSvgProps> = ({ chart }) => {
         stroke="currentColor"
         strokeOpacity={0.25}
       />
-      {chart.kind === "line" || chart.kind === "area" || chart.kind === "scatter"
+      {chart.kind === "scatter"
         ? chart.series.map((ser, sIdx) => {
             const color = ser.color || CHART_PALETTE[sIdx % CHART_PALETTE.length];
-            const pts = ser.values.map((v, i) => {
-              const x =
-                padL +
-                (pointCount > 1 ? (i / (pointCount - 1)) * plotW : plotW / 2);
-              const y = padT + plotH - ((v - minVal) / span) * plotH;
-              return `${x.toFixed(1)},${y.toFixed(1)}`;
-            });
             return (
-              <polyline
-                key={sIdx}
-                fill="none"
-                stroke={color}
-                strokeWidth={2}
-                points={pts.join(" ")}
-              />
+              <g key={sIdx}>
+                {ser.values.map((v, i) => {
+                  const x =
+                    padL +
+                    (pointCount > 1 ? (i / (pointCount - 1)) * plotW : plotW / 2);
+                  const y = padT + plotH - ((v - minVal) / span) * plotH;
+                  return (
+                    <circle
+                      key={i}
+                      cx={x.toFixed(1)}
+                      cy={y.toFixed(1)}
+                      r={3.5}
+                      fill={color}
+                      fillOpacity={0.85}
+                      stroke="#fff"
+                      strokeWidth={0.75}
+                    />
+                  );
+                })}
+              </g>
             );
           })
+        : chart.kind === "line" || chart.kind === "area"
+          ? chart.series.map((ser, sIdx) => {
+              const color = ser.color || CHART_PALETTE[sIdx % CHART_PALETTE.length];
+              const coords = ser.values.map((v, i) => ({
+                x:
+                  padL +
+                  (pointCount > 1 ? (i / (pointCount - 1)) * plotW : plotW / 2),
+                y: padT + plotH - ((v - minVal) / span) * plotH,
+              }));
+              const pts = coords.map((pt) => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`);
+              const baselineY = Math.max(padT, Math.min(padT + plotH, zeroY));
+              return (
+                <g key={sIdx}>
+                  {chart.kind === "area" && coords.length > 0 && (
+                    <polygon
+                      fill={color}
+                      fillOpacity={0.22}
+                      points={[
+                        `${coords[0].x.toFixed(1)},${baselineY.toFixed(1)}`,
+                        ...pts,
+                        `${coords[coords.length - 1].x.toFixed(1)},${baselineY.toFixed(1)}`,
+                      ].join(" ")}
+                    />
+                  )}
+                  <polyline
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={2}
+                    points={pts.join(" ")}
+                  />
+                </g>
+              );
+            })
         : chart.series.map((ser, sIdx) => {
             const color = ser.color || CHART_PALETTE[sIdx % CHART_PALETTE.length];
             const groupW = plotW / pointCount;
@@ -225,6 +268,8 @@ export const GridChartsPanel: React.FC<GridChartsPanelProps> = ({
   t,
   charts,
   images,
+  tables = [],
+  onSelectTable,
   onClose,
   onImageClick,
 }) => {
@@ -248,10 +293,34 @@ export const GridChartsPanel: React.FC<GridChartsPanelProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
-        {charts.length === 0 && images.length === 0 && (
+        {charts.length === 0 && images.length === 0 && tables.length === 0 && (
           <p className="text-xs opacity-60">
             {t("reader.grid.no_charts", "No embedded charts or media in this sheet.")}
           </p>
+        )}
+
+        {tables.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide opacity-75">
+              <Table2 className="w-3.5 h-3.5" />
+              <span>{t("reader.grid.tables_heading", "Tables")}</span>
+            </div>
+            <div className="space-y-1">
+              {tables.map((tbl, idx) => (
+                <button
+                  key={`${tbl.name}-${idx}`}
+                  type="button"
+                  onClick={() => onSelectTable?.(tbl.ref)}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-current/15 hover:bg-black/5 dark:hover:bg-white/10 text-left text-xs"
+                >
+                  <span className="font-medium truncate">{tbl.name}</span>
+                  <span className="font-mono text-[11px] opacity-70 shrink-0">
+                    {tbl.ref}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
         )}
 
         {charts.map((ch, idx) => (

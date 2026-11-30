@@ -11,13 +11,13 @@ func TestRTFRichStylesVietnameseCodepageTablesAndHyperlinks(t *testing.T) {
 {\fonttbl{\f0\fcharset163 Times New Roman;}{\f1 Arial;}}
 {\colortbl;\red255\green0\blue0;\red0\green128\blue0;}
 {\stylesheet{\s0 Normal;}{\s1\sbasedon0\outlinelevel0\b\qc Heading 1;}{\s2\outlinelevel1 Heading 2;}}
-{\info{\title Báo Cáo RTF}{\author Tester}{\keywords go,rtf}}
+{\info{\title B\u225?o C\u225?o RTF}{\author Tester}{\keywords go,rtf}}
 {\*\generator Ignore Me Generator 1.0}
-\pard\s1 Chương Một\par
-\pard\qj Đoạn văn tiếng Việt: \cf1 đỏ\cf0  và {\field{\*\fldinst HYPERLINK "https://novelhub.local"}{\fldrslt liên kết}}.\par
-\pard\s2 Mục Nhỏ\par
-\trowd\trhdr\cellx2000\cellx4000\pard\intbl Cột 1\cell\pard\intbl Cột 2\cell\row
-\trowd\cellx2000\cellx4000\pard\intbl Dữ liệu 1\cell\pard\intbl Dữ liệu 2\cell\row
+\pard\s1 Ch\u432?\u417?ng M\u7897?t\par
+\pard\qj \u272?o\u7841?n v\u259?n ti\u7871?ng Vi\u7879?t: \cf1 \u273?\u7887?\cf0  v\u224? {\field{\*\fldinst HYPERLINK "https://novelhub.local"}{\fldrslt li\u234?n k\u7871?t}}.\par
+\pard\s2 M\u7909?c Nh\u7887?\par
+\trowd\trhdr\cellx2000\cellx4000\pard\intbl C\u7897?t 1\cell\pard\intbl C\u7897?t 2\cell\row
+\trowd\cellx2000\cellx4000\pard\intbl D\u7919? li\u7879?u 1\cell\pard\intbl D\u7919? li\u7879?u 2\cell\row
 }`
 	doc, err := ParseRTFBytes([]byte(rtfDoc))
 	if err != nil {
@@ -193,5 +193,22 @@ func TestRTFListtextFootnoteBinSkipAndODTNestedSpanFontFaceFilter(t *testing.T) 
 	}
 	if strings.Contains(ohtml, "ObjectReplacements") || !strings.Contains(ohtml, `Pictures/ok.png`) {
 		t.Fatalf("expected ObjectReplacements SVM filtered and Pictures/ok.png kept: %s", ohtml)
+	}
+}
+
+func TestRTFBinHugeParamNoOverflowPanic(t *testing.T) {
+	// Malicious \bin9223372036854775807 previously overflowed signed int (p.pos + param < 0) and panicked.
+	samples := []string{
+		`{\rtf1\ansi{\pict\pngblip\bin9223372036854775807 payload}After\par}`,
+		`{\rtf1\ansi\bin9223372036854775807 trailing text}`,
+	}
+	for _, rtfRaw := range samples {
+		doc, err := ParseRTFBytes([]byte(rtfRaw))
+		if err != nil {
+			t.Fatalf("ParseRTFBytes unexpected err for %q: %v", rtfRaw, err)
+		}
+		if doc == nil {
+			t.Fatalf("expected non-nil Document")
+		}
 	}
 }

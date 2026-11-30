@@ -382,3 +382,97 @@ func TestPPTXDeferredPhClrFontRefOverridesCustGeomAndSmartArt(t *testing.T) {
 		t.Fatalf("checks: master=%v(want false) layout=%v box=%v noBorder=%v smart=%v scatter=%v", sawMaster, sawLayout, sawBox, sawNoBorder, sawSmartNode, sawScatter)
 	}
 }
+
+func TestPPTXChartPointIndexOverflowAndHyperlinkSanitization(t *testing.T) {
+	raw := buildTestDeckZIP(map[string]string{
+		"[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>`,
+		"_rels/.rels": `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>`,
+		"ppt/presentation.xml": `<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldSz cx="9144000" cy="5143500"/>
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+</p:presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>`,
+		"ppt/slides/_rels/slide1.xml.rels": `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rBad" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="javascript:alert(1)" TargetMode="External"/>
+  <Relationship Id="rBadCtrl" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="java&#x9;script:alert(2)" TargetMode="External"/>
+  <Relationship Id="rOk" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org/deck" TargetMode="External"/>
+  <Relationship Id="rChart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/>
+</Relationships>`,
+		"ppt/charts/chart1.xml": `<?xml version="1.0" encoding="UTF-8"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+  <c:chart><c:plotArea>
+    <c:barChart>
+      <c:ser>
+        <c:cat><c:strRef><c:strCache>
+          <c:pt idx="0"><c:v>Q1</c:v></c:pt>
+          <c:pt idx="2000000000"><c:v>OOM</c:v></c:pt>
+          <c:pt idx="-5"><c:v>Neg</c:v></c:pt>
+        </c:strCache></c:strRef></c:cat>
+        <c:val><c:numRef><c:numCache>
+          <c:pt idx="0"><c:v>42.5</c:v></c:pt>
+          <c:pt idx="1"><c:v>NaN</c:v></c:pt>
+          <c:pt idx="2000000000"><c:v>99</c:v></c:pt>
+        </c:numCache></c:numRef></c:val>
+      </c:ser>
+    </c:barChart>
+  </c:plotArea></c:chart>
+</c:chartSpace>`,
+		"ppt/slides/slide1.xml": `<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+  <p:cSld><p:spTree>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="2" name="Links"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="635000"/></a:xfrm></p:spPr>
+      <p:txBody><a:bodyPr/><a:p>
+        <a:r><a:rPr><a:hlinkClick r:id="rBad"/></a:rPr><a:t>Bad</a:t></a:r>
+        <a:r><a:rPr><a:hlinkClick r:id="rBadCtrl"/></a:rPr><a:t>Ctrl</a:t></a:r>
+        <a:r><a:rPr><a:hlinkClick r:id="rOk"/></a:rPr><a:t>Good</a:t></a:r>
+      </a:p></p:txBody>
+    </p:sp>
+    <p:graphicFrame>
+      <p:nvGraphicFramePr><p:cNvPr id="3" name="Chart"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+      <p:xfrm><a:off x="0" y="635000"/><a:ext cx="2540000" cy="1270000"/></p:xfrm>
+      <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rChart"/></a:graphicData></a:graphic>
+    </p:graphicFrame>
+  </p:spTree></p:cSld>
+</p:sld>`,
+	})
+
+	deck, err := ParsePPTXBytes(raw)
+	if err != nil {
+		t.Fatalf("ParsePPTXBytes: %v", err)
+	}
+	runs := deck.Slides[0].Elements[0].Text.Paragraphs[0].Runs
+	if runs[0].Hyperlink != "" || runs[1].Hyperlink != "" {
+		t.Fatalf("expected unsafe hyperlinks stripped, got %q and %q", runs[0].Hyperlink, runs[1].Hyperlink)
+	}
+	if runs[2].Hyperlink != "https://example.org/deck" {
+		t.Fatalf("expected safe hyperlink preserved, got %q", runs[2].Hyperlink)
+	}
+	ch := deck.Slides[0].Elements[1].Chart
+	if ch == nil || len(ch.Categories) != 1 || ch.Categories[0] != "Q1" {
+		t.Fatalf("expected bounded categories [Q1], got %+v", ch)
+	}
+	if len(ch.Series) != 1 || len(ch.Series[0].Values) != 1 || ch.Series[0].Values[0] != 42.5 {
+		t.Fatalf("expected bounded finite chart values [42.5], got %+v", ch.Series)
+	}
+
+	// Also verify RenderSlideHTML applies SafeHyperlink defensively if Hyperlink was constructed programmatically.
+	deck.Slides[0].Elements[0].Text.Paragraphs[0].Runs[0].Hyperlink = "javascript:alert(9)"
+	htmlOut := deck.RenderSlideHTML(0, RenderOptions{})
+	if strings.Contains(strings.ToLower(htmlOut), "javascript:") {
+		t.Fatalf("RenderSlideHTML leaked javascript: link: %s", htmlOut)
+	}
+}

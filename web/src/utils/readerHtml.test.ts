@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { sanitizeReaderHtml } from "./readerHtml";
+import {
+  isPdfReaderTarget,
+  isPresentationReaderTarget,
+  isSpreadsheetReaderTarget,
+  sanitizeReaderHtml,
+  sanitizeSafeHref,
+} from "./readerHtml";
 
 describe("sanitizeReaderHtml", () => {
   it("preserves Word document alignment, headings, tables, list attributes, links, footnotes, and inline images inside .worddoc-content", () => {
@@ -36,5 +42,45 @@ describe("sanitizeReaderHtml", () => {
     expect(out).toContain(`class="reader-image-page"`);
     expect(out).not.toContain(`<script>`);
     expect(out).not.toContain(`Secret`);
+  });
+
+  it("sanitizeSafeHref allows safe web/mail/fragment links and blocks control chars or unsafe schemes", () => {
+    expect(sanitizeSafeHref("https://example.com/a?x=1")).toBe("https://example.com/a?x=1");
+    expect(sanitizeSafeHref("http://localhost:8080/x")).toBe("http://localhost:8080/x");
+    expect(sanitizeSafeHref("mailto:reader@example.com")).toBe("mailto:reader@example.com");
+    expect(sanitizeSafeHref("#slide-2")).toBe("#slide-2");
+
+    for (const bad of [
+      "",
+      "#",
+      "javascript:alert(1)",
+      "java\tscript:alert(1)",
+      "vbscript:msgbox(1)",
+      "data:text/html,<script>",
+      "file:///etc/passwd",
+      "//evil.com",
+      "https://",
+      "http:nohost",
+    ]) {
+      expect(sanitizeSafeHref(bad)).toBe("");
+    }
+  });
+
+  it("detects presentation, spreadsheet, and pdf targets for direct files and zip-wrapped archives", () => {
+    expect(isPresentationReaderTarget("pptx", null)).toBe(true);
+    expect(isPresentationReaderTarget("zip", "slides/deck.odp/slide/1")).toBe(
+      true,
+    );
+    expect(isPresentationReaderTarget("zip", "docs/readme.md")).toBe(false);
+
+    expect(isSpreadsheetReaderTarget("xlsb", null)).toBe(true);
+    expect(isSpreadsheetReaderTarget("zip", "finance/q1.xlsx/sheet/0")).toBe(
+      true,
+    );
+    expect(isSpreadsheetReaderTarget("zip", "finance/data.sylk")).toBe(true);
+    expect(isSpreadsheetReaderTarget("zip", "notes/book.epub")).toBe(false);
+
+    expect(isPdfReaderTarget("pdf", null)).toBe(true);
+    expect(isPdfReaderTarget("zip", "papers/paper.pdf/1")).toBe(true);
   });
 });

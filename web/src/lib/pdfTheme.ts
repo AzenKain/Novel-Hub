@@ -1,5 +1,5 @@
 import type { ReaderTheme } from "@/stores";
-import type { Highlight, PdfOutlineItem } from "@/types";
+import type { FlatPdfOutlineItem, Highlight, PdfOutlineItem } from "@/types";
 
 export function getPdfPageFilter(
   theme: ReaderTheme,
@@ -57,12 +57,6 @@ export function parsePdfHighlightPage(h: Highlight): number | null {
     return Math.floor(h.start_index);
   }
   return null;
-}
-
-export interface FlatPdfOutlineItem {
-  title: string;
-  pageNumber: number | null;
-  depth: number;
 }
 
 export function flattenPdfOutlines(

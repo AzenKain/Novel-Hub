@@ -588,6 +588,71 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 		return fmt.Sprintf("M %s L %s L %s L %s Z", f(dx, 0), f(w, 0), f(w-dx, h), f(0, h))
 	case "flowChartProcess":
 		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
+	case "star16":
+		return starPolyPath(16, w, h, 0.35)
+	case "star24":
+		return starPolyPath(24, w, h, 0.38)
+	case "star32":
+		return starPolyPath(32, w, h, 0.4)
+	case "noSmoking":
+		return regularPolyPath(24, w, h, 0)
+	case "plaque":
+		c := m * 0.16
+		return fmt.Sprintf("M %.2f 0 L %.2f 0 A %.2f %.2f 0 0 0 %.2f %.2f L %.2f %.2f A %.2f %.2f 0 0 0 %.2f %.2f L %.2f %.2f A %.2f %.2f 0 0 0 0 %.2f L 0 %.2f A %.2f %.2f 0 0 0 %.2f 0 Z",
+			c, w-c, c, c, w, c, w, h-c, c, c, w-c, h, c, h, c, c, h-c, c, c, c, c)
+	case "bevel":
+		b := m * 0.125
+		return fmt.Sprintf("M 0 0 L %s L %s L %s Z M %s L %s L %s L %s Z",
+			f(w, 0), f(w, h), f(0, h), f(b, b), f(w-b, b), f(w-b, h-b), f(b, h-b))
+	case "foldedCorner":
+		fSz := m * 0.16
+		return fmt.Sprintf("M 0 0 L %.2f 0 L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
+			w, w, h-fSz, w-fSz, h, h)
+	case "can":
+		ry := h * 0.12
+		return fmt.Sprintf("M 0 %.2f A %.2f %.2f 0 0 1 %.2f %.2f L %.2f %.2f A %.2f %.2f 0 0 1 0 %.2f Z",
+			ry, w/2, ry, w, ry, w, h-ry, w/2, ry, h-ry)
+	case "cube":
+		d := m * 0.25
+		return fmt.Sprintf("M 0 %.2f L %.2f 0 L %.2f 0 L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
+			d, d, w, w, h-d, w-d, h, h)
+	case "sun":
+		return starPolyPath(8, w, h, 0.72)
+	case "moon":
+		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 1 %.2f 0 Z",
+			w*0.65, w*0.5, h*0.5, w*0.65, h, w*0.35, h*0.5, w*0.65)
+	case "arc":
+		return fmt.Sprintf("M %.2f %.2f A %.2f %.2f 0 0 1 %.2f %.2f", w*0.5, 0.0, w*0.5, h*0.5, w, h*0.5)
+	case "lightningBolt":
+		return fmt.Sprintf("M %.2f 0 L %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
+			w*0.42, w*0.78, w*0.5, h*0.42, w*0.85, h*0.42, w*0.2, h, h*0.56)
+	case "wave", "doubleWave":
+		return fmt.Sprintf("M 0 %.2f Q %.2f 0 %.2f %.2f T %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f T 0 %.2f Z",
+			h*0.18, w*0.25, w*0.5, h*0.18, w, h*0.18, w, h*0.82, w*0.75, h, w*0.5, h*0.82, h*0.82)
+	case "irregularSeal1":
+		return starPolyPath(10, w, h, 0.6)
+	case "irregularSeal2":
+		return starPolyPath(14, w, h, 0.58)
+	case "quadArrow":
+		ah := m * 0.2
+		return fmt.Sprintf("M %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f L %.2f %.2f Z",
+			w/2, w/2+ah, ah, w/2+ah*0.5, ah, w-ah, h/2-ah*0.5, w-ah, h/2-ah, w, h/2, w-ah, h/2+ah, w-ah, h/2+ah*0.5, w/2+ah*0.5, h-ah, h/2, ah, h/2-ah)
+	case "leftRightUpArrow":
+		return fmt.Sprintf("M %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L %s L %.2f %.2f L 0 %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f Z",
+			w/2, w*0.65, h*0.25, w*0.56, h*0.25, w*0.56, h*0.6, f(w, h*0.75), w*0.75, h, h*0.75, w*0.25, h*0.55, w*0.44, h*0.6, w*0.44, h*0.25)
+	case "leftBracket":
+		return fmt.Sprintf("M %.2f 0 L 0 0 L 0 %.2f L %.2f %.2f", w*0.5, h, w*0.5, h)
+	case "rightBracket":
+		return fmt.Sprintf("M %.2f 0 L %.2f 0 L %.2f %.2f L %.2f %.2f", w*0.5, w, w, h, w*0.5, h)
+	case "leftBrace":
+		return fmt.Sprintf("M %.2f 0 Q 0 0 0 %.2f L 0 %.2f Q 0 %.2f %.2f %.2f", w, h*0.18, h*0.82, h, w, h)
+	case "rightBrace":
+		return fmt.Sprintf("M 0 0 Q %.2f 0 %.2f %.2f L %.2f %.2f Q %.2f %.2f 0 %.2f", w, w, h*0.18, w, h*0.82, w, h, h)
+	case "flowChartConnector", "flowChartSummingJunction", "flowChartOr":
+		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z",
+			w/2, w/2, h/2, w/2, h, w/2, h/2, w/2)
+	case "flowChartPredefinedProcess", "flowChartInternalStorage", "flowChartDelay":
+		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
 	default:
 		// Any unrecognized preset still renders cleanly as its bounding rectangle.
 		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))

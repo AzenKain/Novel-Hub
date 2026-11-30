@@ -1309,7 +1309,8 @@
       "warnings": "가져오기 알림: {{count}}",
       "cell_empty": "(비어 있음)",
       "series_fallback": "계열 {{index}}",
-      "close_charts": "패널 닫기"
+      "close_charts": "패널 닫기",
+      "tables_heading": "표"
     }
   },
   "analytics": {

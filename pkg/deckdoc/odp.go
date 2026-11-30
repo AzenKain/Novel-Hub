@@ -104,6 +104,9 @@ func ParseODPBytes(data []byte) (*Deck, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("empty odp data")
 	}
+	if int64(len(data)) > MaxFileBytes {
+		return nil, fmt.Errorf("odp data %d bytes exceeds maximum (%d)", len(data), MaxFileBytes)
+	}
 	deck := NewDeck(FormatODP)
 	assetOrder := make([]string, 0)
 	ctx := &odpContext{
@@ -128,7 +131,7 @@ func ParseODPBytes(data []byte) (*Deck, error) {
 		contentXML = data
 		metaXML = data
 	} else {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		zr, err := openZipReaderBounded(data)
 		if err != nil {
 			return nil, fmt.Errorf("open odp zip: %w", err)
 		}
@@ -428,7 +431,7 @@ func parseODPStylesAndMasters(data []byte, ctx *odpContext) {
 						ctx.masters[nm] = curMaster
 						ctx.masterOrder = append(ctx.masterOrder, nm)
 					}
-					curMaster.Shapes = parseODPPageChildren(dec, "master-page", ctx, true)
+					curMaster.Shapes = parseODPPageChildren(dec, "master-page", ctx, true, 0)
 					curMaster = nil
 				}
 			}
@@ -985,7 +988,7 @@ func parseODPPageWithNotes(dec *xml.Decoder, ctx *odpContext) ([]Element, string
 					elems = append(elems, el)
 				}
 			case "g":
-				groupEls := parseODPPageChildren(dec, "g", ctx, false)
+				groupEls := parseODPPageChildren(dec, "g", ctx, false, 1)
 				for _, ge := range groupEls {
 					if len(elems) < MaxElementsPerSlide {
 						elems = append(elems, ge)
@@ -1001,7 +1004,11 @@ func parseODPPageWithNotes(dec *xml.Decoder, ctx *odpContext) ([]Element, string
 	return elems, notesText
 }
 
-func parseODPPageChildren(dec *xml.Decoder, endTag string, ctx *odpContext, skipPlaceholders bool) []Element {
+func parseODPPageChildren(dec *xml.Decoder, endTag string, ctx *odpContext, skipPlaceholders bool, grpDepth int) []Element {
+	if grpDepth > MaxGroupDepth {
+		skipXMLElement(dec)
+		return nil
+	}
 	var elems []Element
 	depth := 1
 	for depth > 0 {
@@ -1015,21 +1022,30 @@ func parseODPPageChildren(dec *xml.Decoder, endTag string, ctx *odpContext, skip
 			switch t.Name.Local {
 			case "frame":
 				el, ok := parseODPFrame(dec, t, ctx)
-				if ok && (!skipPlaceholders || !isPh) {
+				if ok && (!skipPlaceholders || !isPh) && len(elems) < MaxElementsPerSlide {
 					elems = append(elems, el)
 				}
 			case "custom-shape":
 				el, ok := parseODPCustomShape(dec, t, ctx)
-				if ok && (!skipPlaceholders || !isPh) {
+				if ok && (!skipPlaceholders || !isPh) && len(elems) < MaxElementsPerSlide {
 					elems = append(elems, el)
 				}
 			case "rect", "ellipse", "circle", "line":
 				el, ok := parseODPBasicShape(dec, t, ctx)
-				if ok && (!skipPlaceholders || !isPh) {
+				if ok && (!skipPlaceholders || !isPh) && len(elems) < MaxElementsPerSlide {
 					elems = append(elems, el)
 				}
 			case "g":
-				elems = append(elems, parseODPPageChildren(dec, "g", ctx, skipPlaceholders)...)
+				if grpDepth < MaxGroupDepth {
+					children := parseODPPageChildren(dec, "g", ctx, skipPlaceholders, grpDepth+1)
+					for _, ch := range children {
+						if len(elems) < MaxElementsPerSlide {
+							elems = append(elems, ch)
+						}
+					}
+				} else {
+					skipXMLElement(dec)
+				}
 			default:
 				depth++
 			}
@@ -1044,7 +1060,7 @@ func parseODPPageChildren(dec *xml.Decoder, endTag string, ctx *odpContext, skip
 }
 
 func parseODPNotes(dec *xml.Decoder, ctx *odpContext) string {
-	els := parseODPPageChildren(dec, "notes", ctx, false)
+	els := parseODPPageChildren(dec, "notes", ctx, false, 0)
 	var lines []string
 	for _, el := range els {
 		if el.Text != nil {
@@ -1688,8 +1704,8 @@ func parseODPParagraph(dec *xml.Decoder, start xml.StartElement, ctx *odpContext
 					top.strike = *st.Strike
 				}
 				if t.Name.Local == "a" {
-					if href := xAttr(t.Attr, "href"); strings.HasPrefix(href, "http") || strings.HasPrefix(href, "mailto:") {
-						top.link = href
+					if safe := SafeHyperlink(xAttr(t.Attr, "href")); safe != "" {
+						top.link = safe
 					}
 					top.under = true
 				}
@@ -1702,6 +1718,8 @@ func parseODPParagraph(dec *xml.Decoder, start xml.StartElement, ctx *odpContext
 				c, _ := strconv.Atoi(xAttr(t.Attr, "c"))
 				if c <= 0 {
 					c = 1
+				} else if c > MaxODPSpaceCount {
+					c = MaxODPSpaceCount
 				}
 				pushRun(strings.Repeat(" ", c))
 			}

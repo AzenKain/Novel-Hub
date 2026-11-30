@@ -17,6 +17,7 @@ type ResolvedParagraph struct {
 	ListLevel    int
 	ListFormat   string
 	ListMarker   string
+	ListCounter  int
 	IsListItem   bool
 }
 
@@ -313,13 +314,10 @@ func ResolveRun(doc *Document, paraChar CharProps, r *Run) ResolvedChar {
 	}
 
 	color := normalizeHexColor(eff.ColorHex)
-	if strings.EqualFold(color, "auto") || isNearBlackHex(color) {
+	if isNearBlackHex(color) {
 		color = ""
 	}
 	highlight := normalizeHexColor(eff.HighlightHex)
-	if strings.EqualFold(highlight, "none") || strings.EqualFold(highlight, "transparent") {
-		highlight = ""
-	}
 
 	va := ""
 	if eff.VertAlign == "superscript" || eff.VertAlign == "subscript" {
@@ -396,6 +394,11 @@ func newListTracker(doc *Document) *listTracker {
 }
 
 func (lt *listTracker) nextMarker(numID int, lvlIdx int) string {
+	m, _ := lt.nextMarkerWithCount(numID, lvlIdx)
+	return m
+}
+
+func (lt *listTracker) nextMarkerWithCount(numID int, lvlIdx int) (string, int) {
 	if lvlIdx < 0 {
 		lvlIdx = 0
 	}
@@ -431,23 +434,24 @@ func (lt *listTracker) nextMarker(numID int, lvlIdx int) string {
 	}
 	lt.counters[numID] = c
 	lt.started[numID] = s
+	countVal := c[lvlIdx]
 
 	if lvl == nil {
-		return "•"
+		return "•", countVal
 	}
 	if lvl.Format == "none" {
-		return ""
+		return "", countVal
 	}
 	if lvl.Format == "bullet" {
 		b := NormalizeBulletString(lvl.LevelText)
 		if b == "" {
-			return "•"
+			return "•", countVal
 		}
-		return b
+		return b, countVal
 	}
 
 	if lvl.LevelText == "" {
-		return FormatCounter(lvl.Format, c[lvlIdx]) + "."
+		return FormatCounter(lvl.Format, c[lvlIdx]) + ".", countVal
 	}
 
 	abs := (*AbstractNum)(nil)
@@ -478,7 +482,7 @@ func (lt *listTracker) nextMarker(numID int, lvlIdx int) string {
 		}
 		out = strings.ReplaceAll(out, placeholder, FormatCounter(fmtName, val))
 	}
-	return out
+	return out, countVal
 }
 
 // FormatCounter formats a 1-based counter according to OOXML/MSONFC numbering styles.
@@ -608,16 +612,60 @@ func isNearBlackHex(c string) bool {
 	return r <= 0x1A && g <= 0x1A && b <= 0x1A
 }
 
+// normalizeHexColor strictly accepts 6-digit (or 3-digit shorthand) RGB hex strings
+// and returns uppercase RRGGBB, or "" for any non-hex value (e.g. "auto", "none", or untrusted input).
 func normalizeHexColor(c string) string {
 	c = strings.TrimSpace(strings.TrimPrefix(c, "#"))
-	if len(c) == 6 {
+	isHex := func(b byte) bool {
+		return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+	}
+	switch len(c) {
+	case 6:
 		for i := 0; i < 6; i++ {
-			ch := c[i]
-			if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			if !isHex(c[i]) {
 				return ""
 			}
 		}
 		return strings.ToUpper(c)
+	case 3:
+		for i := 0; i < 3; i++ {
+			if !isHex(c[i]) {
+				return ""
+			}
+		}
+		up := strings.ToUpper(c)
+		return string([]byte{up[0], up[0], up[1], up[1], up[2], up[2]})
+	default:
+		return ""
 	}
-	return c
+}
+
+func parseTableCellVAlign(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "top":
+		return "top"
+	case "center", "middle":
+		return "center"
+	case "bottom":
+		return "bottom"
+	case "baseline":
+		return "baseline"
+	default:
+		return ""
+	}
+}
+
+func renderVAlignCSS(raw string) string {
+	switch parseTableCellVAlign(raw) {
+	case "top":
+		return "top"
+	case "center":
+		return "middle"
+	case "bottom":
+		return "bottom"
+	case "baseline":
+		return "baseline"
+	default:
+		return ""
+	}
 }

@@ -28,6 +28,11 @@ import {
   parsePdfHighlightPage,
   parsePdfPageFromLocation,
 } from "@/lib/pdfTheme";
+import {
+  isPdfReaderTarget,
+  isPresentationReaderTarget,
+  isSpreadsheetReaderTarget,
+} from "@/utils/readerHtml";
 
 const PdfReader = React.lazy(() =>
   import("@/components/reader/PdfReader").then((m) => ({
@@ -655,17 +660,16 @@ const ReaderWorkspaceInner = () => {
   const isComicFormat = !!activeFile?.format.match(/^(cbz|cbr|cbt|cb7)$/i);
   const isVisualContent = isComicFormat;
   const rtlPaging = isVisualContent && readingDirection === "rtl";
-  const isPdf = !!(
-    activeFile?.format.match(/^pdf$/i) ||
-    currentChapter?.content_path?.toLowerCase().endsWith(".pdf")
-  );
+  const isPdf = isPdfReaderTarget(activeFile?.format, currentChapter?.content_path);
   const isAudio = !!activeFile?.format.match(/^(mp3|m4a|m4b|flac)$/i);
   const isPdfAudio = isPdf || isAudio;
-  const isPresentation = !!activeFile?.format.match(
-    /^(pptx|pptm|potx|potm|ppsx|ppsm|ppt|pot|pps|odp|otp|fodp)$/i,
+  const isPresentation = isPresentationReaderTarget(
+    activeFile?.format,
+    currentChapter?.content_path,
   );
-  const isSpreadsheet = !!activeFile?.format.match(
-    /^(xlsx|xlsm|xltx|xltm|xlsb|xls|xlt|ods|ots|fods|csv|tsv|tab|slk|sylk)$/i,
+  const isSpreadsheet = isSpreadsheetReaderTarget(
+    activeFile?.format,
+    currentChapter?.content_path,
   );
   const isCustomStage = isPdfAudio || isPresentation || isSpreadsheet;
   const rawFileUrl = `${API_BASE}/reader/${encodeURIComponent(book_id || "")}/file?file_id=${encodeURIComponent(activeFile?.id || file_id || "")}`;

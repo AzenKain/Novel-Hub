@@ -1,4 +1,3 @@
-import type { TFunction } from "i18next";
 import {
   ChevronLeft,
   ChevronRight,
@@ -12,28 +11,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import React, { useEffect, useState } from "react";
-import type { ReaderTheme } from "@/stores";
-import type { PdfFitMode, PdfViewMode } from "@/types";
-
-interface PdfToolbarProps {
-  t: TFunction;
-  currentPage: number;
-  totalPages: number;
-  scale: number;
-  fitMode: PdfFitMode;
-  viewMode: PdfViewMode;
-  theme: ReaderTheme;
-  originalColors: boolean;
-  onPrevPage: () => void;
-  onNextPage: () => void;
-  onJumpToPage: (page: number) => void;
-  onZoomIn: () => void;
-  onZoomOut: () => void;
-  onToggleFitMode: () => void;
-  onToggleViewMode: () => void;
-  onRotate: () => void;
-  onToggleOriginalColors: () => void;
-}
+import type { PdfToolbarProps } from "@/types";
 
 export const PdfToolbar: React.FC<PdfToolbarProps> = ({
   t,

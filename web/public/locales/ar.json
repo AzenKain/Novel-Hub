@@ -1309,7 +1309,8 @@
       "warnings": "إشعارات الاستيراد: {{count}}",
       "cell_empty": "(فارغ)",
       "series_fallback": "سلسلة {{index}}",
-      "close_charts": "إغلاق اللوحة"
+      "close_charts": "إغلاق اللوحة",
+      "tables_heading": "الجداول"
     }
   },
   "analytics": {

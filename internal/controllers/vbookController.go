@@ -294,5 +294,5 @@ func (c *VBookController) StreamAudio(ctx fiber.Ctx) error {
 	ctx.Set("Content-Type", contentType)
 	ctx.Set("X-Content-Type-Options", "nosniff")
 	ctx.Set("Accept-Ranges", "bytes")
-	return ctx.SendFile(file.Path, fiber.SendFile{ByteRange: true})
+	return sendLocalFile(ctx, file.Path, fiber.SendFile{ByteRange: true})
 }

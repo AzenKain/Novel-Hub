@@ -130,30 +130,8 @@ func (d *Document) ExtractSections() ([]Section, error) {
 		return nil, nil
 	}
 
-	// Build image name mapping matching ExtractImages deduplication & naming order.
-	images, _ := d.ExtractImages()
-	imgNameByKey := make(map[string]string, len(images))
-	for _, im := range images {
-		if im.Ref.Num > 0 {
-			imgNameByKey[fmt.Sprintf("ref:%d:%d", im.Ref.Num, im.Ref.Gen)] = im.Filename
-		}
-	}
-	// Secondary lookup via page placed images for inline/unreferenced images.
-	imgIdx := 0
-	seenImgKeys := make(map[string]bool)
-	for _, pimList := range pageImages {
-		for _, pim := range pimList {
-			k := imageDedupKey(pim)
-			if seenImgKeys[k] {
-				continue
-			}
-			seenImgKeys[k] = true
-			if imgNameByKey[k] == "" && imgIdx < len(images) {
-				imgNameByKey[k] = images[imgIdx].Filename
-			}
-			imgIdx++
-		}
-	}
+	// Build image name mapping directly from decoded image dedup keys (immune to skipped/failed images).
+	_, imgNameByKey := d.extractImagesWithKeys()
 
 	ranges := d.computeSectionRanges(len(pageBlocks))
 	sections := make([]Section, 0, len(ranges))

@@ -197,3 +197,46 @@ func TestFODPTablesDiagonalLineGradientAndInlineImage(t *testing.T) {
 		t.Fatalf("fodp assertions failed: line=%v table=%v pic=%v assets=%d", sawLine, sawTable, sawInlinePic, len(deck.Assets))
 	}
 }
+
+func TestODPSpaceRepeatBoundAndHyperlinkSanitization(t *testing.T) {
+	fodp := `<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  office:mimetype="application/vnd.oasis.opendocument.presentation">
+  <office:body><office:presentation>
+    <draw:page draw:name="page1">
+      <draw:frame svg:x="1cm" svg:y="1cm" svg:width="10cm" svg:height="4cm">
+        <draw:text-box>
+          <text:p>A<text:s text:c="2000000000"/>B</text:p>
+          <text:p><text:a xlink:href="javascript:alert(1)">BadJS</text:a><text:a xlink:href="http:not-host">BadScheme</text:a><text:a xlink:href="HTTPS://EXAMPLE.COM/ok">Good</text:a></text:p>
+        </draw:text-box>
+      </draw:frame>
+    </draw:page>
+  </office:presentation></office:body>
+</office:document>`
+
+	deck, err := ParseODPBytes([]byte(fodp))
+	if err != nil {
+		t.Fatalf("ParseODPBytes: %v", err)
+	}
+	p0 := deck.Slides[0].Elements[0].Text.Paragraphs[0]
+	totalSpaces := 0
+	for _, r := range p0.Runs {
+		if strings.Trim(r.Text, " ") == "" {
+			totalSpaces += len(r.Text)
+		}
+	}
+	if totalSpaces > MaxODPSpaceCount {
+		t.Fatalf("expected ODP <text:s> spaces bounded <= %d, got %d", MaxODPSpaceCount, totalSpaces)
+	}
+	p1 := deck.Slides[0].Elements[0].Text.Paragraphs[1]
+	if p1.Runs[0].Hyperlink != "" || p1.Runs[1].Hyperlink != "" {
+		t.Fatalf("expected unsafe ODP links cleared, got %q and %q", p1.Runs[0].Hyperlink, p1.Runs[1].Hyperlink)
+	}
+	if p1.Runs[2].Hyperlink != "HTTPS://EXAMPLE.COM/ok" {
+		t.Fatalf("expected valid uppercase HTTPS link kept, got %q", p1.Runs[2].Hyperlink)
+	}
+}

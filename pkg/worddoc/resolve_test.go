@@ -169,3 +169,99 @@ func TestCSSFontFallbackNearBlackAndSafeIndents(t *testing.T) {
 		t.Fatalf("expected hanging indent paragraph to ensure margin-left >= -text-indent: %s", html)
 	}
 }
+
+func TestHTMLSanitizationAndXSSPrevention(t *testing.T) {
+	// 1. normalizeHexColor strictness + 3-digit shorthand
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"#a1b2c3", "A1B2C3"},
+		{"#abc", "AABBCC"},
+		{"auto", ""},
+		{"FF0000; background-image: url(https://evil)", ""},
+		{`red" onload="alert(1)`, ""},
+		{"12345", ""},
+	} {
+		if got := normalizeHexColor(tc.in); got != tc.want {
+			t.Fatalf("normalizeHexColor(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// 2. safeHref whitelist & control character smuggling defense
+	allowedLinks := []string{
+		"https://example.com/a?x=1",
+		"http://example.org",
+		"HTTPS://EXAMPLE.COM",
+		"mailto:user@example.com",
+		"mailto:?to=user@example.com",
+		"#section-1",
+	}
+	for _, u := range allowedLinks {
+		if !safeHref(u) {
+			t.Fatalf("expected safeHref(%q) == true", u)
+		}
+	}
+	blockedLinks := []string{
+		"",
+		"   ",
+		"#",
+		"javascript:alert(1)",
+		"java\tscript:alert(1)",
+		"java\nscript:alert(1)",
+		"java\rscript:alert(1)",
+		"vbscript:msgbox(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"file:///etc/passwd",
+		"//evil.com/path",
+		`\\server\share`,
+		"https://",
+		"https:///path",
+		"mailto:",
+	}
+	for _, u := range blockedLinks {
+		if safeHref(u) {
+			t.Fatalf("expected safeHref(%q) == false", u)
+		}
+	}
+
+	// 3. RenderHTML strips injected CSS/attrs in ColorHex, HighlightHex, ShadingHex, TableCell.VAlign, FontFamily, and unsafe links
+	doc := NewDocument(FormatDOCX)
+	doc.Blocks = []Block{
+		NewParaBlock(&Paragraph{
+			Props: ParaProps{ShadingHex: `FFF" onclick="alert(1)`},
+			Runs: []Run{
+				{
+					Text: "styled",
+					Props: CharProps{
+						ColorHex:     "123456;background:url(x)",
+						HighlightHex: "red;expression(alert(1))",
+						FontFamily:   "Arial\\';content:url(x)",
+					},
+					Hyperlink: "java\tscript:alert(1)",
+				},
+				{
+					Text:      "safe",
+					Hyperlink: "https://example.com",
+				},
+			},
+		}),
+		NewTableBlock(&Table{
+			Rows: []TableRow{{
+				Cells: []TableCell{{
+					VAlign: `top" onmouseover="alert(1)`,
+					Blocks: []Block{NewParaBlock(&Paragraph{Runs: []Run{{Text: "cell"}}})},
+				}},
+			}},
+		}),
+	}
+	html := doc.RenderHTML(RenderOptions{})
+	for _, forbidden := range []string{"onclick", "onmouseover", "expression(", "url(", "javascript", "java\tscript"} {
+		if strings.Contains(strings.ToLower(html), forbidden) {
+			t.Fatalf("rendered HTML leaked unsafe token %q: %s", forbidden, html)
+		}
+	}
+	if !strings.Contains(html, `<a href="https://example.com">safe</a>`) {
+		t.Fatalf("expected safe hyperlink preserved, got: %s", html)
+	}
+}

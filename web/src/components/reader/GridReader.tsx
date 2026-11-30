@@ -80,10 +80,17 @@ export const GridReader: React.FC<GridReaderProps> = ({
   );
   const [scrollToRowSignal, setScrollToRowSignal] = useState<{
     row: number;
+    col?: number;
+    sheetIndex?: number;
     token: number;
   } | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const pendingJumpRef = useRef<{
+    sheetIdx: number;
+    row: number;
+    col: number;
+  } | null>(null);
   const onSheetChangeRef = useRef(onSheetChange);
   onSheetChangeRef.current = onSheetChange;
 
@@ -121,7 +128,10 @@ export const GridReader: React.FC<GridReaderProps> = ({
     }
   }, [sheetData?.index, sheetCount]);
 
-  const handleSelectSheet = useCallback((idx: number) => {
+  const applySheetReset = useCallback((idx: number, clearPending: boolean) => {
+    if (clearPending) {
+      pendingJumpRef.current = null;
+    }
     setActiveSheet(idx);
     setRowStart(0);
     setSortState(null);
@@ -132,24 +142,92 @@ export const GridReader: React.FC<GridReaderProps> = ({
     setActiveMatchIdx(0);
   }, []);
 
+  const handleSelectSheet = useCallback(
+    (idx: number) => {
+      applySheetReset(idx, true);
+    },
+    [applySheetReset],
+  );
+
   const handleNavigateInternalLink = useCallback(
     (sheetName: string | null, cellRef: string) => {
       const targetPos = parseCellAddressClient(cellRef);
+      let targetSheetIdx = sheetData?.index ?? 0;
       if (sheetName && workbook?.sheets) {
         const match = workbook.sheets.find(
           (s) => s.name.toLowerCase() === sheetName.toLowerCase(),
         );
-        if (match && match.index !== sheetData?.index) {
-          handleSelectSheet(match.index);
+        if (match) {
+          targetSheetIdx = match.index;
         }
       }
-      if (targetPos) {
-        setSelectedPos(targetPos);
-        setScrollToRowSignal({ row: targetPos.row, token: Date.now() });
+      const targetRow = targetPos?.row ?? 0;
+      const targetCol = targetPos?.col ?? 0;
+      const targetPageStart =
+        Math.floor(targetRow / PAGE_ROW_LIMIT) * PAGE_ROW_LIMIT;
+
+      if (targetSheetIdx !== sheetData?.index) {
+        if (targetPos) {
+          pendingJumpRef.current = {
+            sheetIdx: targetSheetIdx,
+            row: targetRow,
+            col: targetCol,
+          };
+        }
+        applySheetReset(targetSheetIdx, false);
+        if (targetPageStart > 0) {
+          setRowStart(targetPageStart);
+        }
+        return;
       }
+
+      if (!targetPos) return;
+      const rowInCurrentWindow =
+        Boolean(sheetData?.rows?.some((r) => r.r === targetPos.row)) ||
+        Boolean(sheetData?.frozen_rows?.some((r) => r.r === targetPos.row)) ||
+        sheetData?.row_start === targetPageStart;
+
+      if (!rowInCurrentWindow) {
+        pendingJumpRef.current = {
+          sheetIdx: targetSheetIdx,
+          row: targetRow,
+          col: targetCol,
+        };
+        setRowStart(targetPageStart);
+        return;
+      }
+
+      setSelectedPos(targetPos);
+      setScrollToRowSignal({
+        row: targetPos.row,
+        col: targetPos.col,
+        sheetIndex: targetSheetIdx,
+        token: Date.now(),
+      });
     },
-    [workbook?.sheets, sheetData?.index, handleSelectSheet],
+    [workbook?.sheets, sheetData, applySheetReset],
   );
+
+  useEffect(() => {
+    const pending = pendingJumpRef.current;
+    if (!pending || !sheetData || sheetData.index !== pending.sheetIdx) return;
+    const expectedPageStart =
+      Math.floor(pending.row / PAGE_ROW_LIMIT) * PAGE_ROW_LIMIT;
+    const hasRow =
+      sheetData.rows?.some((r) => r.r === pending.row) ||
+      sheetData.frozen_rows?.some((r) => r.r === pending.row) ||
+      sheetData.row_start === expectedPageStart;
+    if (!hasRow) return;
+
+    pendingJumpRef.current = null;
+    setSelectedPos({ row: pending.row, col: pending.col });
+    setScrollToRowSignal({
+      row: pending.row,
+      col: pending.col,
+      sheetIndex: sheetData.index,
+      token: Date.now(),
+    });
+  }, [sheetData]);
 
   // Sort rows in current page window (preserve frozen rows in place; only default-pin row 0 on first page).
   const displayRows: GridRow[] = useMemo(() => {
@@ -181,10 +259,19 @@ export const GridReader: React.FC<GridReaderProps> = ({
   }, [sheetData, sortState]);
 
   const selectedCell = useMemo(() => {
-    if (!selectedPos || !sheetData?.rows) return null;
-    const row = sheetData.rows.find((r) => r.r === selectedPos.row);
-    if (!row) return null;
-    return row.cells.find((c) => c.c === selectedPos.col) ?? null;
+    if (!selectedPos || !sheetData) return null;
+    const sources = [
+      sheetData.rows,
+      sheetData.frozen_rows,
+      sheetData.carry_rows,
+    ];
+    for (const src of sources) {
+      const row = src?.find((r) => r.r === selectedPos.row);
+      if (row) {
+        return row.cells.find((c) => c.c === selectedPos.col) ?? null;
+      }
+    }
+    return null;
   }, [selectedPos, sheetData]);
 
   const searchMatches: GridCellPos[] = useMemo(() => {
@@ -208,7 +295,12 @@ export const GridReader: React.FC<GridReaderProps> = ({
     if (searchMatches.length > 0) {
       const first = searchMatches[0];
       setSelectedPos(first);
-      setScrollToRowSignal({ row: first.row, token: Date.now() });
+      setScrollToRowSignal({
+        row: first.row,
+        col: first.col,
+        sheetIndex: sheetData?.index,
+        token: Date.now(),
+      });
     }
   }, [searchQuery, sheetData?.index]);
 
@@ -221,7 +313,12 @@ export const GridReader: React.FC<GridReaderProps> = ({
       setActiveMatchIdx(wrapped);
       const target = searchMatches[wrapped];
       setSelectedPos(target);
-      setScrollToRowSignal({ row: target.row, token: Date.now() });
+      setScrollToRowSignal({
+        row: target.row,
+        col: target.col,
+        sheetIndex: sheetData?.index,
+        token: Date.now(),
+      });
     },
     [searchMatches],
   );
@@ -313,7 +410,12 @@ export const GridReader: React.FC<GridReaderProps> = ({
       }
       if (next) {
         setSelectedPos(next);
-        setScrollToRowSignal({ row: next.row, token: Date.now() });
+        setScrollToRowSignal({
+          row: next.row,
+          col: next.col,
+          sheetIndex: sheetData.index,
+          token: Date.now(),
+        });
       }
     },
     [sheetData, selectedPos, displayRows, handleCopyCell],
@@ -359,7 +461,8 @@ export const GridReader: React.FC<GridReaderProps> = ({
     gridLinesOverride !== null ? gridLinesOverride : sheetData.show_grid_lines;
   const charts = sheetData.charts || [];
   const images = sheetData.images || [];
-  const mediaCount = charts.length + images.length;
+  const tables = sheetData.tables || [];
+  const mediaCount = charts.length + images.length + tables.length;
 
   return (
     <div
@@ -452,6 +555,13 @@ export const GridReader: React.FC<GridReaderProps> = ({
             t={t}
             charts={charts}
             images={images}
+            tables={tables}
+            onSelectTable={(tableRef) => {
+              const startRef = tableRef.split(":")[0]?.trim();
+              if (startRef) {
+                handleNavigateInternalLink(null, startRef);
+              }
+            }}
             onClose={() => setShowCharts(false)}
             onImageClick={onImageClick}
           />
