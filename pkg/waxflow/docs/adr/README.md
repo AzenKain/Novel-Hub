@@ -1,7 +1,8 @@
 # Architecture Decision Records
 
-Invariants pinned before the code that depends on them exists. Changing an
-Accepted ADR requires a superseding ADR, not an edit.
+Invariants pinned before the code that depends on them exists. An Accepted
+ADR's text is never edited beyond its Status line: a change is a dated
+amendment at its end naming the sentences it supersedes, or a superseding ADR.
 
 | # | Title | Status |
 |---|---|---|
@@ -14,3 +15,8 @@ Accepted ADR requires a superseding ADR, not an edit.
 | [0007](0007-tls-exposure-posture.md) | TLS and network exposure posture | Accepted |
 | [0008](0008-opus-encoder-quality-gate-units.md) | Opus encoder-quality gate restated in weighted-error ratios | Accepted |
 | [0009](0009-multi-source-timelines.md) | Multi-source timelines and their identity | Accepted |
+| [0010](0010-timeline-width.md) | A timeline is built at the width it is delivered at | Accepted |
+| [0011](0011-multi-span-packet-cuts.md) | Interior joins of a multi-span packet cut snap inward | Accepted |
+| [0012](0012-live-pipelines-end-with-their-audience.md) | Live pipelines end when their audience does | Accepted |
+| [0013](0013-copy-rungs.md) | The copy rungs | Accepted |
+| [0014](0014-priming-a-segmented-run.md) | Priming a segmented run | Accepted |

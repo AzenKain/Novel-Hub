@@ -1,5 +1,7 @@
 package aac
 
+// finishChannel applies TNS and the filterbank, writing the channel's 1024
+// output samples with overlap-add against the previous frame.
 func (d *Decoder) finishChannel(cd *channelData, outCh int) {
 	if cd.hasTNS {
 		applyTNS(cd, d.rateIdx)
@@ -15,23 +17,34 @@ func (d *Decoder) finishChannel(cd *channelData, outCh int) {
 		planLong.imdct(cd.spec[:1024], z[:])
 		longWindowApply(&z, &cur, info.windowSequence, prevShape, curShape)
 	}
+	// SBR streams stage the core samples for the QMF chain; plain LC
+	// writes the output buffer directly.
 	out := d.buf.ChanF(outCh)[:1024]
+	if d.sbrActive {
+		out = d.stage[outCh]
+	}
 	ov := &d.overlap[outCh]
+	// AAC dequantization yields integer-PCM-scale samples; normalize to the
+	// pipeline's [-1, 1] float convention.
 	const norm = 1.0 / 32768.0
-	for i := 0; i < 1024; i++ {
+	for i := range 1024 {
 		out[i] = float32((cur[i] + ov[i]) * norm)
 		ov[i] = cur[1024+i]
 	}
 	d.prevWin[outCh] = curShape
 }
 
+// longWindowApply windows a 2048-sample long IMDCT output. The left half
+// uses the previous frame's window shape, the right half the current's;
+// LONG_START and LONG_STOP taper into and out of the short-block region.
 func longWindowApply(z, cur *[2048]float64, seq, prevShape, curShape int) {
+	// Left half [0,1024).
 	if seq == longStop {
 		wl := &shortWindow[prevShape]
-		for n := 0; n < 448; n++ {
+		for n := range 448 {
 			cur[n] = 0
 		}
-		for n := 0; n < 128; n++ {
+		for n := range 128 {
 			cur[448+n] = z[448+n] * wl[n]
 		}
 		for n := 576; n < 1024; n++ {
@@ -39,16 +52,17 @@ func longWindowApply(z, cur *[2048]float64, seq, prevShape, curShape int) {
 		}
 	} else {
 		wl := &longWindow[prevShape]
-		for n := 0; n < 1024; n++ {
+		for n := range 1024 {
 			cur[n] = z[n] * wl[n]
 		}
 	}
+	// Right half [1024,2048).
 	if seq == longStart {
 		for n := 1024; n < 1472; n++ {
 			cur[n] = z[n]
 		}
 		wr := &shortWindow[curShape]
-		for n := 0; n < 128; n++ {
+		for n := range 128 {
 			cur[1472+n] = z[1472+n] * wr[128+n]
 		}
 		for n := 1600; n < 2048; n++ {
@@ -62,9 +76,12 @@ func longWindowApply(z, cur *[2048]float64, seq, prevShape, curShape int) {
 	}
 }
 
+// shortFilterbank runs the eight short IMDCTs, windows each with the short
+// window, and overlap-adds them into the 2048-sample frame at 128-sample
+// hops starting at offset 448.
 func shortFilterbank(cd *channelData, prevShape, curShape int, cur *[2048]float64) {
 	*cur = [2048]float64{}
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		var z [256]float64
 		planShort.imdct(cd.spec[i*128:i*128+128], z[:])
 		lShape := curShape
@@ -74,7 +91,7 @@ func shortFilterbank(cd *channelData, prevShape, curShape int, cur *[2048]float6
 		wl := &shortWindow[lShape]
 		wr := &shortWindow[curShape]
 		off := 448 + i*128
-		for n := 0; n < 128; n++ {
+		for n := range 128 {
 			cur[off+n] += z[n] * wl[n]
 			cur[off+128+n] += z[128+n] * wr[128+n]
 		}

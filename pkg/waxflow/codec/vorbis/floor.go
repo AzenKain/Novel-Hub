@@ -1,16 +1,27 @@
 package vorbis
 
+// floor is the spectral envelope for one submap. Vorbis defines two floor
+// types; both decode per-frame data for a channel, then synthesize a curve
+// that scales the residue. Decoding is separated from synthesis because the
+// spec decodes all channels' floors, then all residues, then applies.
 type floor interface {
+	// decode reads one channel's per-frame floor data into st. unused is true
+	// when the channel has no floor this frame (the output is silence).
 	decode(r *bitReader, books []codebook, st *floorState) (unused bool, err error)
+	// apply synthesizes the curve and multiplies it into spec[:n2].
 	apply(st *floorState, spec []float32, n2 int)
 }
 
+// floorState is per-channel scratch retained between a floor's decode and
+// apply (floor 1 posts and the synthesized curve).
 type floorState struct {
-	y     []int
-	final []int
-	step2 []bool
-	curve []float32
+	y     []int     // floor1 decoded posts
+	final []int     // floor1 synthesized posts
+	step2 []bool    // floor1 post activity
+	curve []float32 // scratch curve, length n2
 }
+
+// --- Floor type 1: piecewise linear (spec 7.2) ---
 
 type floor1 struct {
 	partitionClass  []int
@@ -48,7 +59,7 @@ func parseFloor1(r *bitReader, numBooks int) (floor, error) {
 	f.classSubclasses = make([]int, nClass)
 	f.classMasterbook = make([]int, nClass)
 	f.classSubbooks = make([][]int, nClass)
-	for c := 0; c < nClass; c++ {
+	for c := range nClass {
 		f.classDims[c] = int(r.read(3)) + 1
 		f.classSubclasses[c] = int(r.read(2))
 		if f.classSubclasses[c] > 0 {
@@ -59,7 +70,7 @@ func parseFloor1(r *bitReader, numBooks int) (floor, error) {
 		}
 		nsub := 1 << f.classSubclasses[c]
 		f.classSubbooks[c] = make([]int, nsub)
-		for j := 0; j < nsub; j++ {
+		for j := range nsub {
 			b := int(r.read(8)) - 1
 			if b >= numBooks {
 				return nil, malformed("floor1 subbook %d of %d", b, numBooks)
@@ -71,7 +82,7 @@ func parseFloor1(r *bitReader, numBooks int) (floor, error) {
 	f.rangeVal = floor1Ranges[f.multiplier-1]
 	rangebits := int(r.read(4))
 	f.xs = []int{0, 1 << rangebits}
-	for i := 0; i < partitions; i++ {
+	for i := range partitions {
 		cls := f.partitionClass[i]
 		for j := 0; j < f.classDims[cls]; j++ {
 			f.xs = append(f.xs, int(r.read(rangebits)))
@@ -89,8 +100,12 @@ func parseFloor1(r *bitReader, numBooks int) (floor, error) {
 	return f, nil
 }
 
+// computeNeighbors precomputes the X-sorted order and, for each post >= 2, its
+// low and high neighbors (spec 9.2.4/9.2.5).
 func (f *floor1) computeNeighbors() error {
 	count := len(f.xs)
+	// Reject duplicate X values (the spec forbids them; neighbors assume a
+	// strict ordering).
 	seen := make(map[int]bool, count)
 	for _, x := range f.xs {
 		if seen[x] {
@@ -102,6 +117,7 @@ func (f *floor1) computeNeighbors() error {
 	for i := range f.sortOrder {
 		f.sortOrder[i] = i
 	}
+	// Insertion sort by X (count <= 65, so it is trivial and stable).
 	for i := 1; i < count; i++ {
 		for j := i; j > 0 && f.xs[f.sortOrder[j-1]] > f.xs[f.sortOrder[j]]; j-- {
 			f.sortOrder[j-1], f.sortOrder[j] = f.sortOrder[j], f.sortOrder[j-1]
@@ -118,7 +134,7 @@ func (f *floor1) computeNeighbors() error {
 
 func lowNeighbor(v []int, x int) int {
 	n, found := 0, false
-	for i := 0; i < x; i++ {
+	for i := range x {
 		if v[i] < v[x] && (!found || v[i] > v[n]) {
 			n, found = i, true
 		}
@@ -128,7 +144,7 @@ func lowNeighbor(v []int, x int) int {
 
 func highNeighbor(v []int, x int) int {
 	n, found := 0, false
-	for i := 0; i < x; i++ {
+	for i := range x {
 		if v[i] > v[x] && (!found || v[i] < v[n]) {
 			n, found = i, true
 		}
@@ -138,7 +154,7 @@ func highNeighbor(v []int, x int) int {
 
 func (f *floor1) decode(r *bitReader, books []codebook, st *floorState) (bool, error) {
 	if r.bit() == 0 {
-		return true, nil
+		return true, nil // no floor => silent channel
 	}
 	ilr := ilog(f.rangeVal - 1)
 	st.y = st.y[:0]
@@ -159,7 +175,7 @@ func (f *floor1) decode(r *bitReader, books []codebook, st *floorState) (bool, e
 			}
 			cval = v
 		}
-		for j := 0; j < cdim; j++ {
+		for range cdim {
 			book := f.classSubbooks[cls][cval&csub]
 			cval >>= cbits
 			if book >= 0 {
@@ -177,7 +193,7 @@ func (f *floor1) decode(r *bitReader, books []codebook, st *floorState) (bool, e
 		}
 	}
 	if r.eof {
-		return true, nil
+		return true, nil // ran out of packet => silence, per spec
 	}
 	return false, nil
 }
@@ -193,11 +209,16 @@ func (f *floor1) apply(st *floorState, spec []float32, n2 int) {
 	}
 	curve := st.curve[:n2]
 	f.curve(st.y, curve, st.final[:count], st.step2[:count], n2)
-	for i := 0; i < n2; i++ {
+	for i := range n2 {
 		spec[i] *= curve[i]
 	}
 }
 
+// curve synthesizes the floor-1 amplitude curve from decoded posts y into
+// curve[:n2] (spec 7.2.4). final and step2 are caller scratch of length >=
+// len(xs). It is the amplitude the residue multiplies; the encoder calls it
+// with the posts it will emit so its residue normalization divides by exactly
+// the curve the decoder reconstructs.
 func (f *floor1) curve(y []int, curve []float32, final []int, step2 []bool, n2 int) {
 	count := len(f.xs)
 	final[0] = y[0]
@@ -251,6 +272,8 @@ func (f *floor1) curve(y []int, curve []float32, final []int, step2 []bool, n2 i
 	}
 }
 
+// renderPoint interpolates y at X on the line through (x0,y0)-(x1,y1), using
+// integer arithmetic (spec 9.2.6).
 func renderPoint(x0, y0, x1, y1, X int) int {
 	dy := y1 - y0
 	adx := x1 - x0
@@ -265,6 +288,8 @@ func renderPoint(x0, y0, x1, y1, X int) int {
 	return y0 + off
 }
 
+// renderLine draws the line (x0,y0)-(x1,y1) into out, writing the dB-table
+// amplitude for each integer x in [x0, min(x1, len(out))) (spec 9.2.7).
 func renderLine(x0, y0, x1, y1 int, out []float32) {
 	dy := y1 - y0
 	adx := x1 - x0
@@ -289,10 +314,7 @@ func renderLine(x0, y0, x1, y1 int, out []float32) {
 	ady -= absBase * adx
 	y := y0
 	err := 0
-	end := x1
-	if end > len(out) {
-		end = len(out)
-	}
+	end := min(x1, len(out))
 	for x := x0; x < end; x++ {
 		out[x] = floor1InverseDB[clampDB(y)]
 		err += ady
@@ -315,6 +337,14 @@ func clampDB(y int) int {
 	return y
 }
 
+// --- Floor type 0: LSP (spec 6.1) ---
+
+// parseFloor0 rejects the LSP floor. Floor 0 is legacy: libvorbis has not
+// emitted it in two decades (every ffmpeg/libvorbis stream uses floor 1), so
+// there is no differential oracle to verify an LSP synthesis against, and an
+// unverified implementation would silently corrupt the rare stream that uses
+// it. Rejecting with a clear error is the honest, safe posture; a correct
+// floor 0 plus a synthetic conformance vector is a clean follow-up.
 func parseFloor0(*bitReader, []codebook) (floor, error) {
-	return nil, malformed("floor 0 (LSP) is not supported")
+	return nil, unsupported("floor 0 (LSP) is not supported")
 }

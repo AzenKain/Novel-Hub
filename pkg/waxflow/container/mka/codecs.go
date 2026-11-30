@@ -5,26 +5,36 @@ import (
 	"novelhub/pkg/waxflow/codec"
 	"novelhub/pkg/waxflow/codec/aac"
 	"novelhub/pkg/waxflow/codec/flac"
+	"novelhub/pkg/waxflow/codec/mp3"
 	"novelhub/pkg/waxflow/codec/opus"
 	"novelhub/pkg/waxflow/codec/pcm"
 	"novelhub/pkg/waxflow/codec/vorbis"
 	"novelhub/pkg/waxflow/waxerr"
 )
 
+// trackEntry is the subset of a Matroska TrackEntry the demuxer keeps: enough
+// to select the audio track and wire its decoder.
 type trackEntry struct {
-	number      uint64
-	trackType   uint64
-	codecID     string
-	codecName   string
-	codecPriv   []byte
-	rate        int
-	channels    int
-	bitDepth    int
-	codecDelay  int64
-	seekPreRoll int64
-	def         bool
+	number    uint64
+	trackType uint64
+	codecID   string
+	codecName string // trimmed codecID prefix, for diagnostics
+	codecPriv []byte
+	rate      int // 8000 unless the Audio element states one
+	channels  int // 1 unless the Audio element states one
+	bitDepth  int
+	// rateStated and channelsStated say the file wrote the two above rather
+	// than leaving them to the format's defaults.
+	rateStated     bool
+	channelsStated bool
+	codecDelay     int64 // nanoseconds
+	seekPreRoll    int64 // nanoseconds
+	def            bool
+	enabled        bool
 }
 
+// codecSetup is the result of resolving a TrackEntry to a wired codec: the
+// container.Track fields plus the state per-frame durations need.
 type codecSetup struct {
 	id     codec.ID
 	config []byte
@@ -36,9 +46,14 @@ type codecSetup struct {
 	vorbisModeBits   int
 	haveVorbis       bool
 
+	// warning is a note the resolving demuxer records once the track is
+	// selected, for a limitation knowable from the codec config alone (an
+	// explicitly signalled HE-AAC band limit). Empty for a clean track.
 	warning string
 }
 
+// mkvCodecID maps a Matroska CodecID to a waxflow codec.ID, or "" for one this
+// build does not decode; track selection names those by codecName.
 func mkvCodecID(codecID string) codec.ID {
 	switch {
 	case codecID == "A_OPUS":
@@ -51,6 +66,8 @@ func mkvCodecID(codecID string) codec.ID {
 		return codec.AACLC
 	case hasPrefix(codecID, "A_PCM/"):
 		return codec.PCM
+	case codecID == "A_MPEG/L3":
+		return codec.MP3
 	default:
 		return ""
 	}
@@ -58,6 +75,9 @@ func mkvCodecID(codecID string) codec.ID {
 
 func hasPrefix(s, p string) bool { return len(s) >= len(p) && s[:len(p)] == p }
 
+// resolveCodec builds the codec setup for an audio TrackEntry with one of the
+// six wired codecs. The container's CodecPrivate is translated to the
+// Track.CodecConfig the matching decoder parses.
 func resolveCodec(t *trackEntry) (codecSetup, error) {
 	switch mkvCodecID(t.codecID) {
 	case codec.Opus:
@@ -70,11 +90,23 @@ func resolveCodec(t *trackEntry) (codecSetup, error) {
 		return setupAAC(t)
 	case codec.PCM:
 		return setupPCM(t)
+	case codec.MP3:
+		return setupMP3(t), nil
 	default:
-		return codecSetup{}, malformed("codec %q is not one this build decodes", t.codecID)
+		return codecSetup{}, unsupported("codec %q is not one this build decodes", t.codecID)
 	}
 }
 
+// setupMP3 wires an MPEG audio Layer III track from the Audio element. It has
+// no CodecPrivate: each frame states its own rate and channel mode, so the
+// first frame's header has the last word (selectTrack). The format is the
+// decoder's output, which is floating point whatever BitDepth says.
+func setupMP3(t *trackEntry) codecSetup {
+	return codecSetup{id: codec.MP3, fmt: mp3.Header{Rate: t.rate, Channels: t.channels}.PCMFormat()}
+}
+
+// setupOpus wires an Opus track: CodecPrivate is the OpusHead the decoder and
+// the Ogg mapping both parse, passed through unchanged.
 func setupOpus(t *trackEntry) (codecSetup, error) {
 	cfg, err := opus.ParseOpusHead(t.codecPriv)
 	if err != nil {
@@ -83,6 +115,9 @@ func setupOpus(t *trackEntry) (codecSetup, error) {
 	return codecSetup{id: codec.Opus, config: t.codecPriv, fmt: cfg.Format()}, nil
 }
 
+// setupVorbis wires a Vorbis track: CodecPrivate is the Xiph-laced trio of
+// header packets, the exact blob PackHeaders produces, so it is the codec
+// config directly. The parsed config also drives per-packet durations.
 func setupVorbis(t *trackEntry) (codecSetup, error) {
 	cfg, err := vorbis.ParseConfig(t.codecPriv)
 	if err != nil {
@@ -98,6 +133,8 @@ func setupVorbis(t *trackEntry) (codecSetup, error) {
 	}, nil
 }
 
+// setupFLAC wires a FLAC track: CodecPrivate is the native fLaC header, from
+// which the 34-byte STREAMINFO the decoder needs is extracted.
 func setupFLAC(t *trackEntry) (codecSetup, error) {
 	si, err := flacStreamInfo(t.codecPriv)
 	if err != nil {
@@ -110,6 +147,9 @@ func setupFLAC(t *trackEntry) (codecSetup, error) {
 	return codecSetup{id: codec.FLAC, config: si, fmt: parsed.PCMFormat()}, nil
 }
 
+// setupAAC wires an AAC-LC track: CodecPrivate is the AudioSpecificConfig the
+// decoder parses. The ASC is authoritative for rate and channels; the Audio
+// element's channel count fills in only when the ASC left it implicit.
 func setupAAC(t *trackEntry) (codecSetup, error) {
 	if len(t.codecPriv) == 0 {
 		return codecSetup{}, malformed("AAC track has no CodecPrivate (AudioSpecificConfig)")
@@ -118,6 +158,12 @@ func setupAAC(t *trackEntry) (codecSetup, error) {
 	if err != nil {
 		return codecSetup{}, err
 	}
+	// ParseASC leaves Channels 0 for an in-band PCE, whose element order the
+	// decoder cannot know. Fill from the Audio element only up to stereo, the
+	// two shapes where every element order agrees; past that Format refuses,
+	// so a PCE track the container claims is multichannel is rejected by name
+	// rather than decoded into the wrong speakers. A stated configuration
+	// (1-6) carries its own count and layout and needs no fill-in.
 	if cfg.Channels == 0 && t.channels >= 1 && t.channels <= 2 {
 		cfg.Channels = t.channels
 	}
@@ -126,14 +172,17 @@ func setupAAC(t *trackEntry) (codecSetup, error) {
 		return codecSetup{}, err
 	}
 	return codecSetup{
-		id:             codec.AACLC,
+		id:             aac.TrackID(cfg),
 		config:         t.codecPriv,
 		fmt:            f,
-		aacFrameLength: cfg.FrameLength,
+		aacFrameLength: cfg.OutputSamplesPerAU(),
 		warning:        cfg.SBRWarning(),
 	}, nil
 }
 
+// preRoll is the sample count a seek should land before its target so an
+// overlap-add decoder has rebuilt its inter-frame state by the first delivered
+// sample. FLAC and PCM carry no such state and need none.
 func (s codecSetup) preRoll() int64 {
 	switch s.id {
 	case codec.Opus:
@@ -143,11 +192,41 @@ func (s codecSetup) preRoll() int64 {
 			return int64(s.vorbisCfg.LongBlock())
 		}
 	case codec.AACLC:
-		return 1024
+		return 1024 // one IMDCT frame of overlap history
+	case codec.HEAAC:
+		return aac.HESeekPreroll
+	case codec.MP3:
+		return mp3SeekPreroll
 	}
 	return 0
 }
 
+const (
+	// mp3SeekPreroll is three frames of the longest MPEG audio frame (1152
+	// samples), for the filterbank's IMDCT overlap and synthesis window. The
+	// bit reservoir is counted in bytes, which mp3Backoff covers.
+	mp3SeekPreroll = 3 * 1152
+	// mp3ReservoirBytes is the most main data a frame may take from the ones
+	// before it (511 bytes) plus container/mpa's 64-byte margin.
+	mp3ReservoirBytes = 511 + 64
+	// mp3BackoffClusters bounds mp3Backoff, so a file of tiny clusters cannot
+	// make a seek walk back to the start.
+	mp3BackoffClusters = 128
+)
+
+// mp3FrameOverhead is what one frame of f spends ahead of its main data: the
+// header, a CRC assumed present, and the side info, which is largest for
+// MPEG-1 (32 kHz and up) stereo.
+func mp3FrameOverhead(f audio.Format) int64 {
+	h := mp3.Header{Channels: f.Channels, Version: mp3.MPEG2}
+	if f.Rate >= 32000 {
+		h.Version = mp3.MPEG1
+	}
+	return int64(mp3.HeaderLen + 2 + h.SideInfoLen())
+}
+
+// setupPCM wires a raw-PCM track from the CodecID (endianness and encoding)
+// and the Audio element (rate, channels, bit depth).
 func setupPCM(t *trackEntry) (codecSetup, error) {
 	var enc pcm.Encoding
 	switch t.codecID {
@@ -158,7 +237,7 @@ func setupPCM(t *trackEntry) (codecSetup, error) {
 	case "A_PCM/FLOAT/IEEE":
 		enc = pcm.Float
 	default:
-		return codecSetup{}, malformed("unsupported PCM flavor %q", t.codecID)
+		return codecSetup{}, unsupported("unsupported PCM flavor %q", t.codecID)
 	}
 	if t.bitDepth == 0 {
 		return codecSetup{}, malformed("PCM track has no BitDepth")
@@ -166,10 +245,17 @@ func setupPCM(t *trackEntry) (codecSetup, error) {
 	c := pcm.Config{Encoding: enc, Bits: t.bitDepth, BigEndian: t.codecID == "A_PCM/INT/BIG"}
 	cfgBytes, err := c.MarshalBinary()
 	if err != nil {
-		return codecSetup{}, waxerr.Wrap(waxerr.CodeUnsupportedFormat, "mka: unusable PCM config", err)
+		// The depth came out of the file's Audio element, so the code follows
+		// the reason: a depth this build does not carry is unsupported, and a
+		// depth no PCM stream may state is damage.
+		return codecSetup{}, waxerr.Annotate("mka: unusable PCM config", err)
 	}
-	if t.channels < 1 || t.channels > audio.MaxChannels {
+	if t.channels < 1 {
 		return codecSetup{}, malformed("PCM track with %d channels", t.channels)
+	}
+	if t.channels > audio.MaxChannels {
+		return codecSetup{}, unsupported("PCM track with %d channels; this build mixes at most %d",
+			t.channels, audio.MaxChannels)
 	}
 	f := c.PCMFormat(t.rate, t.channels, audio.DefaultLayout(t.channels))
 	return codecSetup{
@@ -180,14 +266,19 @@ func setupPCM(t *trackEntry) (codecSetup, error) {
 	}, nil
 }
 
+// flacStreamInfo extracts the 34-byte STREAMINFO body from a Matroska A_FLAC
+// CodecPrivate. The canonical form is the native "fLaC" magic followed by the
+// STREAMINFO metadata block; a bare 34-byte body from a terse muxer is
+// tolerated.
 func flacStreamInfo(priv []byte) ([]byte, error) {
 	b := priv
 	if len(b) >= 4 && string(b[:4]) == "fLaC" {
 		b = b[4:]
 	}
 	if len(b) == flac.StreamInfoLen {
-		return append([]byte(nil), b...), nil
+		return append([]byte(nil), b...), nil // bare STREAMINFO body
 	}
+	// Metadata block: a 1-byte type/flags header, a 24-bit length, then body.
 	if len(b) < 4 {
 		return nil, malformed("FLAC CodecPrivate of %d bytes too short", len(priv))
 	}
@@ -201,6 +292,14 @@ func flacStreamInfo(priv []byte) ([]byte, error) {
 	return append([]byte(nil), b[4:4+length]...), nil
 }
 
+// frameSamples returns one codec frame's output length in samples, in the
+// codec's decode timeline, from the frame's header. It drives per-packet
+// PTS/Dur and the walk's raw total, once per frame in stream order as each
+// block is timed (timeBlock); Vorbis carries state across the call, which is
+// why that order matters, and a seek restart resets it (resetReading). A
+// frame it cannot measure returns 0 rather than failing: only Opus (the
+// gapless codec) needs an exact answer, and the others' durations are
+// informational.
 func (d *Demuxer) frameSamples(data []byte) int64 {
 	switch d.setup.id {
 	case codec.Opus:
@@ -209,7 +308,9 @@ func (d *Demuxer) frameSamples(data []byte) int64 {
 			return 0
 		}
 		return int64(n)
-	case codec.AACLC:
+	case codec.AACLC, codec.HEAAC:
+		// The ASC's per-AU output length: the frame length (1024, or 960
+		// with the short-frame flag), doubled when SBR decode is active.
 		if d.setup.aacFrameLength > 0 {
 			return int64(d.setup.aacFrameLength)
 		}
@@ -225,6 +326,12 @@ func (d *Demuxer) frameSamples(data []byte) int64 {
 			return 0
 		}
 		return int64(fi.BlockSize)
+	case codec.MP3:
+		h, err := mp3.ParseHeader(data)
+		if err != nil {
+			return 0
+		}
+		return int64(h.SamplesPerFrame())
 	case codec.Vorbis:
 		if !d.setup.haveVorbis {
 			return 0
@@ -242,4 +349,18 @@ func (d *Demuxer) frameSamples(data []byte) int64 {
 	default:
 		return 0
 	}
+}
+
+// rank orders tracks for selection: one the file marks usable (FlagEnabled)
+// ahead of one it does not, then a default track (FlagDefault) ahead of one
+// that is not. The first of equals wins.
+func (t *trackEntry) rank() int {
+	r := 0
+	if t.enabled {
+		r += 2
+	}
+	if t.def {
+		r++
+	}
+	return r
 }

@@ -1,61 +1,85 @@
 package opus
 
+// SILK float-analysis primitives, ported from libopus silk/float/:
+// SigProc_FLP.h, energy_FLP.c, inner_product_FLP.c, scale_vector_FLP.c,
+// scale_copy_vector_FLP.c, sort_FLP.c, bwexpander_FLP.c,
+// apply_sine_window_FLP.c, autocorrelation_FLP.c, schur_FLP.c, k2a_FLP.c,
+// LPC_inv_pred_gain_FLP.c, LPC_analysis_filter_FLP.c,
+// warped_autocorrelation_FLP.c, and burg_modified_FLP.c.
+// silk_float is float32; accumulators the reference declares double stay
+// float64.
+
 import "math"
 
+// silkFloat2Int rounds to nearest like the reference's lrintf under the
+// default rounding mode (silk_float2int).
 func silkFloat2Int(x float32) int32 {
 	return int32(math.RoundToEven(float64(x)))
 }
 
+// silkFloat2ShortArray converts and saturates to int16 (silk_float2short_array).
 func silkFloat2ShortArray(out []int16, in []float32, length int) {
-	for k := 0; k < length; k++ {
+	for k := range length {
 		out[k] = int16(silkSAT16(silkFloat2Int(in[k])))
 	}
 }
 
+// silkShort2FloatArray widens int16 samples to float32 (silk_short2float_array).
 func silkShort2FloatArray(out []float32, in []int16, length int) {
-	for k := 0; k < length; k++ {
+	for k := range length {
 		out[k] = float32(in[k])
 	}
 }
 
+// silkSigmoid is 1/(1+exp(-x)) (silk_sigmoid).
 func silkSigmoid(x float32) float32 {
 	return float32(1.0 / (1.0 + math.Exp(-float64(x))))
 }
 
+// silkLog2F is log2 through log10, matching the reference's constant
+// (silk_log2).
 func silkLog2F(x float64) float32 {
 	return float32(3.32192809488736 * math.Log10(x))
 }
 
+// silkEnergyFLP is the sum of squares with a float64 accumulator
+// (silk_energy_FLP).
 func silkEnergyFLP(data []float32, dataSize int) float64 {
 	var result float64
-	for i := 0; i < dataSize; i++ {
+	for i := range dataSize {
 		result += float64(data[i]) * float64(data[i])
 	}
 	return result
 }
 
+// silkInnerProductFLP is the inner product with a float64 accumulator
+// (silk_inner_product_FLP_c).
 func silkInnerProductFLP(data1, data2 []float32, dataSize int) float64 {
 	var result float64
-	for i := 0; i < dataSize; i++ {
+	for i := range dataSize {
 		result += float64(data1[i]) * float64(data2[i])
 	}
 	return result
 }
 
+// silkScaleVectorFLP multiplies a vector by a constant (silk_scale_vector_FLP).
 func silkScaleVectorFLP(data []float32, gain float32, dataSize int) {
-	for i := 0; i < dataSize; i++ {
+	for i := range dataSize {
 		data[i] *= gain
 	}
 }
 
+// silkScaleCopyVectorFLP copies with a gain (silk_scale_copy_vector_FLP).
 func silkScaleCopyVectorFLP(dataOut, dataIn []float32, gain float32, dataSize int) {
-	for i := 0; i < dataSize; i++ {
+	for i := range dataSize {
 		dataOut[i] = gain * dataIn[i]
 	}
 }
 
+// silkInsertionSortDecreasingFLP sorts a decreasing, tracking indices, with
+// only the first K positions guaranteed (silk_insertion_sort_decreasing_FLP).
 func silkInsertionSortDecreasingFLP(a []float32, idx []int, L, K int) {
-	for i := 0; i < K; i++ {
+	for i := range K {
 		idx[i] = i
 	}
 	for i := 1; i < K; i++ {
@@ -82,6 +106,7 @@ func silkInsertionSortDecreasingFLP(a []float32, idx []int, L, K int) {
 	}
 }
 
+// silkBWExpanderFLP chirps an AR filter (silk_bwexpander_FLP).
 func silkBWExpanderFLP(ar []float32, d int, chirp float32) {
 	cfac := chirp
 	for i := 0; i < d-1; i++ {
@@ -91,6 +116,8 @@ func silkBWExpanderFLP(ar []float32, d int, chirp float32) {
 	ar[d-1] *= cfac
 }
 
+// silkApplySineWindowFLP applies a sine window: type 1 rises 0..pi/2, type 2
+// falls pi/2..pi (silk_apply_sine_window_FLP). Length must be a multiple of 4.
 func silkApplySineWindowFLP(pxWin, px []float32, winType, length int) {
 	freq := float32(math.Pi) / float32(length+1)
 	c := 2.0 - freq*freq
@@ -112,6 +139,7 @@ func silkApplySineWindowFLP(pxWin, px []float32, winType, length int) {
 	}
 }
 
+// silkAutocorrelationFLP computes autocorrelation taps (silk_autocorrelation_FLP).
 func silkAutocorrelationFLP(results []float32, inputData []float32, inputDataSize, correlationCount int) {
 	if correlationCount > inputDataSize {
 		correlationCount = inputDataSize
@@ -121,13 +149,15 @@ func silkAutocorrelationFLP(results []float32, inputData []float32, inputDataSiz
 	}
 }
 
+// silkSchurFLP computes reflection coefficients from autocorrelations and
+// returns the residual energy (silk_schur_FLP).
 func silkSchurFLP(reflCoef []float32, autoCorr []float32, order int) float32 {
 	var C [silkMaxOrderLPC + 1][2]float64
 	for k := 0; k <= order; k++ {
 		C[k][0] = float64(autoCorr[k])
 		C[k][1] = float64(autoCorr[k])
 	}
-	for k := 0; k < order; k++ {
+	for k := range order {
 		den := C[0][1]
 		if den < 1e-9 {
 			den = 1e-9
@@ -144,8 +174,10 @@ func silkSchurFLP(reflCoef []float32, autoCorr []float32, order int) float32 {
 	return float32(C[0][1])
 }
 
+// silkK2AFLP converts reflection coefficients to prediction coefficients
+// (silk_k2a_FLP).
 func silkK2AFLP(A []float32, rc []float32, order int) {
-	for k := 0; k < order; k++ {
+	for k := range order {
 		rck := rc[k]
 		for n := 0; n < (k+1)>>1; n++ {
 			tmp1 := A[n]
@@ -157,52 +189,28 @@ func silkK2AFLP(A []float32, rc []float32, order int) {
 	}
 }
 
-func silkLPCInversePredGainFLP(A []float32, order int) float32 {
-	var atmp [silkMaxOrderLPC]float32
-	copy(atmp[:order], A[:order])
-	invGain := 1.0
-	for k := order - 1; k > 0; k-- {
-		rc := -float64(atmp[k])
-		rcMult1 := 1.0 - rc*rc
-		invGain *= rcMult1
-		if invGain*maxPredictionPowerGain < 1.0 {
-			return 0.0
-		}
-		rcMult2 := 1.0 / rcMult1
-		for n := 0; n < (k+1)>>1; n++ {
-			tmp1 := float64(atmp[n])
-			tmp2 := float64(atmp[k-n-1])
-			atmp[n] = float32((tmp1 - tmp2*rc) * rcMult2)
-			atmp[k-n-1] = float32((tmp2 - tmp1*rc) * rcMult2)
-		}
-	}
-	rc := -float64(atmp[0])
-	rcMult1 := 1.0 - rc*rc
-	invGain *= rcMult1
-	if invGain*maxPredictionPowerGain < 1.0 {
-		return 0.0
-	}
-	return float32(invGain)
-}
-
+// silkLPCAnalysisFilterFLP runs the zero-state whitening filter; the first
+// order output samples are zeroed (silk_LPC_analysis_filter_FLP).
 func silkLPCAnalysisFilterFLP(rLPC []float32, predCoef []float32, s []float32, length, order int) {
 	for ix := order; ix < length; ix++ {
 		var lpcPred float32
-		for j := 0; j < order; j++ {
+		for j := range order {
 			lpcPred += s[ix-1-j] * predCoef[j]
 		}
 		rLPC[ix] = s[ix] - lpcPred
 	}
-	for i := 0; i < order; i++ {
+	for i := range order {
 		rLPC[i] = 0
 	}
 }
 
+// silkWarpedAutocorrelationFLP computes autocorrelations on a warped
+// frequency axis (silk_warped_autocorrelation_FLP).
 func silkWarpedAutocorrelationFLP(corr []float32, input []float32, warping float32, length, order int) {
 	var state [maxShapeLPCOrder + 1]float64
 	var C [maxShapeLPCOrder + 1]float64
 	w := float64(warping)
-	for n := 0; n < length; n++ {
+	for n := range length {
 		tmp1 := float64(input[n])
 		for i := 0; i < order; i += 2 {
 			tmp2 := state[i] + w*state[i+1] - w*tmp1
@@ -220,13 +228,16 @@ func silkWarpedAutocorrelationFLP(corr []float32, input []float32, warping float
 	}
 }
 
+// silkBurgModifiedFLP computes prediction coefficients with Burg's method,
+// bounded by a minimum inverse prediction gain, and returns the residual
+// energy (silk_burg_modified_FLP).
 func silkBurgModifiedFLP(A []float32, x []float32, minInvGain float32, subfrLength, nbSubfr, D int) float32 {
 	var cFirstRow, cLastRow [silkMaxOrderLPC]float64
 	var cAf, cAb [silkMaxOrderLPC + 1]float64
 	var af [silkMaxOrderLPC]float64
 
 	c0 := silkEnergyFLP(x, nbSubfr*subfrLength)
-	for s := 0; s < nbSubfr; s++ {
+	for s := range nbSubfr {
 		xPtr := x[s*subfrLength:]
 		for n := 1; n < D+1; n++ {
 			cFirstRow[n-1] += silkInnerProductFLP(xPtr, xPtr[n:], subfrLength-n)
@@ -238,12 +249,12 @@ func silkBurgModifiedFLP(A []float32, x []float32, minInvGain float32, subfrLeng
 	cAf[0] = cAb[0]
 	invGain := 1.0
 	reachedMaxGain := false
-	for n := 0; n < D; n++ {
-		for s := 0; s < nbSubfr; s++ {
+	for n := range D {
+		for s := range nbSubfr {
 			xPtr := x[s*subfrLength:]
 			tmp1 := float64(xPtr[n])
 			tmp2 := float64(xPtr[subfrLength-n-1])
-			for k := 0; k < n; k++ {
+			for k := range n {
 				cFirstRow[k] -= float64(xPtr[n]) * float64(xPtr[n-k-1])
 				cLastRow[k] -= float64(xPtr[subfrLength-n-1]) * float64(xPtr[subfrLength-n+k])
 				atmp := af[k]
@@ -257,7 +268,7 @@ func silkBurgModifiedFLP(A []float32, x []float32, minInvGain float32, subfrLeng
 		}
 		tmp1 := cFirstRow[n]
 		tmp2 := cLastRow[n]
-		for k := 0; k < n; k++ {
+		for k := range n {
 			atmp := af[k]
 			tmp1 += cLastRow[n-k-1] * atmp
 			tmp2 += cFirstRow[n-k-1] * atmp
@@ -268,7 +279,7 @@ func silkBurgModifiedFLP(A []float32, x []float32, minInvGain float32, subfrLeng
 		num := cAb[n+1]
 		nrgB := cAb[0]
 		nrgF := cAf[0]
-		for k := 0; k < n; k++ {
+		for k := range n {
 			atmp := af[k]
 			num += cAb[n-k] * atmp
 			nrgB += cAb[k+1] * atmp
@@ -279,6 +290,8 @@ func silkBurgModifiedFLP(A []float32, x []float32, minInvGain float32, subfrLeng
 
 		tmp1 = invGain * (1.0 - rc*rc)
 		if tmp1 <= float64(minInvGain) {
+			// Set the reflection coefficient to hit the max prediction gain
+			// exactly.
 			rc = math.Sqrt(1.0 - float64(minInvGain)/invGain)
 			if num > 0 {
 				rc = -rc
@@ -313,17 +326,17 @@ func silkBurgModifiedFLP(A []float32, x []float32, minInvGain float32, subfrLeng
 
 	var nrgF float64
 	if reachedMaxGain {
-		for k := 0; k < D; k++ {
+		for k := range D {
 			A[k] = float32(-af[k])
 		}
-		for s := 0; s < nbSubfr; s++ {
+		for s := range nbSubfr {
 			c0 -= silkEnergyFLP(x[s*subfrLength:], D)
 		}
 		nrgF = c0 * invGain
 	} else {
 		nrgF = cAf[0]
 		tmp1 := 1.0
-		for k := 0; k < D; k++ {
+		for k := range D {
 			atmp := af[k]
 			nrgF += cAf[k+1] * atmp
 			tmp1 += atmp * atmp

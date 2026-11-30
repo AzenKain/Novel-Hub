@@ -9,32 +9,48 @@ import (
 	"novelhub/pkg/waxflow/codec"
 	"novelhub/pkg/waxflow/codec/pcm"
 	"novelhub/pkg/waxflow/container"
+	"novelhub/pkg/waxflow/internal/muxseek"
 	"novelhub/pkg/waxflow/waxerr"
 )
 
 var _ container.Muxer = (*Muxer)(nil)
 
+// MuxerVersion is this muxer's term in the ADR-0004 cache key. Bump it for a
+// change to what gets written around unchanged encoded packets, which no
+// encoder or DSP version can notice.
+const MuxerVersion = "riff-mux-1"
+
 // MuxerOptions configures writing.
 type MuxerOptions struct {
+	// SizeLimit overrides RIFF's 32-bit size ceiling (default
+	// 0xFFFFFFFF). Above it the muxer writes RF64. Tests shrink it to
+	// exercise the RF64 path without 4 GiB files.
 	SizeLimit int64
 }
 
-// Muxer writes one PCM track as a WAV file.
+// Muxer writes one PCM track as a WAV file. NeedsSeek reports false: a
+// plain io.Writer receives a compliant stream (RIFF with streaming-size
+// placeholders when the length is unknown, RF64 when a known length
+// projects past the RIFF limit). A destination that can seek upgrades the
+// result:
+// headers are back-patched with exact sizes at End, including a
+// RIFF-to-RF64 rewrite when the output turned out to cross the limit
+// (the 28-byte JUNK reservation becomes the ds64 chunk).
 type Muxer struct {
 	w     io.Writer
-	ws    io.WriteSeeker
+	patch muxseek.Patcher
 	limit int64
 
 	cfg        pcm.Config
 	fmt        audio.Format
 	frameBytes int
-	projected  int64
+	projected  int64 // projected data bytes from Track.Samples, -1 unknown
 
 	rf64    bool
-	off     int64
-	junkOff int64
-	factOff int64
-	dataOff int64
+	off     int64 // bytes written so far
+	junkOff int64 // offset of the JUNK/ds64 chunk header, 0 if absent
+	factOff int64 // offset of the fact chunk payload, 0 if absent
+	dataOff int64 // offset of the data chunk header
 
 	frames int64
 	began  bool
@@ -44,9 +60,6 @@ type Muxer struct {
 // NewMuxer returns a WAV muxer writing to w.
 func NewMuxer(w io.Writer, opts *MuxerOptions) *Muxer {
 	m := &Muxer{w: w, limit: size32Unknown}
-	if ws, ok := w.(io.WriteSeeker); ok {
-		m.ws = ws
-	}
 	if opts != nil && opts.SizeLimit > 0 {
 		m.limit = opts.SizeLimit
 	}
@@ -59,17 +72,18 @@ func (m *Muxer) NeedsSeek() bool { return false }
 // Begin validates the track and writes headers.
 func (m *Muxer) Begin(tracks []container.Track) error {
 	if m.began {
-		return waxerr.New(waxerr.CodeInternal, "riff: Begin called twice")
+		return waxerr.New(waxerr.CodeInternal, "wav: Begin called twice")
 	}
+	m.patch = muxseek.New(m.w, "wav")
 	if len(tracks) != 1 {
-		return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf("riff: muxers are single-track, got %d", len(tracks)))
+		return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf("wav: muxers are single-track, got %d", len(tracks)))
 	}
 	t := tracks[0]
 	if t.Codec != codec.PCM {
-		return waxerr.New(waxerr.CodeUnsupportedFormat, fmt.Sprintf("riff: cannot mux codec %q (WAV holds PCM)", t.Codec))
+		return waxerr.New(waxerr.CodeUnsupportedFormat, fmt.Sprintf("wav: cannot mux codec %q (WAV holds PCM)", t.Codec))
 	}
 	if t.Delay != 0 || t.Padding != 0 {
-		return waxerr.New(waxerr.CodeUnsupportedFormat, "riff: WAV cannot signal gapless trims")
+		return waxerr.New(waxerr.CodeUnsupportedFormat, "wav: WAV cannot signal gapless trims")
 	}
 	cfg, err := pcm.ParseConfig(t.CodecConfig)
 	if err != nil {
@@ -81,8 +95,10 @@ func (m *Muxer) Begin(tracks []container.Track) error {
 	if err := t.Fmt.Valid(); err != nil {
 		return err
 	}
-	if t.Fmt.Rate > size32Unknown {
-		return waxerr.New(waxerr.CodeUnsupportedFormat, fmt.Sprintf("riff: rate %d does not fit WAV", t.Fmt.Rate))
+	// Compared as an int64: size32Unknown is 2^32-1 and Rate is an int, which
+	// is 32 bits on a 32-bit build, where the untyped constant does not fit.
+	if int64(t.Fmt.Rate) > size32Unknown {
+		return waxerr.New(waxerr.CodeUnsupportedFormat, fmt.Sprintf("wav: rate %d does not fit WAV", t.Fmt.Rate))
 	}
 	m.cfg = cfg
 	m.fmt = t.Fmt
@@ -90,12 +106,19 @@ func (m *Muxer) Begin(tracks []container.Track) error {
 
 	m.projected = -1
 	if t.Samples >= 0 {
+		// The projection arithmetic below must not overflow int64: our
+		// demuxers cap Samples at the source file size, but Track is
+		// public API, so a nonsense length fails closed instead of
+		// wrapping negative and skipping the RF64 upgrade. 4096 covers
+		// every header shape plus the pad byte with room to spare.
 		if t.Samples > (math.MaxInt64-4096)/int64(m.frameBytes) {
 			return waxerr.New(waxerr.CodeUnsupportedFormat,
-				fmt.Sprintf("riff: track length %d samples overflows the size projection", t.Samples))
+				fmt.Sprintf("wav: track length %d samples overflows the size projection", t.Samples))
 		}
 		m.projected = t.Samples * int64(m.frameBytes)
 	}
+	// Auto-select RF64 when a known length projects past the RIFF limit.
+	// The projection includes the ds64 region, the worst-case header.
 	if m.projected >= 0 {
 		projRiff := m.projected + m.projected&1 + m.headerOverhead(true) - 8
 		m.rf64 = projRiff > m.limit || m.projected > m.limit
@@ -105,9 +128,15 @@ func (m *Muxer) Begin(tracks []container.Track) error {
 	return m.writeHeaders()
 }
 
+// checkWireConfig rejects wire encodings WAV cannot hold.
 func (m *Muxer) checkWireConfig(cfg pcm.Config) error {
 	bad := func(msg string) error {
-		return waxerr.New(waxerr.CodeUnsupportedFormat, "riff: "+msg)
+		return waxerr.New(waxerr.CodeUnsupportedFormat, "wav: "+msg)
+	}
+	if cfg.Order != nil {
+		// A decode-side mapping: the packets are in the file's order and the
+		// header would claim the mask's, so a copy must not write them.
+		return bad("a permuted channel order cannot be copied; decode it instead")
 	}
 	if cfg.BigEndian {
 		return bad("WAV is little-endian")
@@ -131,6 +160,9 @@ func (m *Muxer) writeHeaders() error {
 	if m.rf64 {
 		hdrID = idRF64
 	}
+	// Seekable output gets patched at End; unseekable output with a known
+	// length carries exact sizes up front (verified at End), and unknown
+	// lengths use the streaming placeholder convention.
 	riffSize := uint32(size32Unknown)
 	if !m.rf64 && m.projected >= 0 {
 		riffSize = clamp32(m.projected + m.projected&1 + m.headerOverhead(m.hasDS64Region()) - 8)
@@ -139,6 +171,9 @@ func (m *Muxer) writeHeaders() error {
 		return err
 	}
 
+	// The 28-byte region after the header is the ds64 chunk in RF64
+	// output, and a JUNK reservation when a seekable RIFF might still
+	// need rewriting to RF64 at End.
 	if m.rf64 {
 		m.junkOff = m.off
 		proj := uint64(0)
@@ -150,7 +185,7 @@ func (m *Muxer) writeHeaders() error {
 			u64(riffProj), u64(proj), u64(uint64(projFrames(m.projected, m.frameBytes))), u32(0)); err != nil {
 			return err
 		}
-	} else if m.ws != nil {
+	} else if m.patch.Seekable() {
 		m.junkOff = m.off
 		if err := m.write([]byte(idJUNK), u32(ds64Payload), make([]byte, ds64Payload)); err != nil {
 			return err
@@ -183,10 +218,16 @@ func (m *Muxer) writeHeaders() error {
 	return m.write([]byte(idData), u32(dataSize))
 }
 
-func (m *Muxer) hasDS64Region() bool { return m.rf64 || m.ws != nil }
+// hasDS64Region reports whether the output carries the 28-byte ds64/JUNK
+// region: always for RF64, and on seekable writers as the reservation for
+// a possible RIFF-to-RF64 rewrite.
+func (m *Muxer) hasDS64Region() bool { return m.rf64 || m.patch.Seekable() }
 
+// headerOverhead is the byte count of everything before the data payload
+// plus the data chunk header. It only depends on the wire config and the
+// ds64 region decision, so Begin can use it before writing.
 func (m *Muxer) headerOverhead(withDS64 bool) int64 {
-	n := int64(12 + 8)
+	n := int64(12 + 8) // RIFF header + data chunk header
 	if withDS64 {
 		n += 8 + ds64Payload
 	}
@@ -197,6 +238,9 @@ func (m *Muxer) headerOverhead(withDS64 bool) int64 {
 	return n
 }
 
+// extensible reports whether the fmt chunk needs WAVE_FORMAT_EXTENSIBLE:
+// more than two channels, partial valid bits, or a layout that is not the
+// conventional guess for the channel count.
 func (m *Muxer) extensible() bool {
 	return m.fmt.Channels > 2 ||
 		m.cfg.ValidBits != 0 ||
@@ -222,7 +266,7 @@ func (m *Muxer) writeFmt() error {
 	}
 	byteRate := int64(m.fmt.Rate) * int64(m.frameBytes)
 	if byteRate > size32Unknown {
-		return waxerr.New(waxerr.CodeUnsupportedFormat, "riff: byte rate does not fit WAV")
+		return waxerr.New(waxerr.CodeUnsupportedFormat, "wav: byte rate does not fit WAV")
 	}
 	parts := [][]byte{
 		[]byte(idFmt), u32(uint32(m.fmtPayloadSize())),
@@ -247,13 +291,13 @@ func (m *Muxer) writeFmt() error {
 // WritePacket appends raw interleaved PCM bytes.
 func (m *Muxer) WritePacket(pkt container.Packet) error {
 	if !m.began || m.ended {
-		return waxerr.New(waxerr.CodeInternal, "riff: WritePacket outside Begin/End")
+		return waxerr.New(waxerr.CodeInternal, "wav: WritePacket outside Begin/End")
 	}
 	if pkt.Track != 0 {
-		return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf("riff: no track %d", pkt.Track))
+		return waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf("wav: no track %d", pkt.Track))
 	}
 	if len(pkt.Data)%m.frameBytes != 0 {
-		return waxerr.New(waxerr.CodeInternal, "riff: packet is not whole frames")
+		return waxerr.New(waxerr.CodeInternal, "wav: packet is not whole frames")
 	}
 	if err := m.write(pkt.Data); err != nil {
 		return err
@@ -262,18 +306,21 @@ func (m *Muxer) WritePacket(pkt container.Packet) error {
 	return nil
 }
 
-// End finalizes sizes.
+// End finalizes sizes. With a seekable writer the headers are back-patched
+// exactly, upgrading RIFF to RF64 if the output crossed the limit; with a
+// plain writer the streaming placeholders stand, and a known-length
+// projection that the actual stream missed is an error.
 func (m *Muxer) End(trailer codec.Trailer) error {
 	if !m.began || m.ended {
-		return waxerr.New(waxerr.CodeInternal, "riff: End outside Begin")
+		return waxerr.New(waxerr.CodeInternal, "wav: End outside Begin")
 	}
 	m.ended = true
 	if trailer.Delay != 0 || trailer.Padding != 0 {
-		return waxerr.New(waxerr.CodeUnsupportedFormat, "riff: WAV cannot signal gapless trims")
+		return waxerr.New(waxerr.CodeUnsupportedFormat, "wav: WAV cannot signal gapless trims")
 	}
 	if trailer.Samples >= 0 && trailer.Samples != m.frames {
 		return waxerr.New(waxerr.CodeInternal,
-			fmt.Sprintf("riff: trailer says %d samples, wrote %d", trailer.Samples, m.frames))
+			fmt.Sprintf("wav: trailer says %d samples, wrote %d", trailer.Samples, m.frames))
 	}
 	dataBytes := m.frames * int64(m.frameBytes)
 	if dataBytes%2 == 1 {
@@ -283,54 +330,54 @@ func (m *Muxer) End(trailer codec.Trailer) error {
 	}
 	riffBytes := m.off - 8
 
-	if m.ws == nil {
+	if !m.patch.Seekable() {
 		if m.projected >= 0 && dataBytes != m.projected {
 			return waxerr.New(waxerr.CodeInternal,
-				fmt.Sprintf("riff: headers projected %d data bytes, wrote %d (unseekable output)", m.projected, dataBytes))
+				fmt.Sprintf("wav: headers projected %d data bytes, wrote %d (unseekable output)", m.projected, dataBytes))
 		}
 		if !m.rf64 && riffBytes > m.limit {
-			return waxerr.New(waxerr.CodeInternal, "riff: output crossed the RIFF size limit on an unseekable writer")
+			return waxerr.New(waxerr.CodeInternal, "wav: output crossed the RIFF size limit on an unseekable writer")
 		}
 		return nil
 	}
 
 	needRF64 := riffBytes > m.limit || dataBytes > m.limit
 	if needRF64 && !m.rf64 {
+		// Rewrite in place: RIFF becomes RF64 and the JUNK reservation
+		// becomes the ds64 chunk.
 		m.rf64 = true
-		if err := m.patch(0, []byte(idRF64)); err != nil {
+		if err := m.patch.At(0, []byte(idRF64)); err != nil {
 			return err
 		}
-		if err := m.patch(m.junkOff, []byte(idDS64)); err != nil {
+		if err := m.patch.At(m.junkOff, []byte(idDS64)); err != nil {
 			return err
 		}
 	}
 	if m.rf64 {
-		if err := m.patch(4, u32(size32Unknown)); err != nil {
+		if err := m.patch.At(4, u32(size32Unknown)); err != nil {
 			return err
 		}
-		if err := m.patch(m.junkOff+8, u64(uint64(riffBytes)), u64(uint64(dataBytes)), u64(uint64(m.frames))); err != nil {
+		if err := m.patch.At(m.junkOff+8, u64(uint64(riffBytes)), u64(uint64(dataBytes)), u64(uint64(m.frames))); err != nil {
 			return err
 		}
-		if err := m.patch(m.dataOff+4, u32(size32Unknown)); err != nil {
+		if err := m.patch.At(m.dataOff+4, u32(size32Unknown)); err != nil {
 			return err
 		}
 	} else {
-		if err := m.patch(4, u32(uint32(riffBytes))); err != nil {
+		if err := m.patch.At(4, u32(uint32(riffBytes))); err != nil {
 			return err
 		}
-		if err := m.patch(m.dataOff+4, u32(uint32(dataBytes))); err != nil {
+		if err := m.patch.At(m.dataOff+4, u32(uint32(dataBytes))); err != nil {
 			return err
 		}
 	}
 	if m.factOff != 0 {
-		if err := m.patch(m.factOff, u32(clamp32(m.frames))); err != nil {
+		if err := m.patch.At(m.factOff, u32(clamp32(m.frames))); err != nil {
 			return err
 		}
 	}
-	if _, err := m.ws.Seek(m.off, io.SeekStart); err != nil {
-		return waxerr.Wrap(waxerr.CodeOutputUnwritable, "riff: seeking to end", err)
-	}
-	return nil
+	// Leave the writer positioned at the end of the file.
+	return m.patch.Resume(m.off)
 }
 
 func (m *Muxer) write(parts ...[]byte) error {
@@ -338,19 +385,7 @@ func (m *Muxer) write(parts ...[]byte) error {
 		n, err := m.w.Write(p)
 		m.off += int64(n)
 		if err != nil {
-			return waxerr.Wrap(waxerr.CodeOutputUnwritable, "riff: write", err)
-		}
-	}
-	return nil
-}
-
-func (m *Muxer) patch(off int64, parts ...[]byte) error {
-	if _, err := m.ws.Seek(off, io.SeekStart); err != nil {
-		return waxerr.Wrap(waxerr.CodeOutputUnwritable, "riff: seek for patch", err)
-	}
-	for _, p := range parts {
-		if _, err := m.ws.Write(p); err != nil {
-			return waxerr.Wrap(waxerr.CodeOutputUnwritable, "riff: patch", err)
+			return waxerr.Wrap(waxerr.CodeOutputUnwritable, "wav: write", err)
 		}
 	}
 	return nil

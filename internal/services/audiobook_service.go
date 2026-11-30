@@ -297,13 +297,14 @@ func openMergeSegment(ctx context.Context, e *waxflow.Engine, path string, start
 		_ = f.Close()
 		return waxflow.ConcatSource{}, err
 	}
-	info, err := e.Probe(src, "", nil)
+	info, err := e.Probe(ctx, src, "", nil)
 	_ = f.Close()
 	if err != nil {
 		return waxflow.ConcatSource{}, err
 	}
 	track := info.Default()
-	if track.Samples < 0 {
+	wasMeasured := false
+	if track.Samples < 0 || track.SamplesAdvisory {
 		f2, err := os.Open(path)
 		if err != nil {
 			return waxflow.ConcatSource{}, err
@@ -313,17 +314,29 @@ func openMergeSegment(ctx context.Context, e *waxflow.Engine, path string, start
 			_ = f2.Close()
 			return waxflow.ConcatSource{}, err
 		}
-		res, err := e.Analyze(ctx, src2, "", waxflow.AnalyzeOptions{})
+		med2, err := e.OpenStream(src2, "")
+		if err != nil {
+			_ = f2.Close()
+			return waxflow.ConcatSource{}, err
+		}
+		measured, err := waxflow.MeasureLength(ctx, med2)
+		_ = med2.Close()
 		_ = f2.Close()
 		if err != nil {
 			return waxflow.ConcatSource{}, err
 		}
-		track.Samples = res.Samples
-		track.SamplesExact = true
+		track = measured
+		wasMeasured = true
 	}
 
-	start := int64(startSec * float64(track.Fmt.Rate))
-	end := int64(endSec * float64(track.Fmt.Rate))
+	rateF := float64(track.Fmt.Rate)
+	start := max(int64(startSec*rateF), 0)
+	var end int64
+	if track.Samples >= 0 && endSec*rateF >= float64(track.Samples) {
+		end = track.Samples
+	} else {
+		end = int64(endSec * rateF)
+	}
 	if track.Samples >= 0 {
 		start = min(start, track.Samples)
 		end = min(end, track.Samples)
@@ -332,27 +345,7 @@ func openMergeSegment(ctx context.Context, e *waxflow.Engine, path string, start
 		return waxflow.ConcatSource{}, fmt.Errorf("segment [%.2fs, %.2fs) is empty or past the end of the file", startSec, endSec)
 	}
 
-	if start == 0 && end >= track.Samples && gain == 1.0 {
-		open := func() (format.Media, error) {
-			f2, err := os.Open(path)
-			if err != nil {
-				return nil, err
-			}
-			src2, err := container.FileSource(f2)
-			if err != nil {
-				_ = f2.Close()
-				return nil, err
-			}
-			return e.OpenStream(src2, "")
-		}
-		return waxflow.ConcatSource{Track: track, Open: open}, nil
-	}
-
-	spanned, err := waxflow.SpanTrack(track, start, end)
-	if err != nil {
-		return waxflow.ConcatSource{}, err
-	}
-	open := func() (format.Media, error) {
+	openSource := func() (format.Media, error) {
 		f2, err := os.Open(path)
 		if err != nil {
 			return nil, err
@@ -367,22 +360,63 @@ func openMergeSegment(ctx context.Context, e *waxflow.Engine, path string, start
 			_ = f2.Close()
 			return nil, err
 		}
-		sliced, err := waxflow.Slice(med, start, end)
+		wrapped, err := format.WithCloser(med, f2)
 		if err != nil {
 			_ = med.Close()
 			_ = f2.Close()
 			return nil, err
 		}
+		return wrapped, nil
+	}
+
+	if start == 0 && end >= track.Samples && gain == 1.0 {
+		open := func() (format.Media, error) {
+			med, err := openSource()
+			if err != nil {
+				return nil, err
+			}
+			if !wasMeasured {
+				return med, nil
+			}
+			measuredMed, err := waxflow.MeasuredMedia(med, track)
+			if err != nil {
+				_ = med.Close()
+				return nil, err
+			}
+			return measuredMed, nil
+		}
+		return waxflow.ConcatSource{Track: track, Open: open}, nil
+	}
+
+	spanned, err := waxflow.SpanTrack(track, start, end)
+	if err != nil {
+		return waxflow.ConcatSource{}, err
+	}
+	open := func() (format.Media, error) {
+		med, err := openSource()
+		if err != nil {
+			return nil, err
+		}
+		var sliced format.Media
+		if wasMeasured {
+			sliced, err = waxflow.SliceMeasured(ctx, med, track, start, end)
+		} else {
+			sliced, err = waxflow.Slice(med, start, end)
+		}
+		if err != nil {
+			_ = med.Close()
+			return nil, err
+		}
 		if gain == 1.0 {
 			return sliced, nil
 		}
-		return &gainMedia{Media: sliced, gain: gain, fmt: spanned.Fmt}, nil
+		return &gainMedia{Forwarder: format.Forwarder{Media: sliced}, gain: gain, fmt: spanned.Fmt}, nil
 	}
 	return waxflow.ConcatSource{Track: spanned, Open: open}, nil
 }
 
 type gainMedia struct {
-	format.Media
+	format.Forwarder
 	gain float64
 	fmt  audio.Format
 }
@@ -438,27 +472,33 @@ func mergeTracks(ctx context.Context, segs []mergeSegment, out io.Writer) error 
 	for i := range members {
 		tracks[i] = members[i].Track
 	}
-	bounds, envelope, err := waxflow.ConcatBoundaries(tracks, waxflow.ConcatOptions{})
+	txOpts := waxflow.TranscodeOptions{Format: "aac"}
+	copts, err := e.ConcatOptionsFor(tracks, 0, txOpts)
+	if err != nil {
+		return apperrors.New(apperrors.ErrInternalError, fmt.Sprintf("audio formats are not compatible: %v", err))
+	}
+
+	bounds, envelope, err := waxflow.ConcatBoundaries(tracks, copts)
 	if err != nil {
 		return apperrors.New(apperrors.ErrInternalError, fmt.Sprintf("audio formats are not compatible: %v", err))
 	}
 
 	chapters := make([]container.Chapter, 0, len(tracks))
 	for i := range tracks {
-		startMs := int64(0)
+		var startDur time.Duration
 		if envelope.Rate > 0 {
-			startMs = bounds[i].OffsetSamples * 1000 / int64(envelope.Rate)
+			startDur = waxflow.SampleTime(bounds[i].OffsetSamples, envelope.Rate)
 		}
-		chapters = append(chapters, container.Chapter{Start: time.Duration(startMs) * time.Millisecond, Title: segs[i].name})
+		chapters = append(chapters, container.Chapter{Start: startDur, Title: segs[i].name})
 	}
 
-	med, err := waxflow.Concat(members, waxflow.ConcatOptions{})
+	med, err := waxflow.Concat(members, copts)
 	if err != nil {
 		return apperrors.New(apperrors.ErrInternalError, fmt.Sprintf("failed to concatenate audio: %v", err))
 	}
 	defer med.Close()
 
-	if _, err := e.TranscodeMedia(ctx, med, out, waxflow.TranscodeOptions{Format: "aac", Chapters: chapters}); err != nil {
+	if _, err := e.TranscodeMedia(ctx, med, out, txOpts, waxflow.WithChapters(chapters)); err != nil {
 		return apperrors.New(apperrors.ErrInternalError, fmt.Sprintf("failed to encode M4B: %v", err))
 	}
 	return nil

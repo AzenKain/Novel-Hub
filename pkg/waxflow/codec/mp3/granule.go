@@ -1,14 +1,34 @@
 package mp3
 
+// Granule reconstruction: scalefactors, Huffman spectrum, requantization,
+// short block reordering, stereo processing, and alias reduction. All
+// band walks are driven by the width tables in tables.go, which is what
+// keeps the MPEG-2/2.5 shapes (different mixed block splits, different
+// region geometry at low rates) on the same code path as MPEG-1.
+
+// istIllegal marks a scalefactor read whose value was the field maximum
+// in the low-sampling-frequency intensity layout: that position is
+// "illegal" and the band falls back to mid/side (or nothing).
 const istIllegal = 255
 
+// granule is the per-granule working state for one channel pair.
 type granule struct {
-	raw    [2][576]int32
-	spec   [2][576]float32
-	iscf   [2][40]int32
+	// raw is the Huffman-decoded integer spectrum.
+	raw [2][576]int32
+	// spec is the requantized (then stereo-processed, reordered,
+	// alias-reduced) spectrum.
+	spec [2][576]float32
+	// iscf holds the folded integer scalefactors per width entry
+	// (subblock gain and preamp already applied).
+	iscf [2][40]int32
+	// istPos holds the raw scalefactor values for intensity positions.
 	istPos [2][40]uint8
 }
 
+// readScalefactors decodes one granule-channel's scalefactors into
+// g.iscf[ch] and g.istPos[ch]. scfsi, when non-nil (MPEG-1 granule 1
+// with long blocks on both granules), names the groups copied from
+// granule 0's raw values in gr0Ist instead of being read.
 func readScalefactors(r *bitReader, h Header, gi *grInfo, b bands, g *granule, ch int, scfsi *[4]bool, gr0Ist *[2][40]uint8) {
 	var sizes [4]int
 	counts := scfPartitions[partitionIndex(b)][:]
@@ -21,6 +41,11 @@ func readScalefactors(r *bitReader, h Header, gi *grInfo, b bands, g *granule, c
 		sizes[2] = int(packed & 3)
 		sizes[3] = sizes[2]
 	} else {
+		// The 9-bit scalefac_compress decodes through mixed-radix moduli;
+		// which radix row applies depends on the value's range, and the
+		// matching partition group rides along (ISO 13818-3
+		// section 2.4.3.2). The right channel under intensity stereo uses
+		// its own rows and halves the field first.
 		istOn = h.Mode == ModeJoint && h.ModeExt&1 != 0 && ch == 1
 		sfc := gi.scfCompress
 		k := 0
@@ -40,11 +65,17 @@ func readScalefactors(r *bitReader, h Header, gi *grInfo, b bands, g *granule, c
 		counts = counts[k:]
 	}
 
+	// Read the four partitions; a set scfsi bit copies the group from
+	// granule 0 instead. The copy sources istPos, which always holds the
+	// raw transmitted values (the gain folds below never touch it), so
+	// granule 1 shares raw scalefactors and applies its own preflag
+	// exactly once; copying the folded iscf would double the pretab, or
+	// inherit granule 0's when granule 1's preflag is off.
 	band := 0
 	for p := 0; p < 4 && counts[p] != 0; p++ {
 		cnt := int(counts[p])
 		if scfsi != nil && scfsi[p] {
-			for i := 0; i < cnt; i++ {
+			for i := range cnt {
 				g.iscf[ch][band+i] = int32(gr0Ist[ch][band+i])
 			}
 			copy(g.istPos[ch][band:band+cnt], gr0Ist[ch][band:band+cnt])
@@ -53,7 +84,7 @@ func readScalefactors(r *bitReader, h Header, gi *grInfo, b bands, g *granule, c
 		}
 		bits := uint(sizes[p])
 		if bits == 0 {
-			for i := 0; i < cnt; i++ {
+			for range cnt {
 				g.iscf[ch][band] = 0
 				g.istPos[ch][band] = 0
 				band++
@@ -61,7 +92,7 @@ func readScalefactors(r *bitReader, h Header, gi *grInfo, b bands, g *granule, c
 			continue
 		}
 		maxVal := uint32(1)<<bits - 1
-		for i := 0; i < cnt; i++ {
+		for range cnt {
 			v := r.bits(bits)
 			g.iscf[ch][band] = int32(v)
 			if istOn && v == maxVal {
@@ -72,13 +103,20 @@ func readScalefactors(r *bitReader, h Header, gi *grInfo, b bands, g *granule, c
 			band++
 		}
 	}
+	// The never-transmitted trailing bands (long band 21, the last short
+	// triplet, and any entries past what the partitions cover) read as
+	// zero; the arrays are reused across granules, so the fill runs to
+	// the end rather than trusting the shape to line up.
 	for i := band; i < len(g.iscf[ch]); i++ {
 		g.iscf[ch][i] = 0
 		g.istPos[ch][i] = 0
 	}
 
+	// Fold subblock gain into the short entries and the pretab
+	// amplification into the long tail, so requantization sees one
+	// integer per width entry.
 	if b.nShort > 0 {
-		sh := 2 - gi.scfScale
+		sh := 2 - gi.scfScale // subblock gain is 8 quarter steps after scaling
 		for i := b.nLong; i+2 < b.nLong+b.nShort; i += 3 {
 			g.iscf[ch][i+0] += int32(gi.subblockGain[0] << sh)
 			g.iscf[ch][i+1] += int32(gi.subblockGain[1] << sh)
@@ -91,6 +129,8 @@ func readScalefactors(r *bitReader, h Header, gi *grInfo, b bands, g *granule, c
 	}
 }
 
+// partitionIndex selects the scfPartitions row for a band shape: long
+// only, mixed, or short only.
 func partitionIndex(b bands) int {
 	idx := 0
 	if b.nShort > 0 {
@@ -102,9 +142,17 @@ func partitionIndex(b bands) int {
 	return idx
 }
 
+// readSpectrum Huffman-decodes one granule-channel's spectrum into
+// g.raw[ch], bounded by part23End (an absolute bit position). A corrupt
+// walk zeroes the granule: for a lossy stream the honest damage unit is
+// silence, never a hard stop. The reader always lands on part23End so
+// the next granule stays aligned.
 func readSpectrum(r *bitReader, gi *grInfo, b bands, g *granule, ch int, part23End int) {
 	raw := &g.raw[ch]
 
+	// Region boundaries in spectral lines, counted in width entries of
+	// the granule's own band table (the window-switching defaults in
+	// grInfo.regionCount count the same way).
 	r1Entries := gi.regionCount[0] + 1
 	r2Entries := r1Entries + gi.regionCount[1] + 1
 	region1, region2 := 576, 576
@@ -123,6 +171,7 @@ func readSpectrum(r *bitReader, gi *grInfo, b bands, g *granule, ch int, part23E
 		}
 	}
 
+	// Big values: pairs across the three table regions.
 	n := gi.bigValues * 2
 	table := gi.tableSelect[0]
 	for i := 0; i < n; i += 2 {
@@ -142,6 +191,8 @@ func readSpectrum(r *bitReader, gi *grInfo, b bands, g *granule, ch int, part23E
 		return
 	}
 
+	// count1: quadruples until the granule's bit budget runs out. A quad
+	// that crosses the boundary was stuffing, not data: unwind it.
 	i := n
 	for i <= 572 && r.bitPos() < part23End && !r.err {
 		raw[i], raw[i+1], raw[i+2], raw[i+3] = decodeQuad(r, gi.count1Table)
@@ -156,6 +207,11 @@ func readSpectrum(r *bitReader, gi *grInfo, b bands, g *granule, ch int, part23E
 	r.setPos(part23End)
 }
 
+// requantize turns g.raw[ch] into g.spec[ch] (ISO 11172-3
+// section 2.4.3.4.7.1): value^(4/3) scaled by 2^(q/4) where q combines
+// the global gain, the folded scalefactor, and the mid/side fold (the
+// sqrt(1/2) halves live here so the stereo butterfly stays a plain sum,
+// compensated inside intensity bands).
 func requantize(gi *grInfo, b bands, g *granule, ch int, msActive bool) {
 	base := gi.globalGain - 210
 	if msActive {
@@ -168,7 +224,7 @@ func requantize(gi *grInfo, b bands, g *granule, ch int, msActive bool) {
 	pos := 0
 	for band := 0; pos < 576; band++ {
 		w := int(b.widths[band])
-		if w == 0 {
+		if w == 0 { // ragged mixed rows undershoot 576; the tail is zero
 			break
 		}
 		q := max(base-int(g.iscf[ch][band]<<shift), -pow2qBias)
@@ -189,6 +245,10 @@ func requantize(gi *grInfo, b bands, g *granule, ch int, msActive bool) {
 	}
 }
 
+// reorder rearranges the short block region from three sequential
+// windows per band to line-interleaved order, in place via scratch. base
+// is the first short spectral line (0 for pure short blocks, the long
+// region's end for mixed).
 func reorder(b bands, g *granule, ch int, base int, scratch *[576]float32) {
 	spec := g.spec[ch][:]
 	pos := base
@@ -198,7 +258,7 @@ func reorder(b bands, g *granule, ch int, base int, scratch *[576]float32) {
 		if w == 0 || pos+3*w > 576 {
 			break
 		}
-		for i := 0; i < w; i++ {
+		for i := range w {
 			scratch[out+3*i+0] = spec[pos+0*w+i]
 			scratch[out+3*i+1] = spec[pos+1*w+i]
 			scratch[out+3*i+2] = spec[pos+2*w+i]
@@ -209,6 +269,12 @@ func reorder(b bands, g *granule, ch int, base int, scratch *[576]float32) {
 	copy(spec[base:base+out], scratch[:out])
 }
 
+// stereo applies joint stereo decoding to the granule pair (ISO 11172-3
+// section 2.4.3.4.9, 13818-3 section 2.4.3.2 for the low-sampling-
+// frequency intensity variant). It runs on the requantized, un-reordered
+// spectrum, walking width entries. giR is the right channel's granule
+// info (its scalefac_compress low bit selects the intensity scale in the
+// LSF layout).
 func stereo(h Header, b bands, g *granule, giR *grInfo) {
 	ms := h.ModeExt&2 != 0
 	intensity := h.ModeExt&1 != 0
@@ -219,6 +285,8 @@ func stereo(h Header, b bands, g *granule, giR *grInfo) {
 		return
 	}
 
+	// Intensity stereo applies to bands entirely above the right
+	// channel's last nonzero line, tracked per short window.
 	var maxBand [3]int
 	maxBand[0], maxBand[1], maxBand[2] = -1, -1, -1
 	pos := 0
@@ -241,6 +309,8 @@ func stereo(h Header, b bands, g *granule, giR *grInfo) {
 		m := max(maxBand[0], maxBand[1], maxBand[2])
 		maxBand[0], maxBand[1], maxBand[2] = m, m, m
 	}
+	// The last transmitted band's position extends to the never-
+	// transmitted tail bands (one long band, or one triplet).
 	nBlocks := 1
 	if b.nShort > 0 {
 		nBlocks = 3
@@ -253,7 +323,7 @@ func stereo(h Header, b bands, g *granule, giR *grInfo) {
 		}
 		defaultPos := uint8(0)
 		if h.Version == MPEG1 {
-			defaultPos = 3
+			defaultPos = 3 // the equal-power position
 		}
 		if maxBand[i] >= prev {
 			g.istPos[1][itop] = defaultPos
@@ -268,7 +338,7 @@ func stereo(h Header, b bands, g *granule, giR *grInfo) {
 	}
 	scale := float32(1)
 	if ms {
-		scale = 1.41421356
+		scale = 1.41421356 // undo the requantizer's mid/side fold in intensity bands
 	}
 	lsfShift := giR.scfCompress & 1
 	pos = 0
@@ -294,6 +364,8 @@ func stereo(h Header, b bands, g *granule, giR *grInfo) {
 	}
 }
 
+// midsideBand reconstructs left/right from mid/side over [pos, pos+n).
+// The 1/sqrt(2) normalization was already folded in by the requantizer.
 func midsideBand(g *granule, pos, n int) {
 	l := g.spec[0][pos : pos+n]
 	r := g.spec[1][pos : pos+n]
@@ -303,6 +375,8 @@ func midsideBand(g *granule, pos, n int) {
 	}
 }
 
+// intensityBand projects the left channel onto both channels with the
+// band's pan factors.
 func intensityBand(g *granule, pos, n int, kl, kr float32) {
 	l := g.spec[0][pos : pos+n]
 	r := g.spec[1][pos : pos+n]
@@ -312,11 +386,15 @@ func intensityBand(g *granule, pos, n int, kl, kr float32) {
 	}
 }
 
+// antialias runs the alias reduction butterflies across subband
+// boundaries (ISO 11172-3 section 2.4.3.4.10.1). boundaries is the
+// number of subband edges to process: 31 for long granules, fewer for
+// the long prefix of mixed blocks, none for pure short.
 func antialias(g *granule, ch int, boundaries int) {
 	spec := &g.spec[ch]
 	for sb := 1; sb <= boundaries; sb++ {
 		edge := 18 * sb
-		for i := 0; i < 8; i++ {
+		for i := range 8 {
 			lo, hi := edge-1-i, edge+i
 			a, b := float64(spec[lo]), float64(spec[hi])
 			spec[lo] = float32(a*csTab[i] - b*caTab[i])

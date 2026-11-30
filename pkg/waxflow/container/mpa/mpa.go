@@ -1,13 +1,25 @@
-// Package mpa demuxes the MP3 elementary stream: a bare sequence of Layer III frames, usually wrapped in ID3 tags, often led by a Xing, Info, or VBRI metadata frame.
+// Package mpa demuxes the MP3 elementary stream: a bare sequence of
+// Layer III frames, usually wrapped in ID3 tags, often led by a Xing,
+// Info, or VBRI metadata frame.
+//
+// MP3 frames carry no position, so sample-exact seeking needs an exact
+// frame index. The walk that builds one, its resyncs, its seek backoff and
+// its persistable index live in container/internal/mpegframes, since a WAV
+// data chunk and an AIFF-C SSND payload hold the same frames; what is this
+// package's own is the tag baggage around them (leading ID3v2, a trailing
+// ID3v1 or APEv2) and the track those frames describe.
 package mpa
 
 import (
-	"encoding/binary"
-
 	"novelhub/pkg/waxflow/codec/mp3"
+	"novelhub/pkg/waxflow/container/internal/mpegframes"
 )
 
-// Match reports whether head begins with an MP3 elementary stream: a parsable Layer III header confirmed by a second one right behind it (the sync word alone false-positives on arbitrary binaries, which is also why this driver sniffs last).
+// Match reports whether head begins with an MP3 elementary stream: a
+// parsable Layer III header confirmed by a second one right behind it
+// (the sync word alone false-positives on arbitrary binaries, which is
+// also why this driver sniffs last). A leading ID3v2 tag was already
+// skipped by the caller (format's sniff) or by NewDemuxer.
 func Match(head []byte) bool {
 	for off := 0; off < maxLeadingJunk && off+mp3.HeaderLen <= len(head); off++ {
 		h, err := mp3.ParseHeader(head[off:])
@@ -16,6 +28,9 @@ func Match(head []byte) bool {
 		}
 		next := off + h.Size()
 		if next+mp3.HeaderLen > len(head) {
+			// The confirming frame lies past the sniff window; a lone
+			// candidate at the very start is convincing enough, junk
+			// deeper in is not.
 			return off == 0
 		}
 		if n, err := mp3.ParseHeader(head[next:]); err == nil && h.Kin(n) {
@@ -25,71 +40,60 @@ func Match(head []byte) bool {
 	return false
 }
 
-const maxLeadingJunk = 8 << 10
-
-// MatchNeed is the sniff window Match wants: room for leading junk plus two maximum-size frames.
-const MatchNeed = maxLeadingJunk + 2*1441 + mp3.HeaderLen
-
-const decoderDelay = 529
-
-type vbrTag struct {
-	frames         int64
-	delay, padding int64
-}
-
-func parseVBRTag(h mp3.Header, frame []byte) (vbrTag, bool) {
-	tag := vbrTag{delay: -1, padding: -1}
-
-	off := mp3.HeaderLen + h.SideInfoLen()
-	if h.Protected {
-		off += 2
-	}
-	if len(frame) >= off+8 {
-		magic := string(frame[off : off+4])
-		if magic == "Xing" || magic == "Info" {
-			flags := binary.BigEndian.Uint32(frame[off+4:])
-			p := off + 8
-			take := func(n int) []byte {
-				if p+n > len(frame) {
-					p = len(frame)
-					return nil
-				}
-				b := frame[p : p+n]
-				p += n
-				return b
-			}
-			if flags&1 != 0 {
-				if b := take(4); b != nil {
-					tag.frames = int64(binary.BigEndian.Uint32(b))
-				}
-			}
-			if flags&2 != 0 {
-				take(4)
-			}
-			if flags&4 != 0 {
-				take(100)
-			}
-			if flags&8 != 0 {
-				take(4)
-			}
-			if enc := take(9); enc != nil {
-				switch string(enc[:4]) {
-				case "LAME", "Lavc", "Lavf", "WaxF":
-					if p+12+3 <= len(frame) {
-						b := frame[p+12:]
-						tag.delay = int64(b[0])<<4 | int64(b[1])>>4
-						tag.padding = int64(b[1]&0xF)<<8 | int64(b[2])
-					}
-				}
-			}
-			return tag, true
+// FindStart returns the offset of the first frame window holds whole with a
+// kin header right behind it. Unlike Match it takes no frame on its own word
+// and looks as far as window reaches: it is how a stream behind stray bytes
+// is told from a sync word in them.
+func FindStart(window []byte) (int, bool) {
+	for off := 0; off+mp3.HeaderLen <= len(window); off++ {
+		if window[off] != 0xFF {
+			continue
+		}
+		h, err := mp3.ParseHeader(window[off:])
+		if err != nil || h.Size() == 0 || off+h.Size()+mp3.HeaderLen > len(window) {
+			continue
+		}
+		if n, err := mp3.ParseHeader(window[off+h.Size():]); err == nil && h.Kin(n) {
+			return off, true
 		}
 	}
-
-	off = mp3.HeaderLen + 32
-	if len(frame) >= off+26 && string(frame[off:off+4]) == "VBRI" {
-		tag.frames = int64(binary.BigEndian.Uint32(frame[off+14:]))
-		return tag, true
-	}
-	return vbrTag{}, false
+	return 0, false
 }
+
+// Chain counts the kin frames that follow one another from the start of
+// window, up to limit, and the bytes they take. A stream chains to its end;
+// a frame pair that some other format's payload spells does not go on.
+func Chain(window []byte, limit int) (frames, n int) {
+	var first mp3.Header
+	for frames < limit {
+		h, err := mp3.ParseHeader(window[n:])
+		if err != nil || h.Size() == 0 || n+h.Size() > len(window) || frames > 0 && !first.Kin(h) {
+			break
+		}
+		if frames == 0 {
+			first = h
+		}
+		frames, n = frames+1, n+h.Size()
+	}
+	return frames, n
+}
+
+// maxLeadingJunk bounds the Match scan; the tolerant demuxer itself
+// scans further (maxResync) once the driver is chosen.
+const maxLeadingJunk = 8 << 10
+
+// MatchNeed is the sniff window Match wants: room for leading junk plus
+// two maximum-size frames.
+const MatchNeed = maxLeadingJunk + 2*1441 + mp3.HeaderLen
+
+// DecoderDelay is the fixed Layer III decoder latency in samples
+// (528 plus 1) that gapless trims add to the encoder delay signaled in
+// the LAME tag; every mainstream decoder applies the same constant, so
+// trimmed output lines up across implementations.
+//
+// It is exported because it is the difference between the two conventions a
+// caller of this package may be holding: the LAME tag states the encoder's
+// share alone, while container.Track and codec.Trailer state the samples a
+// decoder drops. MuxerOptions.DecodedTrims is how a caller says which it
+// has.
+const DecoderDelay = mpegframes.DecoderDelay

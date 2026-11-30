@@ -2,6 +2,17 @@ package mp3
 
 import "math"
 
+// Band and window tables for Layer III. The scalefactor band width tables
+// (one row per sample rate family, 11.025 and 12 kHz sharing a row; see
+// Header.rateRow) and the scalefactor partition table follow the ISO band
+// tables as arranged by minimp3. The synthesis window is the ISO
+// Table B.3 coefficient set as carried by PDMP3 via go-mp3.
+// Everything derivable is computed at init from the spec formulas.
+
+// sfbLong, sfbShort, and sfbMixed hold scalefactor band widths in
+// spectral lines, zero-terminated. Long rows have 22 bands, short rows 39
+// window entries (13 bands times 3 windows), mixed rows a long prefix
+// followed by window entries. Widths per row sum to 576.
 var sfbLong = [8][23]uint8{
 	{6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 38, 46, 52, 60, 68, 58, 54, 0},
 	{12, 12, 12, 12, 12, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 76, 90, 2, 2, 2, 2, 2, 0},
@@ -41,29 +52,55 @@ var scfPartitions = [3][28]uint8{
 	{9, 9, 6, 12, 9, 9, 9, 9, 9, 9, 12, 6, 18, 18, 0, 0, 12, 12, 12, 0, 12, 9, 9, 6, 15, 12, 9, 0},
 }
 
+// scfcDecode packs the MPEG-1 scalefactor size pair (slen1 in the high
+// two bits, slen2 in the low two) per scalefac_compress value.
 var scfcDecode = [16]uint8{0, 1, 2, 3, 12, 5, 6, 7, 9, 10, 11, 13, 14, 15, 18, 19}
 
+// scfMod holds the mixed-radix moduli that decode the 9-bit MPEG-2/2.5
+// scalefac_compress into four size fields: three ranges for the normal
+// mode, three more for the intensity-stereo variant (ISO 13818-3
+// section 2.4.3.2).
 var scfMod = [24]uint8{
 	5, 5, 4, 4, 5, 5, 4, 1, 4, 3, 1, 1,
 	5, 6, 6, 1, 4, 4, 4, 1, 4, 3, 1, 1,
 }
 
+// preamp is the pretab amplification added to long scalefactor bands 11
+// to 20 when preflag is set.
 var preamp = [10]uint8{1, 1, 1, 1, 2, 2, 3, 3, 3, 2}
 
+// pow43 is v^(4/3) for the requantizer; 8206 is the largest decodable
+// value (15 plus 13 linbits).
 var pow43 [8207]float64
 
+// pow2qBias offsets quarter-step exponents into pow2q. The most negative
+// exponent is global gain 0 minus 210, minus the widest scaled
+// scalefactor term, minus the mid/side fold.
 const pow2qBias = 452
 
+// pow2q is 2^(q/4) for quarter-step exponents q in [-pow2qBias, 47].
 var pow2q [pow2qBias + 48]float64
 
+// csTab and caTab are the alias reduction butterfly coefficients derived
+// from the eight ci constants (ISO 11172-3 Table B.9).
 var csTab, caTab [8]float64
 
+// panPos is the MPEG-1 intensity stereo pan table: kl, kr pairs per
+// is_pos 0..6, from the tan(is_pos*pi/12) ratios.
 var panPos [7][2]float32
 
+// cosN12f and cosN36f are the short and long IMDCT cosine kernels, and
+// imdctWinF the four hybrid window shapes over 36 points: normal, start,
+// short, and stop (ISO 11172-3 section 2.4.3.4.10.3). Computed in
+// float64, stored float32 for the hot loops. They are filled by this
+// file's init, in one place, because a sibling file's init would run
+// first (file order) and snapshot zeros.
 var cosN12f [6][12]float32
 var cosN36f [18][36]float32
 var imdctWinF [4][36]float32
 
+// synthNWin is the synthesis filterbank matrixing kernel
+// (ISO 11172-3 section 2.4.3.4.10.4).
 var synthNWin [64][32]float32
 
 func init() {
@@ -78,9 +115,9 @@ func init() {
 		csTab[i] = 1 / math.Sqrt(1+c*c)
 		caTab[i] = c / math.Sqrt(1+c*c)
 	}
-	for i := 0; i < 7; i++ {
+	for i := range 7 {
 		if i == 6 {
-			panPos[i] = [2]float32{1, 0}
+			panPos[i] = [2]float32{1, 0} // tan(pi/2): all left
 			continue
 		}
 		r := math.Tan(float64(i) * math.Pi / 12)
@@ -88,10 +125,10 @@ func init() {
 	}
 
 	var imdctWin [4][36]float64
-	for i := 0; i < 36; i++ {
+	for i := range 36 {
 		imdctWin[0][i] = math.Sin(math.Pi / 36 * (float64(i) + 0.5))
 	}
-	for i := 0; i < 18; i++ {
+	for i := range 18 {
 		imdctWin[1][i] = math.Sin(math.Pi / 36 * (float64(i) + 0.5))
 	}
 	for i := 18; i < 24; i++ {
@@ -100,7 +137,7 @@ func init() {
 	for i := 24; i < 30; i++ {
 		imdctWin[1][i] = math.Sin(math.Pi / 12 * (float64(i) + 0.5 - 18))
 	}
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		imdctWin[2][i] = math.Sin(math.Pi / 12 * (float64(i) + 0.5))
 	}
 	for i := 6; i < 12; i++ {
@@ -117,30 +154,37 @@ func init() {
 			imdctWinF[w][i] = float32(imdctWin[w][i])
 		}
 	}
-	for i := 0; i < 6; i++ {
-		for j := 0; j < 12; j++ {
+	for i := range 6 {
+		for j := range 12 {
 			cosN12f[i][j] = float32(math.Cos(math.Pi / 24 * (2*float64(j) + 1 + 6) * (2*float64(i) + 1)))
 		}
 	}
-	for i := 0; i < 18; i++ {
-		for j := 0; j < 36; j++ {
+	for i := range 18 {
+		for j := range 36 {
 			cosN36f[i][j] = float32(math.Cos(math.Pi / 72 * (2*float64(j) + 1 + 18) * (2*float64(i) + 1)))
 		}
 	}
-	for i := 0; i < 64; i++ {
-		for j := 0; j < 32; j++ {
+	for i := range 64 {
+		for j := range 32 {
 			synthNWin[i][j] = float32(math.Cos(float64((16+i)*(2*j+1)) * (math.Pi / 64)))
 		}
 	}
 }
 
+// bands describes the granule's scalefactor band shape: the width table
+// to walk, split into long band entries and short window entries, plus
+// the hybrid filterbank's long/short subband split for mixed blocks.
 type bands struct {
-	widths       []uint8
-	nLong        int
-	nShort       int
+	widths []uint8 // zero-terminated width entries, long then short
+	nLong  int     // long entries at the head
+	nShort int     // short window entries after them
+	// longSubbands is how many of the 32 filterbank subbands a mixed
+	// block treats as long; the reorder base and the scalefactor walk
+	// must agree with it (nLong entries spanning longSubbands*18 lines).
 	longSubbands int
 }
 
+// bandsFor resolves the band shape for a granule.
 func bandsFor(h Header, g *grInfo) bands {
 	row := h.rateRow()
 	switch {
@@ -151,6 +195,10 @@ func bandsFor(h Header, g *grInfo) bands {
 		if h.Version != MPEG1 {
 			n, sb = 6, 2
 			if row == 1 {
+				// The 8 kHz row's mixed prefix is coarser: nine width
+				// entries spanning four subbands (72 lines), the split
+				// minimp3 applies. Everything downstream keys off these
+				// two numbers, so they must move together.
 				n, sb = 9, 4
 			}
 		}

@@ -13,15 +13,24 @@ var (
 	_ codec.Releaser = (*Decoder)(nil)
 )
 
-// Decoder decodes FLAC frames into planar buffers.
+// Decoder decodes FLAC frames into planar buffers. It implements
+// codec.Decoder: one packet is exactly one frame, checksum included, and
+// every frame is independently decodable, so Drain and Reset are no-ops.
+//
+// Subframes are reconstructed in int64 scratch: side channels carry one
+// bit more than the stream depth (33 significant bits at 32-bit depth),
+// and LPC accumulators need up to depth+precision+log2(order) bits. The
+// final samples always fit int32.
 type Decoder struct {
 	si  StreamInfo
 	fmt audio.Format
-	buf *audio.Buffer
-	res []int64
+	buf *audio.Buffer // reusable output, borrowed by emit callbacks
+	res []int64       // per-channel scratch, blockSize stride
 }
 
-// NewDecoder returns a Decoder for a stream.
+// NewDecoder returns a Decoder for a stream. The track format must be
+// what si.PCMFormat produces; containers build both from the same
+// STREAMINFO, so a mismatch is a wiring bug.
 func NewDecoder(si StreamInfo, f audio.Format) (*Decoder, error) {
 	if err := f.Valid(); err != nil {
 		return nil, err
@@ -33,7 +42,8 @@ func NewDecoder(si StreamInfo, f audio.Format) (*Decoder, error) {
 	return &Decoder{si: si, fmt: f}, nil
 }
 
-// Decode decodes one frame and emits one buffer of BlockSize frames.
+// Decode decodes one frame and emits one buffer of BlockSize frames. The
+// buffer is borrowed: valid only during the callback.
 func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 	fi, err := ParseFrameHeader(pkt)
 	if err != nil {
@@ -46,7 +56,9 @@ func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 	if bits == 0 {
 		bits = d.si.Bits
 	}
-	// The pipeline's track format is fixed; a frame that disagrees with STREAMINFO would need a mid-stream format change, which RFC 9639 permits decoders to reject.
+	// The pipeline's track format is fixed; a frame that disagrees with
+	// STREAMINFO would need a mid-stream format change, which RFC 9639
+	// permits decoders to reject.
 	if rate != d.si.Rate || bits != d.si.Bits || fi.Channels != d.si.Channels {
 		return malformed("frame format %dHz %dch %dbit disagrees with STREAMINFO %dHz %dch %dbit",
 			rate, fi.Channels, bits, d.si.Rate, d.si.Channels, d.si.Bits)
@@ -54,7 +66,7 @@ func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 	if len(pkt) < fi.hdrLen+2 {
 		return malformed("frame truncated")
 	}
-	if got, want := CRC16(pkt[:len(pkt)-2]), uint16(pkt[len(pkt)-2])<<8|uint16(pkt[len(pkt)-1]); got != want {
+	if !crcCloses(pkt) {
 		return malformed("frame CRC-16 mismatch")
 	}
 
@@ -66,18 +78,7 @@ func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 
 	r := &bitReader{data: pkt[:len(pkt)-2], pos: fi.hdrLen}
 	for c := 0; c < fi.Channels; c++ {
-		bps := uint(bits)
-		switch fi.assign {
-		case assignLeftSide, assignMidSide:
-			if c == 1 {
-				bps++
-			}
-		case assignRightSide:
-			if c == 0 {
-				bps++
-			}
-		}
-		if err := decodeSubframe(r, d.res[c*n:(c+1)*n], bps); err != nil {
+		if err := decodeSubframe(r, d.res[c*n:(c+1)*n], fi.subframeBits(c, bits)); err != nil {
 			return err
 		}
 	}
@@ -95,27 +96,28 @@ func (d *Decoder) Decode(pkt []byte, emit func(*audio.Buffer) error) error {
 	return emit(d.buf)
 }
 
-// decorrelate undoes inter-channel decorrelation from scratch into the output buffer (RFC 9639 section 4.2).
+// decorrelate undoes inter-channel decorrelation from scratch into the
+// output buffer (RFC 9639 section 4.2).
 func (d *Decoder) decorrelate(fi FrameInfo, n int) {
 	switch fi.assign {
 	case assignLeftSide:
 		left, side := d.res[:n], d.res[n:2*n]
 		l, r := d.buf.ChanI(0), d.buf.ChanI(1)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			l[i] = int32(left[i])
 			r[i] = int32(left[i] - side[i])
 		}
 	case assignRightSide:
 		side, right := d.res[:n], d.res[n:2*n]
 		l, r := d.buf.ChanI(0), d.buf.ChanI(1)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			l[i] = int32(right[i] + side[i])
 			r[i] = int32(right[i])
 		}
 	case assignMidSide:
 		mid, side := d.res[:n], d.res[n:2*n]
 		l, r := d.buf.ChanI(0), d.buf.ChanI(1)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			m := mid[i]<<1 | side[i]&1
 			l[i] = int32((m + side[i]) >> 1)
 			r[i] = int32((m - side[i]) >> 1)
@@ -124,7 +126,7 @@ func (d *Decoder) decorrelate(fi FrameInfo, n int) {
 		for c := 0; c < fi.Channels; c++ {
 			src := d.res[c*n : (c+1)*n]
 			dst := d.buf.ChanI(c)
-			for i := 0; i < n; i++ {
+			for i := range n {
 				dst[i] = int32(src[i])
 			}
 		}
@@ -137,7 +139,8 @@ func (d *Decoder) Drain(func(*audio.Buffer) error) error { return nil }
 // Reset is a no-op: every frame decodes independently.
 func (d *Decoder) Reset() {}
 
-// Release returns the output buffer to the pool (codec.Releaser).
+// Release returns the output buffer to the pool (codec.Releaser). The
+// decoder must not be used afterward.
 func (d *Decoder) Release() {
 	audio.Put(d.buf)
 	d.buf = nil
@@ -149,6 +152,7 @@ const (
 	subVerbatim = 1
 )
 
+// decodeSubframe reconstructs one channel into out.
 func decodeSubframe(r *bitReader, out []int64, bps uint) error {
 	if r.u(1) != 0 {
 		return malformed("subframe padding bit set")
@@ -196,11 +200,12 @@ func decodeSubframe(r *bitReader, out []int64, bps uint) error {
 	return nil
 }
 
+// decodeFixed decodes a fixed-predictor subframe of the given order.
 func decodeFixed(r *bitReader, out []int64, order int, bps uint) error {
 	if order > len(out) {
 		return malformed("fixed order %d exceeds block size %d", order, len(out))
 	}
-	for i := 0; i < order; i++ {
+	for i := range order {
 		out[i] = r.s(bps)
 	}
 	if err := decodeResidual(r, out, order); err != nil {
@@ -227,11 +232,12 @@ func decodeFixed(r *bitReader, out []int64, order int, bps uint) error {
 	return nil
 }
 
+// decodeLPC decodes a linear-predictor subframe of the given order.
 func decodeLPC(r *bitReader, out []int64, order int, bps uint) error {
 	if order > len(out) {
 		return malformed("LPC order %d exceeds block size %d", order, len(out))
 	}
-	for i := 0; i < order; i++ {
+	for i := range order {
 		out[i] = r.s(bps)
 	}
 	precision := uint(r.u(4)) + 1
@@ -243,7 +249,7 @@ func decodeLPC(r *bitReader, out []int64, order int, bps uint) error {
 		return malformed("negative LPC shift")
 	}
 	var coef [32]int64
-	for i := 0; i < order; i++ {
+	for i := range order {
 		coef[i] = r.s(precision)
 	}
 	if r.err {
@@ -263,7 +269,8 @@ func decodeLPC(r *bitReader, out []int64, order int, bps uint) error {
 	return nil
 }
 
-// decodeResidual fills out[order:] with residuals from a coded residual section (RFC 9639 section 9.2.7).
+// decodeResidual fills out[order:] with residuals from a coded residual
+// section (RFC 9639 section 9.2.7).
 func decodeResidual(r *bitReader, out []int64, order int) error {
 	method := r.u(2)
 	if method > 1 {
@@ -284,7 +291,7 @@ func decodeResidual(r *bitReader, out []int64, order int) error {
 	}
 
 	pos := order
-	for p := 0; p < parts; p++ {
+	for p := range parts {
 		want := count
 		if p == 0 {
 			want -= order

@@ -1,5 +1,11 @@
 package opus
 
+// Tonality analyser MLP, ported from libopus src/mlp.c and src/mlp.h. The
+// int8 layer weights live in silk_enc_tables_gen.go (mechanically extracted
+// from src/mlp_data.c). The network is a 25-input dense layer, a 24-unit
+// GRU, and a 2-output sigmoid dense layer producing the music and activity
+// probabilities.
+
 const (
 	mlpWeightsScale = 1.0 / 128
 	mlpMaxNeurons   = 32
@@ -44,6 +50,7 @@ var analysisLayer2 = analysisDenseLayer{
 	sigmoid:      true,
 }
 
+// tansigApprox is the rational tanh approximation (mlp.c tansig_approx).
 func tansigApprox(x float32) float32 {
 	const (
 		n0 = 952.52801514
@@ -70,67 +77,74 @@ func sigmoidApprox(x float32) float32 {
 	return 0.5 + 0.5*tansigApprox(0.5*x)
 }
 
+// gemmAccum accumulates weights*x into out; weights are column-major with the
+// given stride (mlp.c gemm_accum).
 func gemmAccum(out []float32, weights []int8, rows, cols, colStride int, x []float32) {
-	for i := 0; i < rows; i++ {
-		for j := 0; j < cols; j++ {
+	for i := range rows {
+		for j := range cols {
 			out[i] += float32(weights[j*colStride+i]) * x[j]
 		}
 	}
 }
 
+// computeDense evaluates a dense layer (analysis_compute_dense).
 func (l *analysisDenseLayer) compute(output, input []float32) {
 	N := l.nbNeurons
-	for i := 0; i < N; i++ {
+	for i := range N {
 		output[i] = float32(l.bias[i])
 	}
 	gemmAccum(output, l.inputWeights, N, l.nbInputs, N, input)
-	for i := 0; i < N; i++ {
+	for i := range N {
 		output[i] *= mlpWeightsScale
 	}
 	if l.sigmoid {
-		for i := 0; i < N; i++ {
+		for i := range N {
 			output[i] = sigmoidApprox(output[i])
 		}
 	} else {
-		for i := 0; i < N; i++ {
+		for i := range N {
 			output[i] = tansigApprox(output[i])
 		}
 	}
 }
 
+// computeGRU evaluates one GRU step in place on state (analysis_compute_gru).
 func (g *analysisGRULayer) compute(state, input []float32) {
 	M := g.nbInputs
 	N := g.nbNeurons
 	stride := 3 * N
 	var tmp, z, r, h [mlpMaxNeurons]float32
 
-	for i := 0; i < N; i++ {
+	// Update gate.
+	for i := range N {
 		z[i] = float32(g.bias[i])
 	}
 	gemmAccum(z[:], g.inputWeights, N, M, stride, input)
 	gemmAccum(z[:], g.recurrentWeights, N, N, stride, state)
-	for i := 0; i < N; i++ {
+	for i := range N {
 		z[i] = sigmoidApprox(mlpWeightsScale * z[i])
 	}
 
-	for i := 0; i < N; i++ {
+	// Reset gate.
+	for i := range N {
 		r[i] = float32(g.bias[N+i])
 	}
 	gemmAccum(r[:], g.inputWeights[N:], N, M, stride, input)
 	gemmAccum(r[:], g.recurrentWeights[N:], N, N, stride, state)
-	for i := 0; i < N; i++ {
+	for i := range N {
 		r[i] = sigmoidApprox(mlpWeightsScale * r[i])
 	}
 
-	for i := 0; i < N; i++ {
+	// Output.
+	for i := range N {
 		h[i] = float32(g.bias[2*N+i])
 	}
-	for i := 0; i < N; i++ {
+	for i := range N {
 		tmp[i] = state[i] * r[i]
 	}
 	gemmAccum(h[:], g.inputWeights[2*N:], N, M, stride, input)
 	gemmAccum(h[:], g.recurrentWeights[2*N:], N, N, stride, tmp[:])
-	for i := 0; i < N; i++ {
+	for i := range N {
 		state[i] = z[i]*state[i] + (1-z[i])*tansigApprox(mlpWeightsScale*h[i])
 	}
 }

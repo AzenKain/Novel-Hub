@@ -139,7 +139,7 @@ func TestMergeTracks(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := waxflow.New()
-	info, err := e.Probe(src, "", nil)
+	info, err := e.Probe(ctx, src, "", nil)
 	if err != nil {
 		t.Fatalf("probe merged output: %v", err)
 	}
@@ -183,7 +183,7 @@ func probeDuration(t *testing.T, path string) time.Duration {
 		t.Fatalf("sniff %s: %v", path, err)
 	}
 	e := waxflow.New()
-	info, err := e.Probe(src, "", nil)
+	info, err := e.Probe(context.Background(), src, "", nil)
 	if err != nil {
 		t.Fatalf("probe %s: %v", path, err)
 	}
@@ -214,6 +214,14 @@ func TestMergeTracksAllFormats(t *testing.T) {
 		{"m4a-alac", base + "/mp4/testdata/alac-stereo.m4a", base + "/mp4/testdata/alac-mono-tail.m4a"},
 		{"aac-adts", base + "/adts/testdata/stereo.aac", base + "/adts/testdata/mono.aac"},
 		{"mixed-mp3-flac", base + "/mpa/testdata/golden-44k-mono-128-seek.mp3", base + "/flacn/testdata/golden-sine-s16-l5.flac"},
+		{"ogg-opus-vorbis", base + "/ogg/testdata/golden-opus.opus", base + "/ogg/testdata/golden-vorbis.ogg"},
+		{"mka-flac-webm-opus", base + "/mka/testdata/seed-flac.mka", base + "/mka/testdata/seed-opus.webm"},
+		{"ape-wavpack", base + "/apen/testdata/golden-known.ape", base + "/wv/testdata/golden-known.wv"},
+		{"musepack", base + "/mpc/testdata/gapless-sv7.mpc", base + "/mpc/testdata/seek.mpc"},
+		{"wma-v1-v2", base + "/asf/testdata/sine-wmav1.wma", base + "/asf/testdata/sine-wmav2.wma"},
+		{"wma-pro-lossless-voice", base + "/asf/testdata/pro-s16.wma", base + "/asf/testdata/voice-mono.wma"},
+		{"he-aac-v1-v2", "../../pkg/waxflow/codec/aac/testdata/fdk_he_v1.m4a", "../../pkg/waxflow/codec/aac/testdata/fdk_he_v2.m4a"},
+		{"mp4-pcm51-g711", base + "/mp4/testdata/pcm-51.mp4", base + "/mp4/testdata/g711-alaw.mov"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -243,7 +251,7 @@ func TestMergeTracksAllFormats(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			info, err := waxflow.New().Probe(src, "", nil)
+			info, err := waxflow.New().Probe(ctx, src, "", nil)
 			if err != nil {
 				t.Fatalf("probe merged output: %v", err)
 			}
@@ -328,6 +336,55 @@ func TestGainMediaClampsToIntDomain(t *testing.T) {
 		t.Fatalf("peak = %d, want an int16 domain extreme (32767/32768), not the unclamped 40000", peak)
 	}
 }
+
+func TestOpenMergeSegmentMeasuredAndEdgeCases(t *testing.T) {
+	e := waxflow.New()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Unmeasured ADTS AAC file sliced mid-stream (exercises MeasureLength + SliceMeasured).
+	adtsPath := "../../pkg/waxflow/container/adts/testdata/mono.aac"
+	mADTS, err := openMergeSegment(ctx, e, adtsPath, 0.05, 0.25, 1.0)
+	if err != nil {
+		t.Fatalf("openMergeSegment ADTS slice: %v", err)
+	}
+	if mADTS.Track.Samples <= 0 || !mADTS.Track.SamplesExact {
+		t.Fatalf("expected exact measured samples for ADTS slice, got %+v", mADTS.Track)
+	}
+	medADTS, err := mADTS.Open()
+	if err != nil {
+		t.Fatalf("open ADTS slice: %v", err)
+	}
+	_ = medADTS.Close()
+
+	// Advisory-length WMA Pro file sliced mid-stream (exercises SamplesAdvisory -> MeasureLength + SliceMeasured).
+	wmaProPath := "../../pkg/waxflow/container/asf/testdata/pro-s16.wma"
+	mWMA, err := openMergeSegment(ctx, e, wmaProPath, 0.05, 0.25, 1.5)
+	if err != nil {
+		t.Fatalf("openMergeSegment WMA Pro slice: %v", err)
+	}
+	if mWMA.Track.Samples <= 0 || mWMA.Track.SamplesAdvisory {
+		t.Fatalf("expected non-advisory measured samples for WMA Pro slice, got %+v", mWMA.Track)
+	}
+	medWMA, err := mWMA.Open()
+	if err != nil {
+		t.Fatalf("open WMA Pro slice: %v", err)
+	}
+	_ = medWMA.Close()
+
+	// Empty / past-end slice must fail.
+	wav := "../../pkg/waxflow/container/riff/testdata/golden-f32.wav"
+	if _, err := openMergeSegment(ctx, e, wav, 10, 20, 1.0); err == nil {
+		t.Fatal("expected error for segment past end of file")
+	}
+	if _, err := openMergeSegment(ctx, e, wav, 0.5, 0.2, 1.0); err == nil {
+		t.Fatal("expected error for inverted segment [0.5, 0.2)")
+	}
+	if _, err := openMergeSegment(ctx, e, filepath.Join(t.TempDir(), "missing.wav"), 0, 1, 1.0); err == nil {
+		t.Fatal("expected error for missing file")
+	}
+}
+
 func seedAudnexusFixture(t *testing.T) (*servicesDBFixture, *audiobookService) {
 	t.Helper()
 	db := auditDB(t)

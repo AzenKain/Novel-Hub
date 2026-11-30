@@ -1,15 +1,15 @@
 package mpa
 
 import (
-	"bytes"
+	"context"
 	"fmt"
-	"io"
 
 	"novelhub/pkg/waxflow/codec"
-	"novelhub/pkg/waxflow/codec/mp3"
 	"novelhub/pkg/waxflow/container"
+	"novelhub/pkg/waxflow/container/internal/diag"
 	"novelhub/pkg/waxflow/container/internal/id3"
-	"novelhub/pkg/waxflow/container/internal/srcwin"
+	"novelhub/pkg/waxflow/container/internal/mpegframes"
+	"novelhub/pkg/waxflow/container/internal/trailer"
 	"novelhub/pkg/waxflow/waxerr"
 )
 
@@ -19,143 +19,98 @@ var (
 	_ container.Warner  = (*Demuxer)(nil)
 )
 
+// Hostile-input caps (ADR-0005 invariants). The walk's own caps live in
+// container/internal/mpegframes; these are the tag baggage around it.
 const (
-	maxResync      = 1 << 20
-	minFrameLen    = 24
-	maxID3Tags     = 8
-	trailerScan    = 64 << 10
-	reservoirCover = 511 + 64
-	stateFrames    = 3
+	// maxID3Tags bounds leading tag skipping (tags stack).
+	maxID3Tags = 8
+	// trailerScan is how far back trailing tag recognition looks.
+	trailerScan = 64 << 10
 )
 
-// DemuxerOptions configures parsing.
-type DemuxerOptions struct {
-	Strict bool
-}
+// DemuxerVersion is this demuxer's term in the ADR-0004 cache key, carried
+// by its track. Bump it for a change that makes the demuxer deliver other
+// samples for a file that has not changed.
+const DemuxerVersion = "mpa-demux-2"
 
 // Demuxer reads one MP3 track from an elementary stream source.
 type Demuxer struct {
-	src  container.Source
-	opts DemuxerOptions
-
-	hdr      mp3.Header
-	spf      int64
-	track    container.Track
-	warnings []container.Warning
-
-	firstFrame int64
-
-	idx  []int64
-	done bool
-	grew bool
-
-	cur int64
-
-	w srcwin.Window
+	// walk is the frame index and the window it walks, pkts the packet
+	// stream over it; this package owns the tags around them and the track
+	// those frames describe.
+	walk  *mpegframes.Walker
+	pkts  *mpegframes.Reader
+	track container.Track
+	log   diag.Log
+	// indexer answers container.Indexer and container.Walker over pkts.
+	indexer mpegframes.Indexed
 }
 
-// NewDemuxer parses the stream head (tags, the VBR metadata frame) and positions on the first audio frame.
-func NewDemuxer(src container.Source, opts *DemuxerOptions) (*Demuxer, error) {
-	d := &Demuxer{src: src, w: srcwin.New(src, src.Size(), "mpa: reading frame data")}
-	if opts != nil {
-		d.opts = *opts
-	}
+// NewDemuxer parses the stream head (tags, the VBR metadata frame) and
+// positions on the first audio frame. The returned Demuxer implements
+// container.Seeker and container.Warner.
+func NewDemuxer(src container.Source, opts *container.DemuxerOptions) (*Demuxer, error) {
+	d := &Demuxer{log: diag.New("mp3: ", opts)}
+	d.walk = mpegframes.New(src, src.Size(), mpegframes.Options{
+		Prefix:  "mp3: ",
+		Warn:    func(off int64, msg string) error { return d.warn(off, "%s", msg) },
+		Note:    func(off int64, msg string) { d.note(off, "%s", msg) },
+		Trailer: d.recognizedTrailer,
+		// Padding is not asked for: nothing here confirms a peel, and a
+		// run of NULs behind the frames is recognizedTrailer's to answer.
+		Trailers: trailer.APEv2 | trailer.ID3v1 | trailer.ID3v2 | trailer.Lyrics3,
+		Joined:   true,
+	})
 	if err := d.parse(); err != nil {
 		return nil, err
 	}
 	return d, nil
 }
 
+// warn records tolerated damage, or fails in strict mode.
 func (d *Demuxer) warn(off int64, format string, args ...any) error {
-	msg := fmt.Sprintf(format, args...)
-	if d.opts.Strict {
-		return waxerr.New(waxerr.CodeUnsupportedFormat,
-			fmt.Sprintf("mpa: %s (at offset %d)", msg, off))
-	}
-	d.warnings = append(d.warnings, container.Warning{Offset: off, Msg: msg})
-	return nil
+	return d.log.Warn(off, format, args...)
+}
+
+// note records a finding Strict must not escalate: the file is loose rather
+// than damaged, and it still reads exactly as it stands.
+func (d *Demuxer) note(off int64, format string, args ...any) {
+	d.log.Note(off, format, args...)
 }
 
 func (d *Demuxer) parse() error {
+	// Skip leading ID3v2 tags (stacked ones included).
 	off := int64(0)
 	for range maxID3Tags {
-		head := d.w.BytesAt(off, 10)
+		head := d.walk.Bytes(off, 10)
 		n := id3.Size(head)
-		if n == 0 || off+n > d.w.DataEnd() {
+		if n == 0 || off+n > d.walk.DataEnd() {
 			break
 		}
 		off += n
 	}
 
-	if fh, err := mp3.ParseHeader(d.w.BytesAt(off, mp3.HeaderLen)); err == nil && fh.Size() == 0 {
-		return waxerr.New(waxerr.CodeUnsupportedFormat, "mpa: free-format stream")
-	}
-
-	first, h, ok := d.nextCandidate(off, off+maxResync)
-	if !ok {
-		if d.w.Err() != nil {
-			return d.w.Err()
-		}
-		return waxerr.New(waxerr.CodeUnsupportedFormat, "mpa: no Layer III frames found")
-	}
-	if first != off {
-		if err := d.warn(off, "%d unparsable bytes before the first frame", first-off); err != nil {
-			return err
-		}
-	}
-
-	tag, hasTag := vbrTag{delay: -1, padding: -1}, false
-	if frame := d.w.BytesAt(first, h.Size()); len(frame) == h.Size() {
-		if t, ok := parseVBRTag(h, frame); ok {
-			tag, hasTag = t, true
-			first += int64(h.Size())
-			fh, err := mp3.ParseHeader(d.w.BytesAt(first, mp3.HeaderLen))
-			if err != nil || !h.Kin(fh) {
-				var ok bool
-				first, fh, ok = d.nextCandidate(first, first+maxResync)
-				if !ok {
-					if d.w.Err() != nil {
-						return d.w.Err()
-					}
-					return waxerr.New(waxerr.CodeUnsupportedFormat, "mpa: no audio frames after the VBR tag")
-				}
-			}
-			h = fh
-		}
-	}
-	if d.w.Err() != nil {
-		return d.w.Err()
-	}
-
-	d.hdr = h
-	d.spf = int64(h.SamplesPerFrame())
-	d.firstFrame = first
-	if first+int64(h.Size()) <= d.w.DataEnd() {
-		d.idx = append(d.idx, first)
-	} else if err := d.warn(first, "the only frame is truncated, dropped"); err != nil {
+	tag, _, err := d.walk.Begin(off)
+	if err != nil {
 		return err
 	}
+	d.pkts = d.walk.Reader()
+	d.indexer = mpegframes.NewIndexed(d.pkts, &d.track)
 
-	f := h.PCMFormat()
+	f := d.walk.Header().PCMFormat()
 	if err := f.Valid(); err != nil {
-		return waxerr.Wrap(waxerr.CodeUnsupportedFormat, "mpa: unusable format", err)
+		return container.UnusableFormat("mp3", f, err)
 	}
 
-	samples, delay, padding := int64(-1), int64(0), int64(0)
-	if hasTag && tag.delay >= 0 && tag.frames > 0 {
-		delay = tag.delay + decoderDelay
-		padding = max(tag.padding-decoderDelay, 0)
-		samples = max(tag.frames*d.spf-delay-padding, 0)
-	} else if hasTag && tag.frames > 0 {
-		samples = tag.frames * d.spf
-	}
+	samples, delay, padding := tag.Gapless(d.walk.SamplesPerFrame())
 	d.track = container.Track{
-		Codec:   codec.MP3,
-		Fmt:     f,
-		Samples: samples,
-		Delay:   delay,
-		Padding: padding,
-		Default: true,
+		Codec:          codec.MP3,
+		Fmt:            f,
+		DemuxerVersion: DemuxerVersion,
+		Samples:        samples,
+		Delay:          delay,
+		Padding:        padding,
+		Default:        true,
 	}
 	return nil
 }
@@ -164,114 +119,37 @@ func (d *Demuxer) parse() error {
 func (d *Demuxer) Tracks() []container.Track { return []container.Track{d.track} }
 
 // Warnings returns damage tolerated during parsing.
-func (d *Demuxer) Warnings() []container.Warning { return d.warnings }
+func (d *Demuxer) Warnings() []container.Warning { return d.log.List() }
 
-func (d *Demuxer) nextCandidate(from, limit int64) (int64, mp3.Header, bool) {
-	limit = min(limit, d.w.DataEnd())
-	ref := d.hdr
-	haveRef := d.spf != 0
-	for off := from; off < limit; {
-		buf := d.w.BytesAt(off, srcwin.Chunk)
-		if len(buf) == 0 {
-			return 0, mp3.Header{}, false
-		}
-		i := bytes.IndexByte(buf, 0xFF)
-		if i < 0 {
-			off += int64(len(buf))
-			continue
-		}
-		cand := off + int64(i)
-		if cand >= limit {
-			return 0, mp3.Header{}, false
-		}
-		h, err := mp3.ParseHeader(d.w.BytesAt(cand, mp3.HeaderLen))
-		if err == nil && h.Size() != 0 && (!haveRef || ref.Kin(h)) {
-			next := cand + int64(h.Size())
-			if next >= d.w.DataEnd() {
-				return cand, h, true
-			}
-			nh, nerr := mp3.ParseHeader(d.w.BytesAt(next, mp3.HeaderLen))
-			if nerr == nil && h.Kin(nh) {
-				return cand, h, true
-			}
-		}
-		off = cand + 1
-	}
-	return 0, mp3.Header{}, false
-}
+// DamageCount implements container.Damaged.
+func (d *Demuxer) DamageCount() int { return d.log.DamageCount() }
 
-func (d *Demuxer) frameAt(off int64) (mp3.Header, bool) {
-	h, err := mp3.ParseHeader(d.w.BytesAt(off, mp3.HeaderLen))
-	if err != nil || !d.hdr.Kin(h) || h.Size() == 0 {
-		return mp3.Header{}, false
-	}
-	return h, true
-}
+// TruncatedSamples implements container.Truncated: what the metadata frame's
+// count declares past the run, known once the walk has reached its end.
+func (d *Demuxer) TruncatedSamples(int) int64 { return d.walk.Truncated() }
 
-func (d *Demuxer) extend() (bool, error) {
-	if d.done {
-		return false, nil
-	}
-	if d.w.Err() != nil {
-		return false, d.w.Err()
-	}
-	if len(d.idx) == 0 {
-		d.done = true
-		return false, nil
-	}
-	last := d.idx[len(d.idx)-1]
-	h, ok := d.frameAt(last)
-	if !ok {
-		d.done = true
-		return false, d.w.Err()
-	}
-	next := last + int64(h.Size())
-	if next >= d.w.DataEnd() {
-		d.done = true
-		return false, nil
-	}
-	cand := next
-	nh, ok := d.frameAt(next)
-	if !ok {
-		cand, nh, ok = d.nextCandidate(next, next+maxResync)
-		if !ok {
-			if d.w.Err() != nil {
-				return false, d.w.Err()
-			}
-			d.done = true
-			if tail := d.w.DataEnd() - next; tail > 0 && !d.recognizedTrailer(next) {
-				return false, d.warn(next, "%d trailing bytes are not frames, dropped", tail)
-			}
-			return false, nil
-		}
-		if err := d.warn(next, "%d unparsable bytes skipped", cand-next); err != nil {
-			return false, err
-		}
-	}
-	if cand+int64(nh.Size()) > d.w.DataEnd() {
-		d.done = true
-		return false, d.warn(cand, "truncated final frame dropped")
-	}
-	d.idx = append(d.idx, cand)
-	d.grew = true
-	return true, nil
-}
-
+// recognizedTrailer reports whether the region from off to the end of
+// data is plain tag baggage: ID3v1, APEv2, an appended ID3v2, Lyrics3,
+// or NUL padding, possibly stacked. It is what makes a bare stream's end
+// different from a wrapped one's, where the chunk bounds the frames and
+// anything else inside it is damage. The whole tags at the file's end are
+// already peeled off the data (mpegframes.Options.Trailers), so what reaches
+// here is what lies in front of them: padding, or a tag cut short.
 func (d *Demuxer) recognizedTrailer(off int64) bool {
-	if d.w.DataEnd()-off > trailerScan {
+	if d.walk.DataEnd()-off > trailerScan {
 		return false
 	}
-	b := d.w.BytesAt(off, int(d.w.DataEnd()-off))
+	b := d.walk.Bytes(off, int(d.walk.DataEnd()-off))
 	for len(b) > 0 {
 		switch {
 		case len(b) >= 3 && string(b[:3]) == "TAG":
 			b = b[min(128, len(b)):]
 		case len(b) >= 8 && string(b[:8]) == "APETAGEX":
-			return true
+			return true // size fields point forward; accept the rest
 		case id3.Size(b) > 0:
 			n := id3.Size(b)
 			if n > int64(len(b)) {
-				return true
+				return true // truncated tag is still a tag
 			}
 			b = b[n:]
 		case len(b) >= 11 && string(b[:11]) == "LYRICSBEGIN":
@@ -289,112 +167,19 @@ func (d *Demuxer) recognizedTrailer(off int64) bool {
 	return true
 }
 
-func (d *Demuxer) frameNo(n int64) (int64, error) {
-	for int64(len(d.idx)) <= n {
-		grew, err := d.extend()
-		if err != nil {
-			return 0, err
-		}
-		if !grew {
-			break
-		}
-	}
-	return int64(len(d.idx)) - 1, nil
-}
+// ReadPacket yields one whole frame. Packet data is reused across calls.
+func (d *Demuxer) ReadPacket(pkt *container.Packet) error { return d.pkts.ReadPacket(pkt) }
 
-// ReadPacket yields one whole frame.
-func (d *Demuxer) ReadPacket(pkt *container.Packet) error {
-	lastNo, err := d.frameNo(d.cur)
-	if err != nil {
-		return err
-	}
-	if d.cur > lastNo || lastNo < 0 {
-		if d.w.Err() != nil {
-			return d.w.Err()
-		}
-		return io.EOF
-	}
-	off := d.idx[d.cur]
-	h, ok := d.frameAt(off)
-	if !ok {
-		if d.w.Err() != nil {
-			return d.w.Err()
-		}
-		return waxerr.New(waxerr.CodeSourceUnreadable, "mpa: indexed frame vanished")
-	}
-	d.w.Trim(off)
-	data := d.w.BytesAt(off, h.Size())
-	if len(data) != h.Size() {
-		if d.w.Err() != nil {
-			return d.w.Err()
-		}
-		return waxerr.New(waxerr.CodeSourceUnreadable, "mpa: reading frame data")
-	}
-	*pkt = container.Packet{
-		Track: 0,
-		Packet: codec.Packet{
-			Data: data,
-			PTS:  d.cur * d.spf,
-			Dur:  d.spf,
-			Sync: syncFrame(h, data),
-		},
-	}
-	d.cur++
-	return nil
-}
-
-func syncFrame(h mp3.Header, frame []byte) bool {
-	off := mp3.HeaderLen
-	if h.Protected {
-		off += 2
-	}
-	if len(frame) <= off+1 {
-		return false
-	}
-	if h.Version == mp3.MPEG1 {
-		return frame[off] == 0 && frame[off+1]&0x80 == 0
-	}
-	return frame[off] == 0
-}
-
-// SeekSample repositions so the reader is far enough before the target that decoder state converges: landings precede the target frame by stateFrames plus however many frames the bit reservoir's reach needs.
-func (d *Demuxer) SeekSample(track int, sample int64) (int64, error) {
+// SeekSample repositions so the reader is far enough before the target
+// that decoder state converges; see mpegframes.Walker.Landing. format.Media
+// decodes and discards from the landing, so the seek is sample-exact
+// regardless of the backoff depth.
+func (d *Demuxer) SeekSample(ctx context.Context, track int, sample int64) (int64, error) {
 	if track != 0 {
-		return 0, waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf("mpa: no track %d", track))
+		return 0, waxerr.New(waxerr.CodeInvalidRequest, fmt.Sprintf("mp3: no track %d", track))
 	}
 	if sample < 0 {
-		return 0, waxerr.New(waxerr.CodeInvalidRequest, "mpa: negative seek target")
+		return 0, waxerr.New(waxerr.CodeInvalidRequest, "mp3: negative seek target")
 	}
-	target := sample / d.spf
-	lastNo, err := d.frameNo(target)
-	if err != nil {
-		return 0, err
-	}
-	if lastNo < 0 {
-		return 0, nil
-	}
-	target = min(target, lastNo)
-
-	overhead := int64(mp3.HeaderLen + d.hdr.SideInfoLen())
-	if d.hdr.Protected {
-		overhead += 2
-	}
-	land := max(target-stateFrames, 0)
-	cover := int64(0)
-	for land > 0 && cover < reservoirCover {
-		land--
-		cover += max(d.frameSize(land)-overhead, 0)
-	}
-	d.cur = land
-	return land * d.spf, nil
-}
-
-func (d *Demuxer) frameSize(n int64) int64 {
-	if n+1 < int64(len(d.idx)) {
-		return d.idx[n+1] - d.idx[n]
-	}
-	if h, ok := d.frameAt(d.idx[n]); ok {
-		return int64(h.Size())
-	}
-	return 0
+	return d.pkts.SeekSample(ctx, sample)
 }

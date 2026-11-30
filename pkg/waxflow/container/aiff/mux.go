@@ -8,15 +8,24 @@ import (
 	"novelhub/pkg/waxflow/codec"
 	"novelhub/pkg/waxflow/codec/pcm"
 	"novelhub/pkg/waxflow/container"
+	"novelhub/pkg/waxflow/internal/muxseek"
 	"novelhub/pkg/waxflow/waxerr"
 )
 
 var _ container.Muxer = (*Muxer)(nil)
 
-// Muxer writes one PCM track as AIFF (big-endian integers) or AIFF-C (floats).
+// MuxerVersion is this muxer's term in the ADR-0004 cache key. Bump it for a
+// change to what gets written around unchanged encoded packets, which no
+// encoder or DSP version can notice.
+const MuxerVersion = "aiff-mux-1"
+
+// Muxer writes one PCM track as AIFF (big-endian integers) or AIFF-C
+// (floats). NeedsSeek reports true: AIFF has no streaming form, so the
+// FORM size, COMM frame count, and SSND size are back-patched at End, so
+// Begin refuses a destination it cannot seek.
 type Muxer struct {
-	w  io.Writer
-	ws io.WriteSeeker
+	w     io.Writer
+	patch muxseek.Patcher
 
 	cfg        pcm.Config
 	fmt        audio.Format
@@ -24,22 +33,19 @@ type Muxer struct {
 	aifc       bool
 
 	off       int64
-	formOff   int64
-	framesOff int64
-	ssndOff   int64
+	formOff   int64 // offset of the FORM size field
+	framesOff int64 // offset of COMM numSampleFrames
+	ssndOff   int64 // offset of the SSND chunk header
 
 	frames int64
 	began  bool
 	ended  bool
 }
 
-// NewMuxer returns an AIFF muxer writing to w.
+// NewMuxer returns an AIFF muxer writing to w. Begin fails unless w can
+// actually seek; callers should check NeedsSeek and provide a file.
 func NewMuxer(w io.Writer) *Muxer {
-	m := &Muxer{w: w}
-	if ws, ok := w.(io.WriteSeeker); ok {
-		m.ws = ws
-	}
-	return m
+	return &Muxer{w: w}
 }
 
 // NeedsSeek reports true: AIFF cannot be written to a plain stream.
@@ -50,7 +56,8 @@ func (m *Muxer) Begin(tracks []container.Track) error {
 	if m.began {
 		return waxerr.New(waxerr.CodeInternal, "aiff: Begin called twice")
 	}
-	if m.ws == nil {
+	m.patch = muxseek.New(m.w, "aiff")
+	if !m.patch.Seekable() {
 		return waxerr.New(waxerr.CodeInvalidRequest, "aiff: output requires a seekable destination (AIFF has no streaming form)")
 	}
 	if len(tracks) != 1 {
@@ -81,9 +88,18 @@ func (m *Muxer) Begin(tracks []container.Track) error {
 	return m.writeHeaders()
 }
 
+// checkWireConfig rejects wire encodings this muxer does not emit: plain
+// AIFF holds big-endian signed integers (endianness is moot for 8-bit),
+// AIFF-C adds big-endian floats. Little-endian and unsigned wires exist
+// only on the read side (sowt, raw).
 func (m *Muxer) checkWireConfig(cfg pcm.Config) error {
 	bad := func(msg string) error {
 		return waxerr.New(waxerr.CodeUnsupportedFormat, "aiff: "+msg)
+	}
+	if cfg.Order != nil {
+		// A decode-side mapping: the packets are in the file's order and the
+		// header would claim the mask's, so a copy must not write them.
+		return bad("a permuted channel order cannot be copied; decode it instead")
 	}
 	switch cfg.Encoding {
 	case pcm.SignedInt:
@@ -97,6 +113,10 @@ func (m *Muxer) checkWireConfig(cfg pcm.Config) error {
 	default:
 		return bad(fmt.Sprintf("no AIFF output for %v PCM", cfg.Encoding))
 	}
+	// COMM sampleSize is AIFF's only width field: readers derive storage
+	// as ceil(sampleSize/8) bytes. A container word wider than that (for
+	// example 24 valid bits in 32-bit words) cannot be represented; the
+	// payload would misalign against the declared width.
 	valid := cfg.ValidBits
 	if valid == 0 {
 		valid = cfg.Bits
@@ -123,13 +143,15 @@ func (m *Muxer) writeHeaders() error {
 		}
 	}
 
+	// COMM. Valid bits go in sampleSize; the container packs them in
+	// whole bytes, matching the wire config by construction.
 	bits := m.cfg.Bits
 	if m.cfg.ValidBits != 0 {
 		bits = m.cfg.ValidBits
 	}
 	commSize := uint32(18)
 	if m.aifc {
-		commSize = 18 + 4 + 2
+		commSize = 18 + 4 + 2 // compression type + empty pascal string
 	}
 	rate := toExt80(float64(m.fmt.Rate))
 	if err := m.write([]byte(idCOMM), u32be(commSize), u16be(uint16(m.fmt.Channels))); err != nil {
@@ -144,13 +166,14 @@ func (m *Muxer) writeHeaders() error {
 		if m.cfg.Bits == 64 {
 			comp = compFl64
 		}
+		// An empty pascal string is one count byte padded to even length.
 		if err := m.write([]byte(comp), []byte{0, 0}); err != nil {
 			return err
 		}
 	}
 
 	m.ssndOff = m.off
-	return m.write([]byte(idSSND), u32be(0), u32be(0), u32be(0))
+	return m.write([]byte(idSSND), u32be(0), u32be(0), u32be(0)) // size, offset, blockSize
 }
 
 // WritePacket appends raw interleaved PCM bytes.
@@ -164,6 +187,8 @@ func (m *Muxer) WritePacket(pkt container.Packet) error {
 	if len(pkt.Data)%m.frameBytes != 0 {
 		return waxerr.New(waxerr.CodeInternal, "aiff: packet is not whole frames")
 	}
+	// Fail before writing terabytes that End would reject anyway: the
+	// FORM size field cannot represent output past 4 GiB.
 	if m.off+int64(len(pkt.Data))-8 > size32Max {
 		return waxerr.New(waxerr.CodeUnsupportedFormat,
 			"aiff: output would exceed AIFF's 4 GiB limit (use WAV, which upgrades to RF64)")
@@ -197,19 +222,16 @@ func (m *Muxer) End(trailer codec.Trailer) error {
 	if m.off-8 > size32Max {
 		return waxerr.New(waxerr.CodeUnsupportedFormat, "aiff: output exceeds AIFF's 4 GiB limit (use WAV, which upgrades to RF64)")
 	}
-	if err := m.patch(m.formOff, u32be(uint32(m.off-8))); err != nil {
+	if err := m.patch.At(m.formOff, u32be(uint32(m.off-8))); err != nil {
 		return err
 	}
-	if err := m.patch(m.framesOff, u32be(uint32(m.frames))); err != nil {
+	if err := m.patch.At(m.framesOff, u32be(uint32(m.frames))); err != nil {
 		return err
 	}
-	if err := m.patch(m.ssndOff+4, u32be(uint32(8+dataBytes))); err != nil {
+	if err := m.patch.At(m.ssndOff+4, u32be(uint32(8+dataBytes))); err != nil {
 		return err
 	}
-	if _, err := m.ws.Seek(m.off, io.SeekStart); err != nil {
-		return waxerr.Wrap(waxerr.CodeOutputUnwritable, "aiff: seeking to end", err)
-	}
-	return nil
+	return m.patch.Resume(m.off)
 }
 
 func (m *Muxer) write(parts ...[]byte) error {
@@ -218,18 +240,6 @@ func (m *Muxer) write(parts ...[]byte) error {
 		m.off += int64(n)
 		if err != nil {
 			return waxerr.Wrap(waxerr.CodeOutputUnwritable, "aiff: write", err)
-		}
-	}
-	return nil
-}
-
-func (m *Muxer) patch(off int64, parts ...[]byte) error {
-	if _, err := m.ws.Seek(off, io.SeekStart); err != nil {
-		return waxerr.Wrap(waxerr.CodeOutputUnwritable, "aiff: seek for patch", err)
-	}
-	for _, p := range parts {
-		if _, err := m.ws.Write(p); err != nil {
-			return waxerr.Wrap(waxerr.CodeOutputUnwritable, "aiff: patch", err)
 		}
 	}
 	return nil
