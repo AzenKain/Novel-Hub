@@ -4,6 +4,7 @@ import type {
   BootstrapResponse,
   CommonResponse,
   DeckDocument,
+  GridWorkbook,
   LibraryBreakdown,
   ReadingETA,
   ReadingGoal,
@@ -39,6 +40,37 @@ export const readerService = {
     } catch (error) {
       if (axios.isAxiosError(error) && error.response)
         return error.response.data as CommonResponse<DeckDocument>;
+      throw error;
+    }
+  },
+
+  async getGrid(
+    book_id: string,
+    opts?: {
+      file_id?: string;
+      sheet?: number;
+      row_start?: number;
+      row_limit?: number;
+    },
+  ): Promise<CommonResponse<GridWorkbook>> {
+    const params = new URLSearchParams();
+    if (opts?.file_id) params.set("file_id", opts.file_id);
+    if (opts?.sheet !== undefined) params.set("sheet", String(opts.sheet));
+    if (opts?.row_start !== undefined && opts.row_start > 0) {
+      params.set("row_start", String(opts.row_start));
+    }
+    if (opts?.row_limit !== undefined && opts.row_limit > 0) {
+      params.set("row_limit", String(opts.row_limit));
+    }
+    const qs = params.toString();
+    try {
+      const res = await api.get(
+        `/reader/${book_id}/grid${qs ? `?${qs}` : ""}`,
+      );
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response)
+        return error.response.data as CommonResponse<GridWorkbook>;
       throw error;
     }
   },

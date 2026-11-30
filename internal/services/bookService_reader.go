@@ -16,6 +16,7 @@ import (
 	"novelhub/pkg/constants"
 	"novelhub/pkg/deckdoc"
 	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/griddoc"
 	"novelhub/pkg/jsonx"
 
 	nethtml "golang.org/x/net/html"
@@ -49,6 +50,84 @@ func (s *bookService) GetPresentationDeck(ctx context.Context, bookID string, fi
 			return nil, cacheErr
 		}
 		var out response.DeckDocumentResponse
+		if uerr := jsonx.Unmarshal(raw, &out); uerr == nil {
+			return &out, nil
+		}
+	}
+
+	return buildDTO()
+}
+
+func (s *bookService) GetSpreadsheet(ctx context.Context, bookID string, fileID string, sheet *int, rowStart int, rowLimit int) (*response.GridDocumentResponse, error) {
+	file, err := s.GetBookFile(ctx, bookID, fileID)
+	if err != nil {
+		return nil, err
+	}
+
+	sheetIdx := -1
+	sheetKey := "default"
+	if sheet != nil {
+		sheetIdx = *sheet
+		sheetKey = strconv.Itoa(sheetIdx)
+	}
+	if rowStart < 0 {
+		rowStart = 0
+	}
+	if rowLimit <= 0 {
+		rowLimit = griddoc.DefaultRenderRowLimit
+	}
+	if rowLimit > griddoc.MaxRenderRowLimit {
+		rowLimit = griddoc.MaxRenderRowLimit
+	}
+
+	buildDTO := func() (*response.GridDocumentResponse, error) {
+		wbKey := bookID + "|" + file.ID + "|" + strconv.FormatInt(file.ModTime.UnixNano(), 10)
+		var wb *griddoc.Workbook
+		s.gridWbMu.Lock()
+		for i, entry := range s.gridWbLRU {
+			if entry.key == wbKey {
+				wb = entry.wb
+				if i > 0 {
+					copy(s.gridWbLRU[1:i+1], s.gridWbLRU[0:i])
+					s.gridWbLRU[0] = entry
+				}
+				break
+			}
+		}
+		s.gridWbMu.Unlock()
+
+		if wb == nil {
+			var parseErr error
+			wb, parseErr = griddoc.Open(file.Path)
+			if parseErr != nil {
+				return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to parse spreadsheet: "+parseErr.Error())
+			}
+			s.gridWbMu.Lock()
+			const maxCachedWorkbooks = 4
+			s.gridWbLRU = append([]cachedGridWorkbook{{key: wbKey, wb: wb}}, s.gridWbLRU...)
+			if len(s.gridWbLRU) > maxCachedWorkbooks {
+				s.gridWbLRU = s.gridWbLRU[:maxCachedWorkbooks]
+			}
+			s.gridWbMu.Unlock()
+		}
+
+		assetPrefix := `/api/v1/reader/` + url.PathEscape(bookID) + `/asset`
+		return wb.ToRenderDTO(assetPrefix, file.ID, sheetIdx, rowStart, rowLimit), nil
+	}
+
+	if s.assetCache != nil {
+		key := cache.BuildKey(constants.CacheKeyReaderGrid, bookID, file.ID, file.ModTime, sheetKey, rowStart, rowLimit)
+		raw, cacheErr := s.assetCache.GetOrLoad(key, func() ([]byte, error) {
+			dto, derr := buildDTO()
+			if derr != nil {
+				return nil, derr
+			}
+			return jsonx.Marshal(dto)
+		})
+		if cacheErr != nil {
+			return nil, cacheErr
+		}
+		var out response.GridDocumentResponse
 		if uerr := jsonx.Unmarshal(raw, &out); uerr == nil {
 			return &out, nil
 		}

@@ -80,5 +80,18 @@ func TestSpreadsheetParserWithRealFiles(t *testing.T) {
 		if !strings.Contains(sheet1, "<table") {
 			t.Errorf("expected table in xls content, got: %s", sheet1)
 		}
+		if len(meta.CoverData) == 0 || !strings.Contains(string(meta.CoverData), "<svg") {
+			t.Errorf("expected SVG cover for XLS workbook")
+		}
+	}
+
+	// Verify SYLK parsing via spreadsheet parser
+	slkPath := filepath.Join(t.TempDir(), "calc.slk")
+	if err := os.WriteFile(slkPath, []byte("ID;PCAL\nC;Y1;X1;K\"Item\"\nC;Y1;X2;K42\nE\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	slkBook, err := parser.ParseBook(slkPath)
+	if err != nil || len(slkBook.Chapters) != 1 || !strings.Contains(slkBook.Chapters[0].Content, "42") {
+		t.Fatalf("SYLK ParseBook = %+v, err=%v", slkBook, err)
 	}
 }

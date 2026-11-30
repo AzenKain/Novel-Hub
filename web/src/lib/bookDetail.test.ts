@@ -31,9 +31,27 @@ const PRESENTATION_FORMATS = [
   "fodp",
 ];
 
-describe("Word/ODF and Presentation format support in bookDetail & constants", () => {
-  it("treats all supported Word, ODF, and Presentation formats as readable by format or extension", () => {
-    for (const fmt of [...WORD_FORMATS, ...PRESENTATION_FORMATS]) {
+const SPREADSHEET_FORMATS = [
+  "xlsx",
+  "xlsm",
+  "xltx",
+  "xltm",
+  "xlsb",
+  "xls",
+  "xlt",
+  "ods",
+  "ots",
+  "fods",
+  "csv",
+  "tsv",
+  "tab",
+  "slk",
+  "sylk",
+];
+
+describe("Word/ODF, Presentation, and Spreadsheet format support in bookDetail & constants", () => {
+  it("treats all supported Word, ODF, Presentation, and Spreadsheet formats as readable by format or extension", () => {
+    for (const fmt of [...WORD_FORMATS, ...PRESENTATION_FORMATS, ...SPREADSHEET_FORMATS]) {
       const byFormat = {
         id: `f-${fmt}`,
         book_id: "b1",
@@ -54,9 +72,9 @@ describe("Word/ODF and Presentation format support in bookDetail & constants", (
     }
   });
 
-  it("includes every supported Word, ODF, and Presentation extension in BOOK_FILE_ACCEPT", () => {
+  it("includes every supported Word, ODF, Presentation, and Spreadsheet extension in BOOK_FILE_ACCEPT", () => {
     const accepted = new Set(BOOK_FILE_ACCEPT.split(","));
-    for (const fmt of [...WORD_FORMATS, ...PRESENTATION_FORMATS]) {
+    for (const fmt of [...WORD_FORMATS, ...PRESENTATION_FORMATS, ...SPREADSHEET_FORMATS]) {
       expect(accepted.has(`.${fmt}`)).toBe(true);
     }
   });

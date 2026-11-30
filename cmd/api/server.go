@@ -193,10 +193,10 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	parserRegistry.Register(comic.NewParser("rar"), "rar")
 	parserRegistry.Register(comic.NewParser("7z"), "7z")
 	parserRegistry.Register(audiobook.New(), "mp3", "m4a", "m4b", "flac")
-	parserRegistry.Register(csv.NewParser(), "csv", "tsv")
+	parserRegistry.Register(csv.NewParser(), "csv", "tsv", "tab")
 	parserRegistry.Register(tex.NewParser(), "tex", "latex", "ltx")
 	parserRegistry.Register(presentation.NewParser(), "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pot", "pps", "odp", "otp", "fodp")
-	parserRegistry.Register(spreadsheet.NewParser(), "xlsx", "xls", "ods")
+	parserRegistry.Register(spreadsheet.NewParser(), "xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "xlt", "ods", "ots", "fods", "slk", "sylk")
 
 	featureRepo := repositories.NewFeatureRepository(db, ramCache)
 	readListRepo := repositories.NewReadListRepository(db, ramCache)

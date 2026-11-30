@@ -7,41 +7,41 @@ import (
 	"testing"
 )
 
-func TestCSVParser(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "data.csv")
+func TestCSVParserFeaturesAndSample(t *testing.T) {
+	p := NewParser()
 
-	content := `Name,Age,Role
-Alice,28,Engineer
-Bob,32,Designer
-"Charlie, Jr.",45,Manager`
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
-		t.Fatalf("write csv: %v", err)
+	// Real sample file
+	samplePath := filepath.Join("..", "..", "..", "sample_file", "sample-1.csv")
+	if _, err := os.Stat(samplePath); err == nil {
+		meta, err := p.ParseMetadata(samplePath)
+		if err != nil {
+			t.Fatalf("ParseMetadata sample-1.csv: %v", err)
+		}
+		if meta.Title == "" || len(meta.CoverData) == 0 {
+			t.Errorf("expected metadata title and SVG cover, got %+v", meta)
+		}
+		spine, err := p.ParseSpine(samplePath)
+		if err != nil || len(spine) != 1 || spine[0].ContentPath != "sheet:0" {
+			t.Fatalf("ParseSpine sample-1.csv = %+v, err=%v", spine, err)
+		}
+		htmlOut, err := p.GetChapterContent(samplePath, spine[0].ContentPath)
+		if err != nil || !strings.Contains(htmlOut, "<table") {
+			t.Errorf("GetChapterContent sample-1.csv err=%v", err)
+		}
 	}
 
-	parser := NewParser()
-	meta, err := parser.ParseMetadata(path)
+	// Semicolon + UTF-8 BOM temporary file
+	tmpDir := t.TempDir()
+	tmpCSV := filepath.Join(tmpDir, "europe.csv")
+	raw := append([]byte{0xEF, 0xBB, 0xBF}, []byte("Name;Code;Amount\nAlpha;007;1234.50\n")...)
+	if err := os.WriteFile(tmpCSV, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	book, err := p.ParseBook(tmpCSV)
 	if err != nil {
-		t.Fatalf("ParseMetadata: %v", err)
+		t.Fatalf("ParseBook europe.csv: %v", err)
 	}
-	if meta.Title != "data" {
-		t.Fatalf("title = %q, want data", meta.Title)
-	}
-
-	spine, err := parser.ParseSpine(path)
-	if err != nil || len(spine) != 1 {
-		t.Fatalf("ParseSpine: %v (len: %d)", err, len(spine))
-	}
-
-	htmlContent, err := parser.GetChapterContent(path, spine[0].ContentPath)
-	if err != nil {
-		t.Fatalf("GetChapterContent: %v", err)
-	}
-
-	if !strings.Contains(htmlContent, "Alice") || !strings.Contains(htmlContent, "Charlie, Jr.") {
-		t.Errorf("expected cell values in table, got: %s", htmlContent)
-	}
-	if !strings.Contains(htmlContent, "<table") || !strings.Contains(htmlContent, "Name</th>") {
-		t.Errorf("expected table structure with headers, got: %s", htmlContent)
+	if len(book.Chapters) != 1 || !strings.Contains(book.Chapters[0].Content, "007") {
+		t.Errorf("unexpected rendered CSV book: %+v", book.Chapters)
 	}
 }

@@ -183,8 +183,12 @@ export const AdvancedSearchPage: React.FC = () => {
       "otp",
       "fodp",
       "xlsx",
+      "xlsm",
+      "xlsb",
       "xls",
       "ods",
+      "tsv",
+      "slk",
     ];
     const set = new Set([...fetchedFormats, ...defaultFormats]);
     return Array.from(set);

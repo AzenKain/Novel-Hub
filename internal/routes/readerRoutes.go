@@ -16,6 +16,7 @@ func SetupReaderRoutes(router fiber.Router, controller *controllers.ReaderContro
 
 	reader.Get("/:id/bootstrap", middlewares.OptionalJwtAccess(userRepo), controller.GetBootstrap)
 	reader.Get("/:id/deck", middlewares.OptionalJwtAccess(userRepo), controller.GetDeck)
+	reader.Get("/:id/grid", middlewares.OptionalJwtAccess(userRepo), controller.GetGrid)
 	reader.Get("/:id/chapter/:chapterId", middlewares.OptionalJwtAccess(userRepo), controller.GetChapter)
 	reader.Get("/:id/file", middlewares.OptionalJwtAccess(userRepo), controller.GetFile)
 	reader.Get("/:id/images", middlewares.OptionalJwtAccess(userRepo), controller.ListImages)

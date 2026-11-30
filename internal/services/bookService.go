@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +26,7 @@ import (
 	"novelhub/pkg/cache"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/convert"
+	"novelhub/pkg/griddoc"
 	"novelhub/pkg/jsonx"
 	"novelhub/pkg/worker"
 )
@@ -61,6 +63,7 @@ type BookService interface {
 	GetReaderBootstrapWithAccess(ctx context.Context, bookID string, fileID string, claims *response.JWTClaims) (*response.ReaderBootstrapResponse, error)
 	GetChapterHTML(ctx context.Context, bookID string, chapterID string, fileID string) (string, error)
 	GetPresentationDeck(ctx context.Context, bookID string, fileID string) (*response.DeckDocumentResponse, error)
+	GetSpreadsheet(ctx context.Context, bookID string, fileID string, sheet *int, rowStart int, rowLimit int) (*response.GridDocumentResponse, error)
 	GetAsset(ctx context.Context, bookID string, assetPath string, fileID string) (*models.ReaderAssetEntity, error)
 	ListImages(ctx context.Context, bookID string, fileID string) ([]string, error)
 	UpdateCover(ctx context.Context, bookID string, input request.UpdateCoverDto) (string, error)
@@ -97,6 +100,11 @@ type BookService interface {
 	SafeDownloadFilename(title string, ext string) string
 }
 
+type cachedGridWorkbook struct {
+	key string
+	wb  *griddoc.Workbook
+}
+
 type bookService struct {
 	bookRepo       repositories.BookDBRepository
 	featureRepo    repositories.FeatureRepository
@@ -109,6 +117,8 @@ type bookService struct {
 	jobQueue       *worker.Queue
 	webhookService WebhookService
 	assetCache     cache.ByteCache
+	gridWbMu       sync.Mutex
+	gridWbLRU      []cachedGridWorkbook
 }
 
 func NewBookService(repo repositories.BookDBRepository, featureRepo repositories.FeatureRepository, libraryRepo repositories.LibraryRepository, fileRepo repositories.BookFileRepository, parsers ebookparse.Registry, txManager database.TxManager, settings SettingsService, permissions PermissionCache, jobQueue *worker.Queue, assetCache cache.ByteCache) BookService {

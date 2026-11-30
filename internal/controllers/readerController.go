@@ -107,6 +107,32 @@ func (h *ReaderController) GetDeck(c fiber.Ctx) error {
 	return c.JSON(response.CommonResponse{Status: true, Data: deck})
 }
 
+func (h *ReaderController) GetGrid(c fiber.Ctx) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	bookID := c.Params("id")
+	book, err := h.bookService.GetBook(ctx, bookID)
+	if err != nil {
+		return apperrors.HandleError(c, err)
+	}
+	if !h.bookService.CanReadBook(ctx, book, getOptionalClaims(c)) {
+		return c.Status(fiber.StatusForbidden).JSON(response.CommonResponse{Status: false, Message: "You do not have access to this book"})
+	}
+
+	queryDto := &request.ReaderGridQueryDto{}
+	if err := validator.ValidateQueryDto(c, queryDto); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(response.CommonResponse{Status: false, Errors: err})
+	}
+	grid, err := h.bookService.GetSpreadsheet(ctx, bookID, queryDto.FileID, queryDto.Sheet, queryDto.RowStart, queryDto.RowLimit)
+	if err != nil {
+		return apperrors.HandleError(c, err)
+	}
+
+	c.Set(fiber.HeaderCacheControl, "private, max-age=3600")
+	return c.JSON(response.CommonResponse{Status: true, Data: grid})
+}
+
 func (h *ReaderController) GetFile(c fiber.Ctx) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -274,6 +300,20 @@ func rawFileContentType(filePath string) string {
 		return "audio/mp4"
 	case ".flac":
 		return "audio/flac"
+	case ".xlsx", ".xlsm", ".xltx", ".xltm":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	case ".xlsb":
+		return "application/vnd.ms-excel.sheet.binary.macroEnabled.12"
+	case ".xls", ".xlt":
+		return "application/vnd.ms-excel"
+	case ".ods", ".ots", ".fods":
+		return "application/vnd.oasis.opendocument.spreadsheet"
+	case ".csv":
+		return "text/csv; charset=utf-8"
+	case ".tsv", ".tab":
+		return "text/tab-separated-values; charset=utf-8"
+	case ".slk", ".sylk":
+		return "text/plain; charset=utf-8"
 	default:
 		if contentType := mime.TypeByExtension(filepath.Ext(filePath)); contentType != "" {
 			return contentType

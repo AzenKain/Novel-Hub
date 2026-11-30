@@ -39,6 +39,11 @@ const DeckReader = React.lazy(() =>
     default: m.DeckReader,
   })),
 );
+const GridReader = React.lazy(() =>
+  import("@/components/reader/GridReader").then((m) => ({
+    default: m.GridReader,
+  })),
+);
 import React, {
   useCallback,
   useEffect,
@@ -485,7 +490,7 @@ const ReaderWorkspaceInner = () => {
   };
 
   const handleContentClickCapture = (e: React.MouseEvent) => {
-    if (isComicFormat || isPresentation) return;
+    if (isComicFormat || isPresentation || isSpreadsheet) return;
 
     const target = e.target as HTMLElement;
     if (target && target.tagName.toLowerCase() === "img") {
@@ -611,11 +616,20 @@ const ReaderWorkspaceInner = () => {
   const [deckInitialSlide, setDeckInitialSlide] = useState(1);
   const deckProgressTimerRef = useRef<number | null>(null);
   const deckLastReportedSlideRef = useRef<number | null>(null);
+  const [gridJumpSheet, setGridJumpSheet] = useState<number | null>(null);
+  const [gridInitialSheet, setGridInitialSheet] = useState<number | undefined>(
+    undefined,
+  );
+  const gridProgressTimerRef = useRef<number | null>(null);
+  const gridLastReportedSheetRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (deckProgressTimerRef.current !== null) {
         window.clearTimeout(deckProgressTimerRef.current);
+      }
+      if (gridProgressTimerRef.current !== null) {
+        window.clearTimeout(gridProgressTimerRef.current);
       }
     };
   }, []);
@@ -650,7 +664,10 @@ const ReaderWorkspaceInner = () => {
   const isPresentation = !!activeFile?.format.match(
     /^(pptx|pptm|potx|potm|ppsx|ppsm|ppt|pot|pps|odp|otp|fodp)$/i,
   );
-  const isCustomStage = isPdfAudio || isPresentation;
+  const isSpreadsheet = !!activeFile?.format.match(
+    /^(xlsx|xlsm|xltx|xltm|xlsb|xls|xlt|ods|ots|fods|csv|tsv|tab|slk|sylk)$/i,
+  );
+  const isCustomStage = isPdfAudio || isPresentation || isSpreadsheet;
   const rawFileUrl = `${API_BASE}/reader/${encodeURIComponent(book_id || "")}/file?file_id=${encodeURIComponent(activeFile?.id || file_id || "")}`;
 
   const comicImageTarget = useMemo(() => {
@@ -904,6 +921,9 @@ const ReaderWorkspaceInner = () => {
     setDeckJumpSlide(null);
     setDeckInitialSlide(1);
     deckLastReportedSlideRef.current = null;
+    setGridJumpSheet(null);
+    setGridInitialSheet(undefined);
+    gridLastReportedSheetRef.current = null;
     setLoading(true);
 
     const bootstrap = async () => {
@@ -986,6 +1006,15 @@ const ReaderWorkspaceInner = () => {
                       setDeckInitialSlide(deckSlide);
                     }
                     location_cfi = `deck:${progress.location_cfi}`;
+                  } else if (
+                    progress.location_type === "grid" &&
+                    progress.location_cfi
+                  ) {
+                    const gridSheet = Number.parseInt(progress.location_cfi, 10);
+                    if (Number.isFinite(gridSheet) && gridSheet >= 1) {
+                      setGridInitialSheet(gridSheet);
+                    }
+                    location_cfi = `grid:${progress.location_cfi}`;
                   } else if (progress.location_cfi) {
                     location_cfi = progress.location_cfi;
                   }
@@ -1014,6 +1043,15 @@ const ReaderWorkspaceInner = () => {
                 Number.parseInt(targetChapter.content_path.slice(6), 10) + 1;
               if (Number.isFinite(chapSlide) && chapSlide >= 1) {
                 setDeckInitialSlide(chapSlide);
+              }
+            } else if (
+              !location_cfi &&
+              targetChapter?.content_path?.startsWith("sheet:")
+            ) {
+              const chapSheet =
+                Number.parseInt(targetChapter.content_path.slice(6), 10) + 1;
+              if (Number.isFinite(chapSheet) && chapSheet >= 1) {
+                setGridInitialSheet(chapSheet);
               }
             }
 
@@ -1874,6 +1912,71 @@ const ReaderWorkspaceInner = () => {
                       }}
                     />
                   </React.Suspense>
+                ) : isSpreadsheet ? (
+                  <React.Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center opacity-70">
+                        <span className="loading loading-spinner loading-md text-primary" />
+                      </div>
+                    }
+                  >
+                    <GridReader
+                      bookId={book_id || ""}
+                      fileId={activeFile?.id || file_id}
+                      title={book.title}
+                      theme={theme}
+                      initialSheet={gridInitialSheet}
+                      jumpToSheet={gridJumpSheet}
+                      onJumpHandled={() => setGridJumpSheet(null)}
+                      onSheetChange={(sheetNumber, total) => {
+                        pendingFragmentRef.current = `grid:${sheetNumber}`;
+                        if (!user) return;
+                        if (gridLastReportedSheetRef.current === sheetNumber) {
+                          return;
+                        }
+                        if (gridProgressTimerRef.current !== null) {
+                          window.clearTimeout(gridProgressTimerRef.current);
+                        }
+                        const sheetChap =
+                          chapters.find(
+                            (ch) =>
+                              ch.content_path === `sheet:${sheetNumber - 1}`,
+                          ) ||
+                          chapters[sheetNumber - 1] ||
+                          currentChapter;
+                        const progress_percent =
+                          total > 0
+                            ? Math.min(
+                                100,
+                                Math.round((sheetNumber / total) * 100),
+                              )
+                            : 0;
+                        gridProgressTimerRef.current = window.setTimeout(() => {
+                          gridLastReportedSheetRef.current = sheetNumber;
+                          void featureService
+                            .recordReadingActivity({
+                              book_id: book_id || "",
+                              file_id: activeFile?.id || file_id || "",
+                              chapter_id: sheetChap?.id || "",
+                              chapter_title: sheetChap?.title || "",
+                              chapter_index: Math.max(0, sheetNumber - 1),
+                              progress_percent,
+                              location_cfi: String(sheetNumber),
+                              location_type: "grid",
+                              event_type: "progress_update",
+                            })
+                            .catch(() => {});
+                        }, 400);
+                      }}
+                      onImageClick={(src) => {
+                        setActiveImageTarget({
+                          image_url: src,
+                          chapter_id: currentChapter?.id,
+                          chapter_title: currentChapter?.title,
+                        });
+                      }}
+                    />
+                  </React.Suspense>
                 ) : isAudio ? (
                   <div className="flex-1 w-full h-full">
                     <AudioPlayer
@@ -2105,6 +2208,17 @@ const ReaderWorkspaceInner = () => {
               : chapter.chapter_index + 1;
             if (Number.isFinite(slideNum) && slideNum >= 1) {
               setDeckJumpSlide(slideNum);
+            }
+            setSidebarOpen(false);
+            restoreFocus();
+            return;
+          }
+          if (isSpreadsheet) {
+            const sheetNum = chapter.content_path?.startsWith("sheet:")
+              ? Number.parseInt(chapter.content_path.slice(6), 10) + 1
+              : chapter.chapter_index + 1;
+            if (Number.isFinite(sheetNum) && sheetNum >= 1) {
+              setGridJumpSheet(sheetNum);
             }
             setSidebarOpen(false);
             restoreFocus();

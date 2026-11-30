@@ -35,7 +35,7 @@ export const SIDEBAR_LABELS: Record<string, string> = {
 };
 
 export const BOOK_FILE_ACCEPT =
-  ".epub,.mobi,.azw,.azw3,.amz,.pdf,.doc,.docx,.docm,.dotx,.dotm,.odt,.ott,.fodt,.txt,.md,.markdown,.html,.htm,.rtf,.fb2,.fbz,.zip,.cbz,.cbr,.cbt,.cb7,.rar,.7z,.mp3,.m4a,.m4b,.flac,.ogg,.wav,.aac,.csv,.tsv,.tex,.latex,.ltx,.pptx,.pptm,.potx,.potm,.ppsx,.ppsm,.ppt,.pot,.pps,.odp,.otp,.fodp,.xlsx,.xls,.ods";
+  ".epub,.mobi,.azw,.azw3,.amz,.pdf,.doc,.docx,.docm,.dotx,.dotm,.odt,.ott,.fodt,.txt,.md,.markdown,.html,.htm,.rtf,.fb2,.fbz,.zip,.cbz,.cbr,.cbt,.cb7,.rar,.7z,.mp3,.m4a,.m4b,.flac,.ogg,.wav,.aac,.csv,.tsv,.tab,.tex,.latex,.ltx,.pptx,.pptm,.potx,.potm,.ppsx,.ppsm,.ppt,.pot,.pps,.odp,.otp,.fodp,.xlsx,.xlsm,.xltx,.xltm,.xlsb,.xls,.xlt,.ods,.ots,.fods,.slk,.sylk";
 
 export const READER_PAGE_GAP = 40;
 export const READER_CONTENT_MEASURE = 72;

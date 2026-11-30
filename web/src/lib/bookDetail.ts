@@ -32,6 +32,7 @@ const READABLE_FORMATS = new Set([
   "7z",
   "csv",
   "tsv",
+  "tab",
   "tex",
   "latex",
   "ltx",
@@ -48,8 +49,17 @@ const READABLE_FORMATS = new Set([
   "otp",
   "fodp",
   "xlsx",
+  "xlsm",
+  "xltx",
+  "xltm",
+  "xlsb",
   "xls",
+  "xlt",
   "ods",
+  "ots",
+  "fods",
+  "slk",
+  "sylk",
 ]);
 
 export const emptyEngagement = (book_id: string): BookEngagementStats => ({

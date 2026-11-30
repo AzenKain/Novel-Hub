@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"novelhub/pkg/ebookparse"
+	"novelhub/pkg/ebookparse/csv"
 	"novelhub/pkg/ebookparse/docx"
 	"novelhub/pkg/ebookparse/epub"
 	"novelhub/pkg/ebookparse/fb2"
@@ -16,6 +17,7 @@ import (
 	"novelhub/pkg/ebookparse/plain"
 	"novelhub/pkg/ebookparse/presentation"
 	"novelhub/pkg/ebookparse/rtf"
+	"novelhub/pkg/ebookparse/spreadsheet"
 	"novelhub/pkg/constants"
 )
 
@@ -184,7 +186,7 @@ func readPrimaryEntry(filePath string) (*entryData, error) {
 	if len(reader.File) > constants.MaxArchiveEntries {
 		return nil, fmt.Errorf("archive has too many entries")
 	}
-	for _, wanted := range []string{"fb2", "epub", "kepub.epub", "html", "htm", "md", "markdown", "txt", "rtf", "docx"} {
+	for _, wanted := range []string{"fb2", "epub", "kepub.epub", "html", "htm", "md", "markdown", "txt", "rtf", "docx", "xlsx", "xls", "ods", "csv", "tsv", "slk"} {
 		for _, file := range reader.File {
 			if file.FileInfo().IsDir() || entryFormat(file.Name) != wanted {
 				continue
@@ -266,6 +268,10 @@ func parserForEntry(format string) ebookparse.Parser {
 		return odt.NewParser()
 	case "pptx", "pptm", "potx", "potm", "ppsx", "ppsm", "ppt", "pot", "pps", "odp", "otp", "fodp":
 		return presentation.NewParser()
+	case "csv", "tsv", "tab":
+		return csv.NewParser()
+	case "xlsx", "xlsm", "xltx", "xltm", "xlsb", "xls", "xlt", "ods", "ots", "fods", "slk", "sylk":
+		return spreadsheet.NewParser()
 	default:
 		return nil
 	}

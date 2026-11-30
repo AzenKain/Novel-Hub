@@ -49,6 +49,13 @@ type BookFileQueryDto struct {
 	FileID string `json:"file_id,omitempty" query:"file_id" validate:"omitempty"`
 }
 
+type ReaderGridQueryDto struct {
+	FileID   string `json:"file_id,omitempty" query:"file_id" validate:"omitempty"`
+	Sheet    *int   `json:"sheet,omitempty" query:"sheet" validate:"omitempty,gte=0,lte=255"`
+	RowStart int    `json:"row_start,omitempty" query:"row_start" validate:"omitempty,gte=0,lte=1048576"`
+	RowLimit int    `json:"row_limit,omitempty" query:"row_limit" validate:"omitempty,gte=0,lte=10000"`
+}
+
 type UpdateBookAgeRatingDto struct {
 	AgeRating         string   `json:"age_rating" validate:"required,oneof=G PG PG-13 R17+ R18+"`
 	ContentWarningIDs []string `json:"content_warning_ids,omitempty" validate:"omitempty,dive"`

@@ -16,5 +16,6 @@ export * from "./smartFilter";
 export * from "./podcast";
 export * from "./customization";
 export * from "./deck";
+export * from "./grid";
 export * from "./doctor";
 export * from "./pdf";
