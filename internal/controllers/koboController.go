@@ -121,7 +121,7 @@ func (ctrl *KoboController) GetCoverImage(c fiber.Ctx) error {
 		return apperrors.HandleError(c, err)
 	}
 	c.Set("X-Content-Type-Options", "nosniff")
-	return sendLocalFile(c, path)
+	return SendLocalFile(c, path)
 }
 
 func (ctrl *KoboController) DownloadKePub(c fiber.Ctx) error {

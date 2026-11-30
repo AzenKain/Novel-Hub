@@ -162,7 +162,7 @@ func (h *CalibreServerController) GetContent(c fiber.Ctx) error {
 			return apperrors.HandleError(c, err)
 		}
 		c.Set("Cache-Control", "public, max-age=86400")
-		return sendLocalFile(c, filePath)
+		return SendLocalFile(c, filePath)
 	}
 
 	filePath, filename, err := h.service.GetBookFile(ctx, bookID, what, claims)

@@ -57,9 +57,9 @@ func getUserIdFromLocals(ctx fiber.Ctx) (string, bool) {
 	return userID, true
 }
 
-// sendLocalFile avoids fasthttp v1.80+ rejecting Windows drive-letter colons ("C:/...")
+// SendLocalFile avoids fasthttp v1.80+ rejecting Windows drive-letter colons ("C:/...")
 // when Fiber's SendFile uses osFS with an empty root.
-func sendLocalFile(c fiber.Ctx, filePath string, config ...fiber.SendFile) error {
+func SendLocalFile(c fiber.Ctx, filePath string, config ...fiber.SendFile) error {
 	if filePath == "" {
 		return c.SendFile(filePath, config...)
 	}
@@ -99,7 +99,7 @@ func downloadLocalFile(c fiber.Ctx, filePath string, filename ...string) error {
 			} else {
 				c.Set(fiber.HeaderContentDisposition, fmt.Sprintf(`attachment; filename="%s"`, fname))
 			}
-			return sendLocalFile(c, absPath)
+			return SendLocalFile(c, absPath)
 		}
 	}
 	return c.Download(filePath, filename...)

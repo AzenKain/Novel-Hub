@@ -162,7 +162,7 @@ func (h *ReaderController) GetFile(c fiber.Ctx) error {
 	}
 	c.Set("Content-Disposition", inlineContentDisposition(filepath.Base(file.Path)))
 	c.Set("Accept-Ranges", "bytes")
-	return sendLocalFile(c, file.Path, fiber.SendFile{ByteRange: true})
+	return SendLocalFile(c, file.Path, fiber.SendFile{ByteRange: true})
 }
 
 func (h *ReaderController) GetAsset(c fiber.Ctx) error {

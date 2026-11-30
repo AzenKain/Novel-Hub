@@ -27,10 +27,14 @@ const (
 	baselineLockPath            = "schema.lock.json"
 	preMigrationRetentionCount  = 10
 	migrationNoTxDirective      = "-- +no-tx"
+	ensureColumnDirectivePrefix = "-- +ensure-column "
 	defaultPreMigrationEnvKey   = "SQLITE_PRE_MIGRATION_BACKUP"
 )
 
-var validMigrationNameRegex = regexp.MustCompile(`^\d{4,}_[a-z0-9_]+\.sql$`)
+var (
+	validMigrationNameRegex = regexp.MustCompile(`^\d{4,}_[a-z0-9_]+\.sql$`)
+	validSQLIdentRegex      = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+)
 
 type schemaLockManifest struct {
 	BaselineVersion string            `json:"baseline_version"`
@@ -252,6 +256,7 @@ func loadMigrationSteps(fsys fs.FS) ([]migrationStep, error) {
 
 type sqlRunner interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
@@ -277,6 +282,11 @@ func applySingleStep(ctx context.Context, db *sql.DB, step migrationStep, backup
 	}
 
 	if !step.Transactional {
+		if !step.IsBaseline {
+			if err := ensureColumnsIfMissing(ctx, db, step.SQL); err != nil {
+				return fmt.Errorf("apply %s: %w", step.FSPath, err)
+			}
+		}
 		if _, err := db.ExecContext(ctx, step.SQL); err != nil {
 			if !step.IsBaseline || (!strings.Contains(err.Error(), "duplicate column name") && !strings.Contains(err.Error(), "already exists")) {
 				return fmt.Errorf("apply %s: %w", step.FSPath, err)
@@ -292,6 +302,11 @@ func applySingleStep(ctx context.Context, db *sql.DB, step migrationStep, backup
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if !step.IsBaseline {
+		if err := ensureColumnsIfMissing(ctx, tx, step.SQL); err != nil {
+			return fmt.Errorf("apply %s: %w", step.FSPath, err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx, step.SQL); err != nil {
 		if step.IsBaseline && (strings.Contains(err.Error(), "duplicate column name") || strings.Contains(err.Error(), "already exists")) {
 			log.Printf("Warning: legacy schema notice in %s (%v), marking as applied", step.Version, err)
@@ -306,6 +321,83 @@ func applySingleStep(ctx context.Context, db *sql.DB, step migrationStep, backup
 		return fmt.Errorf("commit %s: %w", step.FSPath, err)
 	}
 	return nil
+}
+
+type ensureColumnSpec struct {
+	table      string
+	column     string
+	definition string
+}
+
+func parseEnsureColumnDirectives(sqlStr string) ([]ensureColumnSpec, error) {
+	var specs []ensureColumnSpec
+	for _, rawLine := range strings.Split(sqlStr, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, ensureColumnDirectivePrefix) {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(line, ensureColumnDirectivePrefix))
+		fields := strings.Fields(rest)
+		if len(fields) < 3 {
+			return nil, fmt.Errorf("invalid ensure-column directive %q: expected <table> <column> <definition>", line)
+		}
+		table, col := fields[0], fields[1]
+		if !validSQLIdentRegex.MatchString(table) || !validSQLIdentRegex.MatchString(col) {
+			return nil, fmt.Errorf("invalid identifier in ensure-column directive %q", line)
+		}
+		afterTable := strings.TrimSpace(rest[len(table):])
+		def := strings.TrimSpace(afterTable[len(col):])
+		if def == "" {
+			return nil, fmt.Errorf("missing column definition in ensure-column directive %q", line)
+		}
+		specs = append(specs, ensureColumnSpec{table: table, column: col, definition: def})
+	}
+	return specs, nil
+}
+
+func ensureColumnsIfMissing(ctx context.Context, execer sqlRunner, sqlStr string) error {
+	specs, err := parseEnsureColumnDirectives(sqlStr)
+	if err != nil {
+		return err
+	}
+	for _, spec := range specs {
+		exists, err := columnExists(ctx, execer, spec.table, spec.column)
+		if err != nil {
+			return fmt.Errorf("inspect %s.%s: %w", spec.table, spec.column, err)
+		}
+		if exists {
+			continue
+		}
+		stmt := fmt.Sprintf(`ALTER TABLE "%s" ADD COLUMN "%s" %s`, spec.table, spec.column, spec.definition)
+		if _, err := execer.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("add missing column %s.%s: %w", spec.table, spec.column, err)
+		}
+	}
+	return nil
+}
+
+func columnExists(ctx context.Context, q sqlRunner, table, column string) (bool, error) {
+	rows, err := q.QueryContext(ctx, fmt.Sprintf(`PRAGMA table_info("%s")`, table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid         int
+			name, ctype string
+			notNull     int
+			dfltValue   sql.NullString
+			pk          int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dfltValue, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, column) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func maybePreMigrationSnapshot(ctx context.Context, db *sql.DB, hasAppliedMigrations bool, firstPendingVersion string) (string, error) {

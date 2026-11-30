@@ -82,7 +82,7 @@ func (h *BookController) GetCover(c fiber.Ctx) error {
 
 	c.Set("Cache-Control", "public, max-age=86400")
 	c.Set("X-Content-Type-Options", "nosniff")
-	return sendLocalFile(c, filePath)
+	return SendLocalFile(c, filePath)
 }
 
 func (h *BookController) DownloadBook(c fiber.Ctx) error {

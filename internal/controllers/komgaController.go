@@ -224,7 +224,7 @@ func (ctrl *KomgaController) GetSeriesThumbnail(c fiber.Ctx) error {
 	if err != nil {
 		return apperrors.HandleError(c, err)
 	}
-	return sendLocalFile(c, path)
+	return SendLocalFile(c, path)
 }
 
 func (ctrl *KomgaController) GetBookThumbnail(c fiber.Ctx) error {
@@ -239,7 +239,7 @@ func (ctrl *KomgaController) GetBookThumbnail(c fiber.Ctx) error {
 	if err != nil {
 		return apperrors.HandleError(c, err)
 	}
-	return sendLocalFile(c, path)
+	return SendLocalFile(c, path)
 }
 
 func (ctrl *KomgaController) GetUserMe(c fiber.Ctx) error {

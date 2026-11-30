@@ -441,7 +441,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 			return fiber.ErrForbidden
 		}
 		c.Set("X-Content-Type-Options", "nosniff")
-		return c.SendFile(safePath)
+		return controllers.SendLocalFile(c, safePath)
 	})
 
 	proxyAuthMiddleware := middlewares.ProxyAuth(settingsService, authService, userRepo, roleRepo, txManager)

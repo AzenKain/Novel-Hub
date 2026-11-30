@@ -334,3 +334,76 @@ func TestApplySchemaInMemoryDBWorks(t *testing.T) {
 		t.Fatalf("expected no pre-migrations backup dir for :memory: DB, got err=%v", err)
 	}
 }
+
+func TestApplySchemaBackfillsMissingKoreaderMD5OnLegacyDB(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "legacy.db")
+	t.Setenv("DATA_DIR", tmp)
+
+	db := openTestSQLiteFile(t, dbPath)
+
+	// Simulate an existing DB created before commit 6434398: apply baseline tables, then strip
+	// koreader_md5 and drifted indexes while marking baseline + 0001 as already applied.
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY);`); err != nil {
+		t.Fatal(err)
+	}
+	steps, err := loadMigrationSteps(novelhubdb.SchemaFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range steps {
+		if !step.IsBaseline && step.Version != "migrations/0001_migration_metadata.sql" {
+			continue
+		}
+		if _, err := db.Exec(step.SQL); err != nil {
+			t.Fatalf("seed legacy step %s: %v", step.Version, err)
+		}
+		if _, err := db.Exec(`INSERT INTO schema_migrations (version) VALUES (?)`, step.Version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`
+		DROP INDEX IF EXISTS idx_book_files_koreader_md5;
+		DROP INDEX IF EXISTS idx_books_updated_at;
+		ALTER TABLE book_files DROP COLUMN koreader_md5;
+	`); err != nil {
+		t.Fatalf("simulate legacy book_files without koreader_md5: %v", err)
+	}
+
+	// Upgrading with current SchemaFS should snapshot, add koreader_md5 + indexes, and succeed.
+	if err := ApplySchema(db); err != nil {
+		t.Fatalf("upgrade legacy DB via ApplySchema: %v", err)
+	}
+
+	if _, err := db.Exec(`SELECT koreader_md5 FROM book_files LIMIT 1`); err != nil {
+		t.Fatalf("koreader_md5 missing after migration 0002: %v", err)
+	}
+	for _, idxName := range []string{"idx_book_files_koreader_md5", "idx_books_updated_at"} {
+		var count int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, idxName).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("expected index %s after migration 0002: count=%d err=%v", idxName, count, err)
+		}
+	}
+
+	// Verify fresh DB also runs ApplySchema + 0002 idempotently without duplicate column errors.
+	freshDB := openTestSQLiteFile(t, filepath.Join(tmp, "fresh-idempotent.db"))
+	if err := ApplySchema(freshDB); err != nil {
+		t.Fatalf("fresh ApplySchema with 0002 failed: %v", err)
+	}
+}
+
+func TestEnsureColumnDirectiveRejectsInvalidSyntax(t *testing.T) {
+	if _, err := parseEnsureColumnDirectives(`-- +ensure-column bad-table col TEXT`); err == nil {
+		t.Fatal("expected invalid identifier error")
+	}
+	if _, err := parseEnsureColumnDirectives(`-- +ensure-column book_files missing_def`); err == nil {
+		t.Fatal("expected invalid arity error")
+	}
+	specs, err := parseEnsureColumnDirectives("-- +ensure-column book_files koreader_md5 TEXT DEFAULT ''")
+	if err != nil {
+		t.Fatalf("unexpected parse error: %v", err)
+	}
+	if len(specs) != 1 || specs[0].table != "book_files" || specs[0].column != "koreader_md5" || specs[0].definition != "TEXT DEFAULT ''" {
+		t.Fatalf("unexpected specs: %#v", specs)
+	}
+}

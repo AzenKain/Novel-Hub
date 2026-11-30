@@ -276,7 +276,7 @@ func (c *OPDSController) GetBookCover(ctx fiber.Ctx) error {
 
 	ctx.Set("Cache-Control", "public, max-age=86400")
 	ctx.Set("X-Content-Type-Options", "nosniff")
-	return sendLocalFile(ctx, filePath)
+	return SendLocalFile(ctx, filePath)
 }
 
 func (c *OPDSController) DownloadBook(ctx fiber.Ctx) error {
