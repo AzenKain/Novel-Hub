@@ -95,13 +95,13 @@ func IsBlankImage(data []byte) bool {
 	nearWhite := 0
 	for y := bounds.Min.Y; y < bounds.Max.Y; y += stepY {
 		for x := bounds.Min.X; x < bounds.Max.X; x += stepX {
-			r, g, b, _ := img.At(x, y).RGBA()
-			r8, g8, b8 := r>>8, g>>8, b>>8
+			r, g, b, a := img.At(x, y).RGBA()
+			r8, g8, b8, a8 := r>>8, g>>8, b>>8, a>>8
 
 			gray, _, _, _ := color.GrayModel.Convert(img.At(x, y)).RGBA()
 			gray8 := gray >> 8
 
-			if (r8 > 245 && g8 > 245 && b8 > 245) || gray8 > 245 {
+			if a8 < 16 || (r8 > 245 && g8 > 245 && b8 > 245) || gray8 > 245 {
 				nearWhite++
 			}
 			total++
@@ -119,7 +119,11 @@ done:
 
 func IsSuitablePDFCover(data []byte) bool {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width < 50 || cfg.Height < 50 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+	if err != nil || cfg.Width < 100 || cfg.Height < 120 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return false
+	}
+	// Reject wide horizontal banners or ultra-thin divider strips.
+	if cfg.Width > cfg.Height*2 || cfg.Height > cfg.Width*3 {
 		return false
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
@@ -134,11 +138,14 @@ func IsSuitablePDFCover(data []byte) bool {
 
 	const maxSamples = 2500
 	stepX, stepY := max(w/50, 1), max(h/50, 1)
-	nearWhite, total := 0, 0
+	nearWhite, transparent, total := 0, 0, 0
 	for y := bounds.Min.Y; y < bounds.Max.Y && total < maxSamples; y += stepY {
 		for x := bounds.Min.X; x < bounds.Max.X && total < maxSamples; x += stepX {
-			r, g, b, _ := img.At(x, y).RGBA()
-			if r>>8 > 240 && g>>8 > 240 && b>>8 > 240 {
+			r, g, b, a := img.At(x, y).RGBA()
+			a8 := a >> 8
+			if a8 < 32 {
+				transparent++
+			} else if r>>8 > 240 && g>>8 > 240 && b>>8 > 240 {
 				nearWhite++
 			}
 			total++
@@ -148,5 +155,8 @@ func IsSuitablePDFCover(data []byte) bool {
 	if total == 0 {
 		return false
 	}
-	return float64(nearWhite)/float64(total) < 0.85
+	if float64(transparent)/float64(total) > 0.35 {
+		return false
+	}
+	return float64(nearWhite+transparent)/float64(total) < 0.85
 }

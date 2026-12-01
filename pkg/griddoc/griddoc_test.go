@@ -750,3 +750,28 @@ func TestODSRepeatOverflowAndEmptyStyledCells(t *testing.T) {
 		t.Fatalf("jsonx.Marshal(fods) failed: %v", merr)
 	}
 }
+
+func TestRenderCoverSVG_TitleFallbackAndEmptySheet(t *testing.T) {
+	wb := &Workbook{
+		Format: "csv",
+		Sheets: []Sheet{
+			{Name: "Sheet1", MaxRow: 0, MaxCol: 0},
+		},
+	}
+	svg := wb.RenderCoverSVGWithTitle("Monthly Expenses")
+	s := string(svg)
+	if !strings.Contains(s, "Monthly Expenses") || !strings.Contains(s, "CSV") || !strings.Contains(s, "Empty worksheet") {
+		t.Fatalf("expected fallback title and empty worksheet state in GridCraft SVG:\n%s", s)
+	}
+
+	wbNamed := &Workbook{
+		Format: "xlsx",
+		Sheets: []Sheet{
+			{Name: "Tổng Hợp", MaxRow: 2, MaxCol: 2},
+		},
+	}
+	svgNamed := string(wbNamed.RenderCoverSVGWithTitle("Tong Hop Chi Phi v2"))
+	if !strings.Contains(svgNamed, "Tổng Hợp") {
+		t.Fatalf("expected meaningful sheet name preserved in GridCraft SVG:\n%s", svgNamed)
+	}
+}

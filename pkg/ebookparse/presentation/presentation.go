@@ -8,7 +8,6 @@ import (
 
 	"novelhub/pkg/deckdoc"
 	"novelhub/pkg/ebookparse"
-	"novelhub/pkg/ebookparse/defaultcover"
 )
 
 type Parser struct{}
@@ -21,7 +20,7 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 	meta := &ebookparse.BookMetadata{Title: ebookparse.TitleFromPath(filePath)}
 	deck, err := deckdoc.Open(filePath)
 	if err != nil {
-		return p.finalizeMeta(filePath, meta), nil
+		return p.finalizeMeta(filePath, nil, meta), nil
 	}
 
 	if t := strings.TrimSpace(deck.Metadata.Title); t != "" {
@@ -36,33 +35,19 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 		meta.Description = d
 	}
 
-	// Prefer package thumbnail if present, else first raster slide image, else SVG preview of Slide 1
-	if thumb, ok := deck.FindAsset("Thumbnails/thumbnail.png"); ok && len(thumb.Data) > 0 {
-		meta.CoverData = thumb.Data
-		meta.CoverType = thumb.MediaType
-	} else {
-		for _, a := range deck.Assets {
-			if deckdoc.ClassifyMediaExt(a.Path) == "image" && len(a.Data) > 0 {
-				meta.CoverData = a.Data
-				meta.CoverType = a.MediaType
-				break
-			}
-		}
-	}
-	if len(meta.CoverData) == 0 && len(deck.Slides) > 0 {
-		if svg := deck.RenderCoverSVG(); len(svg) > 0 {
-			meta.CoverData = svg
-			meta.CoverType = "image/svg+xml"
-		}
-	}
-
-	return p.finalizeMeta(filePath, meta), nil
+	return p.finalizeMeta(filePath, deck, meta), nil
 }
 
-func (p *Parser) finalizeMeta(filePath string, meta *ebookparse.BookMetadata) *ebookparse.BookMetadata {
+func (p *Parser) finalizeMeta(filePath string, deck *deckdoc.Deck, meta *ebookparse.BookMetadata) *ebookparse.BookMetadata {
 	merged := ebookparse.MergeMetadataSidecar(filePath, meta)
 	if len(merged.CoverData) == 0 {
-		merged.CoverData = defaultcover.GenerateSVG(merged.Title, merged.Author)
+		format := ebookparse.FormatFromPath(filePath)
+		if deck != nil {
+			merged.CoverData = deck.RenderCoverSVGWithMeta(format, merged.Title, merged.Author)
+		}
+		if len(merged.CoverData) == 0 {
+			merged.CoverData = deckdoc.RenderFallbackCoverSVG(format, merged.Title, merged.Author)
+		}
 		merged.IsDefaultCover = true
 		merged.CoverType = "image/svg+xml"
 	}

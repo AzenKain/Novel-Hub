@@ -302,3 +302,28 @@ func TestDOCXParserGeneratesDefaultCoverFallback(t *testing.T) {
 		t.Fatalf("expected SVG default cover fallback, got IsDefault=%v type=%q len=%d", meta.IsDefaultCover, meta.CoverType, len(meta.CoverData))
 	}
 }
+
+func TestDOCXParserUsesWordCraftCoverInsteadOfEmbeddedLogo(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "thesis.docx")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(file)
+	w, _ := zw.Create("word/document.xml")
+	_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>University Thesis Opening</w:t></w:r></w:p></w:body></w:document>`))
+	imgW, _ := zw.Create("word/media/image1.png")
+	_, _ = imgW.Write([]byte("\x89PNG\r\n\x1a\nlogo-bytes"))
+	_ = zw.Close()
+	_ = file.Close()
+
+	meta, err := NewParser().ParseMetadata(path)
+	if err != nil {
+		t.Fatalf("ParseMetadata: %v", err)
+	}
+	s := string(meta.CoverData)
+	if !meta.IsDefaultCover || meta.CoverType != "image/svg+xml" || !strings.Contains(s, "NovelHub WordCraft Engine") {
+		t.Fatalf("expected WordCraft SVG cover instead of embedded logo, got IsDefault=%v type=%q body=%s", meta.IsDefaultCover, meta.CoverType, s)
+	}
+}

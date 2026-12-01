@@ -21,6 +21,9 @@ func TestPresentationParserWithRealFiles(t *testing.T) {
 		if meta.Title == "" {
 			t.Errorf("expected PPTX title")
 		}
+		if meta.CoverType != "image/svg+xml" || !strings.Contains(string(meta.CoverData), "NovelHub DeckCraft Engine") {
+			t.Errorf("expected DeckCraft SVG cover for sample-5.pptx, got type=%q", meta.CoverType)
+		}
 
 		spine, err := parser.ParseSpine(pptxPath)
 		if err != nil || len(spine) == 0 {

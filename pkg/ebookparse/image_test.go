@@ -6,8 +6,13 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"image/png"
 	"testing"
 )
+
+func pngEncode(buf *bytes.Buffer, img image.Image) error {
+	return png.Encode(buf, img)
+}
 
 func TestIsSuitablePDFCover(t *testing.T) {
 	document := image.NewRGBA(image.Rect(0, 0, 600, 840))
@@ -30,5 +35,23 @@ func TestIsSuitablePDFCover(t *testing.T) {
 	}
 	if !IsSuitablePDFCover(encode(cover)) {
 		t.Fatal("colored portrait cover artwork should be accepted")
+	}
+
+	smallLogo := image.NewRGBA(image.Rect(0, 0, 80, 80))
+	draw.Draw(smallLogo, smallLogo.Bounds(), &image.Uniform{C: color.RGBA{R: 20, G: 80, B: 180, A: 255}}, image.Point{}, draw.Src)
+	if IsSuitablePDFCover(encode(smallLogo)) {
+		t.Fatal("small 80x80 logo must be rejected as PDF cover")
+	}
+
+	transparent := image.NewNRGBA(image.Rect(0, 0, 200, 300))
+	var pngBuf bytes.Buffer
+	if err := pngEncode(&pngBuf, transparent); err != nil {
+		t.Fatal(err)
+	}
+	if !IsBlankImage(pngBuf.Bytes()) {
+		t.Fatal("fully transparent PNG must be treated as blank")
+	}
+	if IsSuitablePDFCover(pngBuf.Bytes()) {
+		t.Fatal("fully transparent PNG must be rejected as PDF cover")
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"novelhub/pkg/ebookparse"
-	"novelhub/pkg/ebookparse/defaultcover"
 	"novelhub/pkg/pdfdoc"
 )
 
@@ -49,8 +48,16 @@ func metadataFromDoc(filePath string, doc *pdfdoc.Document) *ebookparse.BookMeta
 		meta.Subjects = pdfMeta.Keywords
 	}
 
-	if cover, ok := doc.ExtractCoverImage(5, func(im pdfdoc.ExtractedImage) bool {
-		return !ebookparse.IsBlankImage(im.Data) && ebookparse.IsSuitablePDFCover(im.Data)
+	firstPageTextLen := doc.FirstPageTextLength()
+	if cover, ok := doc.ExtractCoverImage(1, func(im pdfdoc.ExtractedImage) bool {
+		if ebookparse.IsBlankImage(im.Data) || !ebookparse.IsSuitablePDFCover(im.Data) {
+			return false
+		}
+		// Heavy body text + small embedded image on Page 1 indicates an inline logo/headshot rather than a book cover.
+		if firstPageTextLen > 500 && (im.Width < 350 || im.Height < 450) {
+			return false
+		}
+		return true
 	}); ok && cover != nil {
 		meta.CoverData = cover.Data
 		meta.CoverType = cover.MIMEType
@@ -58,28 +65,14 @@ func metadataFromDoc(filePath string, doc *pdfdoc.Document) *ebookparse.BookMeta
 	return meta
 }
 
-func finalizeMetadata(filePath string, meta *ebookparse.BookMetadata) *ebookparse.BookMetadata {
-	// Fallback for incomplete/corrupt PDFs where only raw embedded image markers are recoverable.
-	if len(meta.CoverData) == 0 {
-		if assets, err := readPDFImageAssets(filePath); err == nil {
-			for _, asset := range assets {
-				if ebookparse.IsBlankImage(asset.Data) || !ebookparse.IsSuitablePDFCover(asset.Data) {
-					continue
-				}
-				meta.CoverData = asset.Data
-				if strings.HasSuffix(asset.Name, ".png") {
-					meta.CoverType = "image/png"
-				} else {
-					meta.CoverType = "image/jpeg"
-				}
-				break
-			}
-		}
-	}
-
+func finalizeMetadata(filePath string, doc *pdfdoc.Document, meta *ebookparse.BookMetadata) *ebookparse.BookMetadata {
 	merged := ebookparse.MergeMetadataSidecar(filePath, meta)
 	if len(merged.CoverData) == 0 {
-		merged.CoverData = defaultcover.GenerateSVG(merged.Title, merged.Author)
+		if doc != nil {
+			merged.CoverData = doc.RenderCoverSVG(merged.Title, merged.Author)
+		} else {
+			merged.CoverData = pdfdoc.RenderFallbackCoverSVG(merged.Title, merged.Author)
+		}
 		merged.IsDefaultCover = true
 		merged.CoverType = "image/svg+xml"
 	}
@@ -88,7 +81,7 @@ func finalizeMetadata(filePath string, meta *ebookparse.BookMetadata) *ebookpars
 
 func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error) {
 	doc, _ := pdfdoc.OpenFile(filePath)
-	return finalizeMetadata(filePath, metadataFromDoc(filePath, doc)), nil
+	return finalizeMetadata(filePath, doc, metadataFromDoc(filePath, doc)), nil
 }
 
 func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
@@ -107,7 +100,7 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 
 func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
 	doc, openErr := pdfdoc.OpenFile(filePath)
-	meta := finalizeMetadata(filePath, metadataFromDoc(filePath, doc))
+	meta := finalizeMetadata(filePath, doc, metadataFromDoc(filePath, doc))
 	if openErr != nil || doc == nil {
 		return &ebookparse.BookData{
 			Metadata: *meta,

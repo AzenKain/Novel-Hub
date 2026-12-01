@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"novelhub/pkg/ebookparse"
-	"novelhub/pkg/ebookparse/defaultcover"
 	"novelhub/pkg/worddoc"
 )
 
@@ -39,12 +38,8 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 	}
 
 	merged := ebookparse.MergeMetadataSidecar(filePath, meta)
-	if len(merged.CoverData) == 0 && len(doc.Images) > 0 {
-		merged.CoverData = doc.Images[0].Data
-		merged.CoverType = doc.Images[0].MediaType
-	}
 	if len(merged.CoverData) == 0 {
-		merged.CoverData = defaultcover.GenerateSVG(merged.Title, merged.Author)
+		merged.CoverData = doc.RenderCoverSVGWithMeta(ebookparse.FormatFromPath(filePath), merged.Title, merged.Author)
 		merged.IsDefaultCover = true
 		merged.CoverType = "image/svg+xml"
 	}

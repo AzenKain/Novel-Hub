@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"novelhub/pkg/ebookparse"
-	"novelhub/pkg/ebookparse/defaultcover"
 	"novelhub/pkg/griddoc"
 )
 
@@ -22,7 +21,7 @@ func NewParser() *Parser {
 func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error) {
 	wb, err := griddoc.Open(filePath)
 	if err != nil {
-		return p.finalizeMeta(filePath, &ebookparse.BookMetadata{
+		return p.finalizeMeta(filePath, nil, &ebookparse.BookMetadata{
 			Title: ebookparse.TitleFromPath(filePath),
 		}), nil
 	}
@@ -44,17 +43,18 @@ func (p *Parser) metadataFromWorkbook(filePath string, wb *griddoc.Workbook) *eb
 	} else {
 		meta.Description = fmt.Sprintf("Spreadsheet (%s, %d sheet(s))", strings.ToUpper(wb.Format), len(wb.Sheets))
 	}
-	if svg := wb.RenderCoverSVG(); len(svg) > 0 {
-		meta.CoverData = svg
-		meta.CoverType = "image/svg+xml"
-	}
-	return p.finalizeMeta(filePath, meta)
+	return p.finalizeMeta(filePath, wb, meta)
 }
 
-func (p *Parser) finalizeMeta(filePath string, meta *ebookparse.BookMetadata) *ebookparse.BookMetadata {
+func (p *Parser) finalizeMeta(filePath string, wb *griddoc.Workbook, meta *ebookparse.BookMetadata) *ebookparse.BookMetadata {
 	merged := ebookparse.MergeMetadataSidecar(filePath, meta)
 	if len(merged.CoverData) == 0 {
-		merged.CoverData = defaultcover.GenerateSVG(merged.Title, merged.Author)
+		if wb != nil {
+			merged.CoverData = wb.RenderCoverSVGWithTitle(merged.Title)
+		}
+		if len(merged.CoverData) == 0 {
+			merged.CoverData = griddoc.RenderFallbackCoverSVG(ebookparse.FormatFromPath(filePath), merged.Title)
+		}
 		merged.IsDefaultCover = true
 		merged.CoverType = "image/svg+xml"
 	}
@@ -89,7 +89,7 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
 	wb, err := griddoc.Open(filePath)
 	if err != nil {
-		meta := p.finalizeMeta(filePath, &ebookparse.BookMetadata{
+		meta := p.finalizeMeta(filePath, nil, &ebookparse.BookMetadata{
 			Title: ebookparse.TitleFromPath(filePath),
 		})
 		return &ebookparse.BookData{

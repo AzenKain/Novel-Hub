@@ -347,6 +347,30 @@ func (d *Document) extractAllPageBlocks() ([][]Block, [][]PlacedImage, error) {
 	return out, pageImages, nil
 }
 
+// ExtractPageBlocks parses and lays out text blocks for a single page index without decoding the entire document.
+func (d *Document) ExtractPageBlocks(pageIdx int) ([]Block, error) {
+	if d == nil || pageIdx < 0 || pageIdx >= len(d.pages) {
+		return nil, nil
+	}
+	pc, err := d.pages[pageIdx].ExtractContent()
+	if err != nil {
+		return nil, err
+	}
+	lines := groupRunsIntoLines(pc.Runs, pc.Width)
+	if len(lines) == 0 {
+		return nil, nil
+	}
+	sizeWeights := make(map[int]int, len(lines))
+	for _, blk := range lines {
+		bucket := int(math.Round(blk.FontSize * 2))
+		sizeWeights[bucket] += len([]rune(blk.Text))
+	}
+	bodySize := dominantBodySize(sizeWeights)
+	blocks := pairBulletItems(lines)
+	classifyHeadings(blocks, bodySize)
+	return joinWrappedLines(blocks, pc.Width), nil
+}
+
 func dominantBodySize(weights map[int]int) float64 {
 	bestBucket := 24 // 12pt default
 	bestWeight := -1

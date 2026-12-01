@@ -3,10 +3,12 @@ package audiobook
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/xml"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func flacMetadataBlock(blockType byte, last bool, payload []byte) []byte {
@@ -69,11 +71,21 @@ func TestAudiobookCoverFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseMetadata: %v", err)
 	}
-	if meta.CoverType != "image/svg+xml" {
-		t.Errorf("cover type = %q, want image/svg+xml", meta.CoverType)
+	if meta.CoverType != "image/svg+xml" || !meta.IsDefaultCover {
+		t.Errorf("cover type=%q isDefault=%v, want image/svg+xml and true", meta.CoverType, meta.IsDefaultCover)
 	}
-	if len(meta.CoverData) == 0 || !strings.Contains(string(meta.CoverData), "<svg") {
-		t.Errorf("fallback cover data = %q, want svg", meta.CoverData)
+	if !utf8.Valid(meta.CoverData) {
+		t.Fatalf("fallback cover SVG is not valid UTF-8")
+	}
+	var parsed any
+	if err := xml.Unmarshal(meta.CoverData, &parsed); err != nil {
+		t.Fatalf("fallback cover SVG is invalid XML: %v\n%s", err, string(meta.CoverData))
+	}
+	svg := string(meta.CoverData)
+	for _, want := range []string{"<svg", "FLAC", "ac-center-clip", "NovelHub WaxFlow Engine"} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("fallback cover SVG missing %q\n%s", want, svg)
+		}
 	}
 }
 
@@ -84,8 +96,8 @@ func TestAudiobookKeepsEmbeddedCover(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseMetadata: %v", err)
 	}
-	if meta.CoverType != "image/png" {
-		t.Errorf("cover type = %q, want image/png", meta.CoverType)
+	if meta.CoverType != "image/png" || meta.IsDefaultCover {
+		t.Errorf("cover type=%q isDefault=%v, want image/png and false", meta.CoverType, meta.IsDefaultCover)
 	}
 	if !bytes.Equal(meta.CoverData, pic) {
 		t.Errorf("cover data = %v, want embedded picture", meta.CoverData)
@@ -104,8 +116,16 @@ func TestAudiobookUnreadableFileFallsBack(t *testing.T) {
 	if meta.Title == "" {
 		t.Error("title empty for unreadable file")
 	}
-	if meta.CoverType != "image/svg+xml" || len(meta.CoverData) == 0 {
-		t.Errorf("expected svg fallback cover, got type=%q data=%d bytes", meta.CoverType, len(meta.CoverData))
+	if meta.CoverType != "image/svg+xml" || !meta.IsDefaultCover || len(meta.CoverData) == 0 {
+		t.Errorf("expected svg fallback cover, got type=%q isDefault=%v data=%d bytes", meta.CoverType, meta.IsDefaultCover, len(meta.CoverData))
+	}
+	var parsed any
+	if err := xml.Unmarshal(meta.CoverData, &parsed); err != nil {
+		t.Fatalf("unreadable fallback SVG is invalid XML: %v", err)
+	}
+	svg := string(meta.CoverData)
+	if !strings.Contains(svg, "M4A") || !strings.Contains(svg, "NovelHub WaxFlow Engine") {
+		t.Errorf("expected M4A AudioCard SVG fallback, got:\n%s", svg)
 	}
 }
 
@@ -167,5 +187,21 @@ func TestAudiobookWAVMetadataProbeViaWaxflow(t *testing.T) {
 	}
 	if meta.Title != "WAV Story" || meta.Author != "Voice Actor" || meta.Date != "2024" {
 		t.Logf("WAV info chunk metadata: %+v (acceptable if container INFO parsing varies, MetadataJSON=%s)", meta, meta.MetadataJSON)
+	}
+	if meta.CoverType != "image/svg+xml" || !meta.IsDefaultCover {
+		t.Fatalf("expected SVG AudioCard fallback for WAV, got type=%q isDefault=%v", meta.CoverType, meta.IsDefaultCover)
+	}
+	if !utf8.Valid(meta.CoverData) {
+		t.Fatalf("WAV fallback SVG is not valid UTF-8")
+	}
+	var parsed any
+	if err := xml.Unmarshal(meta.CoverData, &parsed); err != nil {
+		t.Fatalf("WAV fallback SVG is invalid XML: %v\n%s", err, string(meta.CoverData))
+	}
+	svg := string(meta.CoverData)
+	for _, want := range []string{"WAV", "8.0 kHz · Mono", "NovelHub WaxFlow Engine"} {
+		if !strings.Contains(svg, want) {
+			t.Errorf("expected WAV AudioCard cover to contain %q\n%s", want, svg)
+		}
 	}
 }

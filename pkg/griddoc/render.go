@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+
+	"novelhub/pkg/ebookparse/defaultcover"
 )
 
 const (
@@ -275,19 +277,42 @@ func (wb *Workbook) RenderSheetHTML(sheetIdx int, maxRows int) string {
 	return out.String()
 }
 
+var gridCoverTheme = defaultcover.CardTheme{
+	IDPrefix:  "gc",
+	BgTop:     "#147A40",
+	BgBottom:  "#0D572D",
+	HeaderBg:  "#147A40",
+	BadgeBg:   "#22C55E",
+	BadgeText: "#052E16",
+	SubColor:  "#BBF7D0",
+}
+
 // RenderCoverSVG generates a clean GridCraft-inspired green SVG thumbnail cover showing workbook metadata and sample cells.
 func (wb *Workbook) RenderCoverSVG() []byte {
+	return wb.RenderCoverSVGWithTitle("")
+}
+
+// RenderCoverSVGWithTitle generates the GridCraft green SVG cover using fallbackTitle when workbook title is unset or generic.
+func (wb *Workbook) RenderCoverSVGWithTitle(fallbackTitle string) []byte {
 	if wb == nil {
 		return nil
 	}
 	title := strings.TrimSpace(wb.Title)
 	if title == "" && len(wb.Sheets) > 0 {
-		title = wb.Sheets[0].Name
+		sheetName := strings.TrimSpace(wb.Sheets[0].Name)
+		if sheetName != "" && !strings.EqualFold(sheetName, "Sheet1") && !strings.EqualFold(sheetName, "Sheet 1") {
+			title = sheetName
+		}
+	}
+	if title == "" {
+		title = strings.TrimSpace(fallbackTitle)
+	}
+	if title == "" && len(wb.Sheets) > 0 {
+		title = strings.TrimSpace(wb.Sheets[0].Name)
 	}
 	if title == "" {
 		title = "Spreadsheet"
 	}
-	title = truncateRunes(title, 42)
 
 	badge := strings.ToUpper(strings.TrimSpace(wb.Format))
 	if badge == "" {
@@ -306,57 +331,101 @@ func (wb *Workbook) RenderCoverSVG() []byte {
 	var previewRows strings.Builder
 	if sheetCount > 0 {
 		sh := wb.Sheets[0]
-		y := 196
-		for ri := 0; ri < len(sh.Rows) && ri < 7; ri++ {
-			r := sh.Rows[ri]
-			cellMap := make(map[int]string)
+		var sampled []Row
+		for _, r := range sh.Rows {
+			hasVisible := false
 			for _, c := range r.Cells {
-				if c.Col < 3 {
-					cellMap[c.Col] = truncateRunes(c.Display, 12)
+				if strings.TrimSpace(c.Display) != "" {
+					hasVisible = true
+					break
 				}
 			}
-			bg := "#FFFFFF"
-			fg := "#1F2937"
-			fw := "400"
-			if ri == 0 {
-				bg = "#E6F4EA"
-				fg = "#0F5132"
-				fw = "700"
-			} else if ri%2 == 1 {
-				bg = "#F8FAFC"
+			if hasVisible {
+				sampled = append(sampled, r)
+				if len(sampled) >= 7 {
+					break
+				}
 			}
-			fmt.Fprintf(&previewRows, `<rect x="44" y="%d" width="312" height="28" fill="%s" stroke="#E2E8F0" stroke-width="1"/>`, y, bg)
-			for ci := 0; ci < 3; ci++ {
-				x := 52 + ci*104
-				if ci > 0 {
+		}
+		if len(sampled) == 0 && len(sh.Rows) > 0 {
+			limit := min(7, len(sh.Rows))
+			sampled = sh.Rows[:limit]
+		}
+
+		y := 196
+		if len(sampled) > 0 {
+			for ri, r := range sampled {
+				cellMap := make(map[int]string)
+				for _, c := range r.Cells {
+					if c.Col < 3 {
+						cellMap[c.Col] = defaultcover.TruncateRunes(c.Display, 12)
+					}
+				}
+				bg := "#FFFFFF"
+				fg := "#1F2937"
+				fw := "400"
+				if ri == 0 {
+					bg = "#E6F4EA"
+					fg = "#0F5132"
+					fw = "700"
+				} else if ri%2 == 1 {
+					bg = "#F8FAFC"
+				}
+				fmt.Fprintf(&previewRows, `<rect x="44" y="%d" width="312" height="28" fill="%s" stroke="#E2E8F0" stroke-width="1"/>`, y, bg)
+				for ci := 0; ci < 3; ci++ {
+					x := 52 + ci*104
+					if ci > 0 {
+						fmt.Fprintf(&previewRows, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#E2E8F0" stroke-width="1"/>`, 44+ci*104, y, 44+ci*104, y+28)
+					}
+					fmt.Fprintf(&previewRows, `<text x="%d" y="%d" font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="%s" fill="%s">%s</text>`,
+						x, y+18, fw, fg, defaultcover.EscapeXML(cellMap[ci]))
+				}
+				y += 28
+			}
+		} else {
+			for ri := 0; ri < 5; ri++ {
+				bg := "#FFFFFF"
+				if ri == 0 {
+					bg = "#E6F4EA"
+				} else if ri%2 == 1 {
+					bg = "#F8FAFC"
+				}
+				fmt.Fprintf(&previewRows, `<rect x="44" y="%d" width="312" height="28" fill="%s" stroke="#E2E8F0" stroke-width="1"/>`, y, bg)
+				for ci := 1; ci < 3; ci++ {
 					fmt.Fprintf(&previewRows, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#E2E8F0" stroke-width="1"/>`, 44+ci*104, y, 44+ci*104, y+28)
 				}
-				fmt.Fprintf(&previewRows, `<text x="%d" y="%d" font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="%s" fill="%s">%s</text>`,
-					x, y+18, fw, fg, html.EscapeString(cellMap[ci]))
+				if ri == 0 {
+					fmt.Fprintf(&previewRows, `<text x="52" y="%d" font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="700" fill="#0F5132">Empty worksheet</text>`, y+18)
+				}
+				y += 28
 			}
-			y += 28
 		}
 	}
 
-	svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 560" width="400" height="560">
-  <defs>
-    <linearGradient id="gc-bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%%" stop-color="#147A40"/>
-      <stop offset="100%%" stop-color="#0D572D"/>
-    </linearGradient>
-  </defs>
-  <rect width="400" height="560" rx="16" fill="url(#gc-bg)"/>
-  <rect x="24" y="24" width="352" height="512" rx="12" fill="#FFFFFF" opacity="0.97"/>
-  <rect x="24" y="24" width="352" height="120" rx="12" fill="#147A40"/>
-  <rect x="24" y="128" width="352" height="16" fill="#147A40"/>
-  <rect x="44" y="42" width="66" height="24" rx="6" fill="#22C55E"/>
-  <text x="77" y="58" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="12" font-weight="700" fill="#052E16">%s</text>
-  <text x="44" y="96" font-family="system-ui,-apple-system,sans-serif" font-size="20" font-weight="700" fill="#FFFFFF">%s</text>
-  <text x="44" y="124" font-family="system-ui,-apple-system,sans-serif" font-size="12" fill="#BBF7D0">%s</text>
-  <text x="44" y="178" font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="600" fill="#64748B">WORKSHEET PREVIEW</text>
-  %s
-  <text x="200" y="512" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="11" fill="#94A3B8">NovelHub GridCraft Engine</text>
-</svg>`, html.EscapeString(badge), html.EscapeString(title), html.EscapeString(sub), previewRows.String())
+	return defaultcover.RenderCard(defaultcover.CardSpec{
+		Theme:        gridCoverTheme,
+		Badge:        badge,
+		Title:        title,
+		Subtitle:     sub,
+		SectionLabel: "WORKSHEET PREVIEW",
+		EngineFooter: "NovelHub GridCraft Engine",
+		BodySVG:      previewRows.String(),
+	})
+}
 
-	return []byte(svg)
+// RenderFallbackCoverSVG generates a GridCraft green cover when a spreadsheet cannot be opened.
+func RenderFallbackCoverSVG(format, title string) []byte {
+	badge := strings.ToUpper(strings.TrimSpace(format))
+	if badge == "" {
+		badge = "GRID"
+	}
+	return defaultcover.RenderCard(defaultcover.CardSpec{
+		Theme:        gridCoverTheme,
+		Badge:        badge,
+		Title:        title,
+		Subtitle:     "Spreadsheet document",
+		SectionLabel: "WORKSHEET PREVIEW",
+		EngineFooter: "NovelHub GridCraft Engine",
+		BodySVG:      defaultcover.RenderSkeletonBody("#22C55E", "#E6F4EA", "#0F5132", "Spreadsheet"),
+	})
 }

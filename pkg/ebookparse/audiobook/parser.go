@@ -31,9 +31,12 @@ func (p *AudiobookParser) ParseMetadata(filePath string) (*ebookparse.BookMetada
 	defer file.Close()
 
 	meta := &ebookparse.BookMetadata{}
+	format := ebookparse.FormatFromPath(filePath)
 	metaPayload := map[string]any{
-		"format": ebookparse.FormatFromPath(filePath),
+		"format": format,
 	}
+	var audioCard defaultcover.AudioCardSpec
+	audioCard.Format = format
 
 	if m, err := tag.ReadFrom(file); err == nil && m != nil {
 		meta.Title = strings.TrimSpace(m.Title())
@@ -73,6 +76,7 @@ func (p *AudiobookParser) ParseMetadata(filePath string) (*ebookparse.BookMetada
 			cancel()
 			if pErr == nil && info != nil {
 				enrichFromWaxflow(meta, metaPayload, info.Container, info.Tags, info.Tracks, info.Chapters)
+				fillAudioCardFromProbe(&audioCard, info.Tracks, info.Chapters)
 			}
 		}
 	}
@@ -82,7 +86,11 @@ func (p *AudiobookParser) ParseMetadata(filePath string) (*ebookparse.BookMetada
 	}
 	meta.MetadataJSON, _ = jsonx.MarshalString(metaPayload)
 
-	return withCoverFallback(ebookparse.MergeMetadataSidecar(filePath, meta)), nil
+	merged := ebookparse.MergeMetadataSidecar(filePath, meta)
+	audioCard.Title = merged.Title
+	audioCard.Author = merged.Author
+	audioCard.Series = merged.Series
+	return withCoverFallback(merged, audioCard), nil
 }
 
 func enrichFromWaxflow(
@@ -167,9 +175,33 @@ func enrichFromWaxflow(
 	}
 }
 
-func withCoverFallback(meta *ebookparse.BookMetadata) *ebookparse.BookMetadata {
+func fillAudioCardFromProbe(card *defaultcover.AudioCardSpec, tracks []container.Track, chapters []container.Chapter) {
+	if len(tracks) > 0 {
+		t := tracks[0]
+		card.SampleRate = t.Fmt.Rate
+		card.Channels = t.Fmt.Channels
+		if t.Samples > 0 && t.Fmt.Rate > 0 {
+			card.DurationSeconds = float64(t.Samples) / float64(t.Fmt.Rate)
+		}
+		card.Codec = string(t.Codec)
+	}
+	if len(chapters) > 0 {
+		card.Chapters = make([]defaultcover.AudioChapterPreview, 0, min(3, len(chapters)))
+		for i, ch := range chapters {
+			if i >= 3 {
+				break
+			}
+			card.Chapters = append(card.Chapters, defaultcover.AudioChapterPreview{
+				Title:   ch.Title,
+				StartMs: ch.Start.Milliseconds(),
+			})
+		}
+	}
+}
+
+func withCoverFallback(meta *ebookparse.BookMetadata, audioCard defaultcover.AudioCardSpec) *ebookparse.BookMetadata {
 	if len(meta.CoverData) == 0 {
-		meta.CoverData = defaultcover.GenerateSVG(meta.Title, meta.Author)
+		meta.CoverData = defaultcover.RenderAudioCard(audioCard)
 		meta.IsDefaultCover = true
 		meta.CoverType = "image/svg+xml"
 	}

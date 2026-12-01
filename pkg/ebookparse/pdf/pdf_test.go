@@ -121,3 +121,43 @@ func TestPDFMetadataTextAndCoverExtraction(t *testing.T) {
 		t.Fatalf("GetAsset mismatch: err=%v len=%d", err, len(gotImg))
 	}
 }
+
+func TestPDFTextOnlyUsesPDFCraftCoverNotDefaultPurpleSVG(t *testing.T) {
+	content := "BT /F1 18 Tf 72 720 Td (Resume - Do Duy Khanh) Tj ET\nBT /F1 12 Tf 72 690 Td (Software Engineer resume without images.) Tj ET"
+	objs := []string{
+		`<< /Type /Catalog /Pages 2 0 R >>`,
+		`<< /Type /Pages /Kids [3 0 R] /Count 1 >>`,
+		`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> /Contents 4 0 R >>`,
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
+		`<< /Title (Resume - Do Duy Khanh (ATS PDF)) /Author (Do Duy Khanh) >>`,
+	}
+	var out bytes.Buffer
+	out.WriteString("%PDF-1.7\n")
+	offsets := make([]int, len(objs)+1)
+	for i, body := range objs {
+		offsets[i+1] = out.Len()
+		fmt.Fprintf(&out, "%d 0 obj\n%s\nendobj\n", i+1, body)
+	}
+	xref := out.Len()
+	fmt.Fprintf(&out, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
+	for i := 1; i < len(offsets); i++ {
+		fmt.Fprintf(&out, "%010d 00000 n \n", offsets[i])
+	}
+	fmt.Fprintf(&out, "trailer\n<< /Size %d /Root 1 0 R /Info 5 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, xref)
+
+	path := filepath.Join(t.TempDir(), "resume.pdf")
+	if err := os.WriteFile(path, out.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := NewParser().ParseMetadata(path)
+	if err != nil {
+		t.Fatalf("ParseMetadata: %v", err)
+	}
+	s := string(meta.CoverData)
+	if !meta.IsDefaultCover || meta.CoverType != "image/svg+xml" || !strings.Contains(s, "NovelHub PDFCraft Engine") {
+		t.Fatalf("expected PDFCraft SVG cover, got default=%v type=%q body=%s", meta.IsDefaultCover, meta.CoverType, s)
+	}
+	if strings.Contains(s, "NOVELHUB DIGITAL") {
+		t.Fatalf("unexpected legacy NOVELHUB DIGITAL text cover")
+	}
+}
