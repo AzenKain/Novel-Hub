@@ -106,6 +106,7 @@ describe("Unmocked Reader Subcomponents", () => {
 
   it("renders PdfToolbar navigation and GridChartsPanel interactions without mocks", () => {
     const onNextPage = vi.fn();
+    const onSelectFitMode = vi.fn();
     const onSelectTable = vi.fn();
 
     act(() => {
@@ -125,7 +126,7 @@ describe("Unmocked Reader Subcomponents", () => {
             onJumpToPage={vi.fn()}
             onZoomIn={vi.fn()}
             onZoomOut={vi.fn()}
-            onToggleFitMode={vi.fn()}
+            onSelectFitMode={onSelectFitMode}
             onToggleViewMode={vi.fn()}
             onRotate={vi.fn()}
             onToggleOriginalColors={vi.fn()}
@@ -155,6 +156,14 @@ describe("Unmocked Reader Subcomponents", () => {
       nextPageBtn.click();
     });
     expect(onNextPage).toHaveBeenCalledTimes(1);
+
+    const fitPageBtn = host.querySelector(
+      'button[aria-label="Fit page"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      fitPageBtn.click();
+    });
+    expect(onSelectFitMode).toHaveBeenCalledWith("page");
 
     const revBtn = Array.from(host.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("Revenue"),

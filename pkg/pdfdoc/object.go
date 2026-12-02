@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Object represents any PDF Carousel Object System (COS) value.
@@ -177,13 +178,22 @@ func DecodePDFTextString(raw []byte) string {
 		return ""
 	}
 	if len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
-		return decodeUTF16(raw[2:], binary.BigEndian)
+		for len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+			raw = raw[2:]
+		}
+		return decodeUTF16(raw, binary.BigEndian)
 	}
 	if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
-		return decodeUTF16(raw[2:], binary.LittleEndian)
+		for len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+			raw = raw[2:]
+		}
+		return decodeUTF16(raw, binary.LittleEndian)
 	}
 	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
 		return string(bytes.TrimRight(raw[3:], "\x00"))
+	}
+	if hasMultiByteUTF8(raw) {
+		return string(bytes.TrimRight(raw, "\x00"))
 	}
 	var b strings.Builder
 	b.Grow(len(raw))
@@ -193,6 +203,18 @@ func DecodePDFTextString(raw []byte) string {
 		}
 	}
 	return b.String()
+}
+
+func hasMultiByteUTF8(raw []byte) bool {
+	if !utf8.Valid(raw) {
+		return false
+	}
+	for _, b := range raw {
+		if b >= 0x80 {
+			return true
+		}
+	}
+	return false
 }
 
 func decodeUTF16(b []byte, order binary.ByteOrder) string {

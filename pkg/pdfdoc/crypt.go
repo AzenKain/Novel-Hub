@@ -39,9 +39,11 @@ const (
 )
 
 type securityHandler struct {
+	doc             *Document
 	v               int
 	r               int
 	key             []byte
+	permissions     int32
 	stmMethod       cryptMethod
 	strMethod       cryptMethod
 	cfMethods       map[string]cryptMethod
@@ -60,12 +62,16 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 		return obj
 	}
 
-	if filter, ok := AsName(resolveObj(enc.Get("Filter"))); ok && filter != "Standard" {
+	if filter, ok := AsName(resolveObj(enc.Get("Filter"))); ok && filter != "" && filter != "Standard" {
 		return nil, fmt.Errorf("%w: filter %s", ErrEncryptedPDF, filter)
 	}
 
-	v, _ := AsInt(resolveObj(enc.Get("V")))
+	v, hasV := AsInt(resolveObj(enc.Get("V")))
 	r, _ := AsInt(resolveObj(enc.Get("R")))
+	if !hasV && r == 0 {
+		// Standard dict without /V or /R is unencrypted/unknown.
+		return nil, nil
+	}
 	lengthBits, hasLength := AsInt(resolveObj(enc.Get("Length")))
 	if !hasLength || lengthBits <= 0 {
 		if v <= 1 {
@@ -79,6 +85,10 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 	}
 	keyLen := int(lengthBits) / 8
 	switch v {
+	case 0:
+		if lengthBits%8 != 0 || keyLen < 5 || keyLen > 16 {
+			keyLen = 5
+		}
 	case 1:
 		keyLen = 5
 	case 2, 4:
@@ -97,14 +107,16 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 	pVal, _ := AsInt(resolveObj(enc.Get("P")))
 
 	sh := &securityHandler{
+		doc:             doc,
 		v:               int(v),
 		r:               int(r),
+		permissions:     int32(pVal),
 		encryptMetadata: encryptMetadata,
 		encryptObjNum:   encryptObjNum,
 	}
 
 	switch {
-	case v == 1 || v == 2 || v == 4:
+	case v == 0 || v == 1 || v == 2 || v == 4:
 		cfRes, err := resolveCryptFilters(doc, enc, int(v))
 		if err != nil {
 			return nil, err
@@ -117,6 +129,9 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 				keyLen = cfRes.strKeyLen
 			} else if cfRes.stmKeyLen > 0 {
 				keyLen = cfRes.stmKeyLen
+			} else if cfRes.strMethod == cryptAES128 || cfRes.stmMethod == cryptAES128 {
+				// ISO 32000-1 Table 25: AESV2 requires 128-bit (16-byte) key
+				keyLen = 16
 			}
 		}
 		key, ok := authenticateLegacy(password, oBytes, uBytes, int32(pVal), fileID, int(r), keyLen, encryptMetadata)
@@ -156,6 +171,13 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 			return nil, ErrEncryptedPDF
 		}
 		sh.key = key
+		if r == 6 {
+			if permsBytes, okPerms := AsString(resolveObj(enc.Get("Perms"))); okPerms && len(permsBytes) >= 16 {
+				if plain, err := aesCBCDecryptNoPad(key, make([]byte, 16), permsBytes[:16]); err == nil && len(plain) == 16 && bytes.Equal(plain[9:12], []byte("adb")) {
+					sh.permissions &= int32(binary.LittleEndian.Uint32(plain[:4]))
+				}
+			}
+		}
 		return sh, nil
 
 	default:
@@ -192,7 +214,7 @@ func resolveCryptFilters(doc *Document, enc Dict, v int) (resolvedCryptFilters, 
 			if cfd, ok := AsDict(resolveObj(val)); ok && cfd != nil {
 				cfm, _ := AsName(resolveObj(cfd.Get("CFM")))
 				switch cfm {
-				case "None":
+				case "", "None":
 					methods[string(k)] = cryptNone
 				case "V2":
 					methods[string(k)] = cryptRC4
@@ -321,35 +343,46 @@ func deriveKeyLegacyOwnerBytes(ownerRaw, oBytes, uBytes []byte, pVal int32, file
 	if len(oBytes) < 32 || len(uBytes) < 32 || keyLen <= 0 || keyLen > 16 {
 		return nil, false
 	}
-	sum := md5.Sum(padPasswordBytes(ownerRaw))
-	ownerKey := sum[:]
-	if r >= 3 {
-		for i := 0; i < 50; i++ {
-			s := md5.Sum(ownerKey[:keyLen])
-			ownerKey = s[:]
-		}
-	}
-	rec := append([]byte(nil), oBytes[:32]...)
-	if r == 2 {
-		c, err := rc4.NewCipher(ownerKey[:keyLen])
-		if err != nil {
-			return nil, false
-		}
-		c.XORKeyStream(rec, rec)
-	} else {
-		for i := 19; i >= 0; i-- {
-			iterKey := make([]byte, keyLen)
-			for j := 0; j < keyLen; j++ {
-				iterKey[j] = ownerKey[j] ^ byte(i)
+	tryOwnerHash := func(hashSliceLen int) ([]byte, bool) {
+		sum := md5.Sum(padPasswordBytes(ownerRaw))
+		ownerKey := sum[:]
+		if r >= 3 {
+			for i := 0; i < 50; i++ {
+				s := md5.Sum(ownerKey[:hashSliceLen])
+				ownerKey = s[:]
 			}
-			c, err := rc4.NewCipher(iterKey)
+		}
+		rec := append([]byte(nil), oBytes[:32]...)
+		if r == 2 {
+			c, err := rc4.NewCipher(ownerKey[:keyLen])
 			if err != nil {
 				return nil, false
 			}
 			c.XORKeyStream(rec, rec)
+		} else {
+			for i := 19; i >= 0; i-- {
+				iterKey := make([]byte, keyLen)
+				for j := 0; j < keyLen; j++ {
+					iterKey[j] = ownerKey[j] ^ byte(i)
+				}
+				c, err := rc4.NewCipher(iterKey)
+				if err != nil {
+					return nil, false
+				}
+				c.XORKeyStream(rec, rec)
+			}
+		}
+		return deriveKeyLegacyWithPadded(rec, oBytes, uBytes, pVal, fileID, r, keyLen, encryptMetadata)
+	}
+
+	// ISO 32000-1 Algorithm 3 step c hashes all 16 MD5 bytes even when keyLen < 16;
+	// some legacy writers hash keyLen bytes instead, so try 16 first then keyLen.
+	if r >= 3 && keyLen < 16 {
+		if key, ok := tryOwnerHash(16); ok {
+			return key, true
 		}
 	}
-	return deriveKeyLegacyWithPadded(rec, oBytes, uBytes, pVal, fileID, r, keyLen, encryptMetadata)
+	return tryOwnerHash(keyLen)
 }
 
 func deriveKeyLegacyWithPadded(padded, oBytes, uBytes []byte, pVal int32, fileID []byte, r, keyLen int, encryptMetadata bool) ([]byte, bool) {
@@ -562,8 +595,14 @@ func algo2A(password, salt, udata []byte) []byte {
 }
 
 func (s *securityHandler) objectKey(objNum, gen int, isAES bool) []byte {
+	baseKey := s.key
+	if !isAES && s.v == 4 && len(baseKey) < 16 {
+		padded := make([]byte, 16)
+		copy(padded, baseKey)
+		baseKey = padded
+	}
 	h := md5.New()
-	_, _ = h.Write(s.key)
+	_, _ = h.Write(baseKey)
 	var b [5]byte
 	b[0] = byte(objNum)
 	b[1] = byte(objNum >> 8)
@@ -575,7 +614,7 @@ func (s *securityHandler) objectKey(objNum, gen int, isAES bool) []byte {
 		_, _ = h.Write([]byte("sAlT"))
 	}
 	sum := h.Sum(nil)
-	n := len(s.key) + 5
+	n := len(baseKey) + 5
 	if n > 16 {
 		n = 16
 	}
@@ -605,7 +644,7 @@ func (s *securityHandler) decryptBytes(data []byte, objNum, gen int, method cryp
 			return []byte{}, nil
 		}
 		key := s.key
-		if method == cryptAES128 {
+		if method == cryptAES128 || (method == cryptAES256 && s.v < 5 && s.r < 5 && len(s.key) < 32) {
 			key = s.objectKey(objNum, gen, true)
 		}
 		iv := data[:16]
@@ -654,18 +693,40 @@ func pkcs7Unpad(data []byte) ([]byte, error) {
 
 func (s *securityHandler) streamMethod(dict Dict) cryptMethod {
 	method := s.stmMethod
-	filters, parms := extractFilterPipeline(dict)
-	if len(filters) > 0 && filters[0] == "Crypt" {
-		method = s.stmMethod
-		if len(parms) > 0 && parms[0] != nil {
-			if name, ok := parms[0].GetName("Name"); ok && name != "" {
-				if name == "Identity" {
-					return cryptNone
+	resolvedDict := dict
+	cloned := false
+	if s.doc != nil && dict != nil {
+		if fObj := dict.Get("Filter"); fObj != nil {
+			if resolved := s.doc.resolveObjectTreeShallow(fObj); resolved != nil {
+				resolvedDict = resolvedDict.Clone()
+				cloned = true
+				resolvedDict["Filter"] = resolved
+			}
+		}
+		if dpObj := dict.Get("DecodeParms"); dpObj != nil {
+			if resolved := s.doc.resolveObjectTreeShallow(dpObj); resolved != nil {
+				if !cloned {
+					resolvedDict = resolvedDict.Clone()
 				}
-				if m, ok := s.cfMethods[name]; ok {
-					return m
+				resolvedDict["DecodeParms"] = resolved
+			}
+		}
+	}
+	filters, parms := extractFilterPipeline(resolvedDict)
+	for i, f := range filters {
+		if f == "Crypt" {
+			method = s.stmMethod
+			if i < len(parms) && parms[i] != nil {
+				if name, ok := parms[i].GetName("Name"); ok && name != "" {
+					if name == "Identity" {
+						return cryptNone
+					}
+					if m, ok := s.cfMethods[name]; ok {
+						return m
+					}
 				}
 			}
+			break
 		}
 	}
 	return method
@@ -694,13 +755,15 @@ func (s *securityHandler) decryptObject(obj Object, objNum, gen, depth int) (Obj
 		return out, nil
 	case Dict:
 		isSig := false
-		if tp, ok := v.GetName("Type"); ok && tp == "Sig" {
+		if tp, ok := v.GetName("Type"); ok && (tp == "Sig" || tp == "DocTimeStamp") {
+			isSig = true
+		} else if v.Get("ByteRange") != nil && v.Get("Contents") != nil {
 			isSig = true
 		}
 		out := make(Dict, len(v))
 		for k, val := range v {
 			if isSig && k == "Contents" {
-				// Signature /Contents strings are never encrypted (ISO 32000-1 §7.6.1).
+				// Signature and DocTimeStamp /Contents strings are never encrypted (ISO 32000-1 §7.6.1).
 				out[k] = val
 				continue
 			}

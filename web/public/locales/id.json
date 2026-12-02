@@ -1310,7 +1310,23 @@
       "cell_empty": "(Kosong)",
       "series_fallback": "Seri {{index}}",
       "close_charts": "Tutup panel",
-      "tables_heading": "Tabel"
+      "tables_heading": "Tabel",
+      "filter_menu": "Filter {{col}}",
+      "filter_sort_az": "Urutkan A ke Z",
+      "filter_sort_za": "Urutkan Z ke A",
+      "filter_clear_col": "Hapus filter dari \"{{col}}\"",
+      "filter_clear_all": "Hapus semua filter",
+      "filter_search_placeholder": "Cari",
+      "filter_select_all": "(Pilih Semua)",
+      "filter_select_all_search": "(Pilih Semua Hasil Pencarian)",
+      "filter_blanks": "(Kosong)",
+      "filter_apply": "OK",
+      "filter_cancel": "Batal",
+      "filter_active_summary": "Filter aktif: {{visible}} dari {{total}} baris",
+      "filter_no_matches": "Tidak ada nilai yang cocok",
+      "drag_to_move": "Seret untuk memindahkan",
+      "resize_object": "Seret sudut untuk mengubah ukuran",
+      "reset_object_position": "Reset posisi"
     }
   },
   "analytics": {

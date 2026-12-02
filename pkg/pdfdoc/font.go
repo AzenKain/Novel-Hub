@@ -2,6 +2,7 @@ package pdfdoc
 
 import (
 	"encoding/binary"
+	"math"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -30,29 +31,37 @@ func (r codespaceRange) matches(raw []byte) bool {
 }
 
 type fontDecoder struct {
-	name            string
-	subtype         string
-	std14Name       string
-	isTwoByte       bool
-	predefinedUTF16 bool
-	predefinedUTF8  bool
-	isBold          bool
-	isItalic        bool
-	fontMatrixScale float64
+	name               string
+	subtype            string
+	std14Name          string
+	isTwoByte          bool
+	isVertical         bool
+	isIdentityEncoding bool
+	predefinedUTF16    bool
+	predefinedUTF8     bool
+	isBold             bool
+	isItalic           bool
+	fontMatrixScale    float64
 	toUnicode          map[cmapKey]string
 	codespaces         []codespaceRange
 	codeByteLens       []int
 	singleByteMap      [256]string
 	singleByteUnmapped [256]bool
 	widths             map[uint32]float64
-	defaultWidth    float64
+	defaultWidth       float64
+	verticalWidths     map[uint32]float64
+	verticalDefaultW   float64
+	spaceCode          uint32
+	hasSpaceCode       bool
 }
 
 func newFontDecoder(doc *Document, fontObj Object) *fontDecoder {
 	fd := &fontDecoder{
-		widths:          make(map[uint32]float64),
-		defaultWidth:    500,
-		fontMatrixScale: 1.0,
+		widths:           make(map[uint32]float64),
+		verticalWidths:   make(map[uint32]float64),
+		defaultWidth:     500,
+		verticalDefaultW: 1000,
+		fontMatrixScale:  1.0,
 	}
 	dict, ok := AsDict(doc.Resolve(fontObj))
 	if !ok || dict == nil {
@@ -80,11 +89,18 @@ func newFontDecoder(doc *Document, fontObj Object) *fontDecoder {
 
 	// /ToUnicode CMap always takes priority when available.
 	if tuObj := dict.Get("ToUnicode"); tuObj != nil {
-		if stm, ok := AsStream(doc.Resolve(tuObj)); ok {
+		resolvedTU := doc.Resolve(tuObj)
+		if stm, ok := AsStream(resolvedTU); ok {
 			if raw, err := doc.DecodeStream(stm); err == nil {
 				fd.parseToUnicodeCMap(raw)
 			}
+		} else if tuName, ok := AsName(resolvedTU); ok && strings.HasPrefix(tuName, "Identity-") {
+			fd.predefinedUTF16 = true
+			fd.addCodeByteLen(2)
 		}
+	}
+	if subtype == "Type0" && len(fd.toUnicode) == 0 && !fd.predefinedUTF16 && !fd.predefinedUTF8 && fd.isIdentityEncoding {
+		fd.tryPopulateFromEmbeddedTTF(doc, dict)
 	}
 
 	if len(fd.codeByteLens) == 0 {
@@ -168,51 +184,110 @@ func (fd *fontDecoder) parseType0Metrics(doc *Document, dict Dict) {
 	if dw, ok := AsFloat(doc.Resolve(cidFont.Get("DW"))); ok && dw > 0 {
 		fd.defaultWidth = dw
 	}
+	if dw2Arr, ok := AsArray(doc.Resolve(cidFont.Get("DW2"))); ok && len(dw2Arr) >= 2 {
+		if w1y, ok := AsFloat(doc.Resolve(dw2Arr[1])); ok && w1y != 0 {
+			fd.verticalDefaultW = math.Abs(w1y)
+		}
+	}
 	fd.detectStyle(doc, cidFont, fd.name)
 
-	wArr, ok := AsArray(doc.Resolve(cidFont.Get("W")))
-	if !ok {
-		return
-	}
-	for i := 0; i < len(wArr); {
-		cStart, ok := AsInt(doc.Resolve(wArr[i]))
-		if !ok {
+	if wArr, ok := AsArray(doc.Resolve(cidFont.Get("W"))); ok {
+		for i := 0; i < len(wArr); {
+			cStart, ok := AsInt(doc.Resolve(wArr[i]))
+			if !ok {
+				i++
+				continue
+			}
+			if i+1 >= len(wArr) {
+				break
+			}
+			second := doc.Resolve(wArr[i+1])
+			if arr, ok := AsArray(second); ok {
+				for j, wObj := range arr {
+					if w, ok := AsFloat(doc.Resolve(wObj)); ok {
+						fd.widths[uint32(cStart)+uint32(j)] = w
+					}
+				}
+				i += 2
+				continue
+			}
+			if cEnd, ok := AsInt(second); ok && i+2 < len(wArr) {
+				if w, ok := AsFloat(doc.Resolve(wArr[i+2])); ok {
+					for c := cStart; c <= cEnd && c-cStart < 65536; c++ {
+						fd.widths[uint32(c)] = w
+					}
+				}
+				i += 3
+				continue
+			}
 			i++
-			continue
 		}
-		if i+1 >= len(wArr) {
-			break
-		}
-		second := doc.Resolve(wArr[i+1])
-		if arr, ok := AsArray(second); ok {
-			for j, wObj := range arr {
-				if w, ok := AsFloat(doc.Resolve(wObj)); ok {
-					fd.widths[uint32(cStart)+uint32(j)] = w
-				}
+	}
+
+	if w2Arr, ok := AsArray(doc.Resolve(cidFont.Get("W2"))); ok {
+		for i := 0; i < len(w2Arr); {
+			cStart, ok := AsInt(doc.Resolve(w2Arr[i]))
+			if !ok {
+				i++
+				continue
 			}
-			i += 2
-			continue
-		}
-		if cEnd, ok := AsInt(second); ok && i+2 < len(wArr) {
-			if w, ok := AsFloat(doc.Resolve(wArr[i+2])); ok {
-				for c := cStart; c <= cEnd && c-cStart < 65536; c++ {
-					fd.widths[uint32(c)] = w
-				}
+			if i+1 >= len(w2Arr) {
+				break
 			}
-			i += 3
-			continue
+			second := doc.Resolve(w2Arr[i+1])
+			if arr, ok := AsArray(second); ok {
+				for j := 0; j+2 < len(arr); j += 3 {
+					if w1y, ok := AsFloat(doc.Resolve(arr[j])); ok {
+						fd.verticalWidths[uint32(cStart)+uint32(j/3)] = math.Abs(w1y)
+					}
+				}
+				i += 2
+				continue
+			}
+			if cEnd, ok := AsInt(second); ok && i+4 < len(w2Arr) {
+				if w1y, ok := AsFloat(doc.Resolve(w2Arr[i+2])); ok {
+					absW := math.Abs(w1y)
+					for c := cStart; c <= cEnd && c-cStart < 65536; c++ {
+						fd.verticalWidths[uint32(c)] = absW
+					}
+				}
+				i += 5
+				continue
+			}
+			i++
 		}
-		i++
 	}
 }
 
 func (fd *fontDecoder) parseType0Encoding(doc *Document, dict Dict) {
 	encObj := doc.Resolve(dict.Get("Encoding"))
+	if stm, ok := AsStream(encObj); ok && stm != nil {
+		if wm, ok := AsInt(doc.Resolve(stm.Dict.Get("WMode"))); ok && wm == 1 {
+			fd.isVertical = true
+		}
+		if raw, err := doc.DecodeStream(stm); err == nil {
+			lex := newLexer(raw, 0)
+			for {
+				tok := lex.nextToken()
+				if tok.kind == tokEOF {
+					break
+				}
+				if tok.kind == tokKeyword && tok.str == "begincodespacerange" {
+					fd.readCodespaceRangeBlock(lex)
+				}
+			}
+		}
+		return
+	}
 	encName, _ := AsName(encObj)
 	if encName == "" {
+		fd.isIdentityEncoding = true
 		return
 	}
 	upper := strings.ToUpper(encName)
+	if strings.HasSuffix(upper, "-V") {
+		fd.isVertical = true
+	}
 	switch {
 	case strings.Contains(upper, "UTF16") || strings.Contains(upper, "UCS2"):
 		fd.predefinedUTF16 = true
@@ -220,6 +295,7 @@ func (fd *fontDecoder) parseType0Encoding(doc *Document, dict Dict) {
 	case strings.Contains(upper, "UTF8"):
 		fd.predefinedUTF8 = true
 	case strings.HasPrefix(encName, "Identity-"):
+		fd.isIdentityEncoding = true
 		fd.addCodeByteLen(2)
 	}
 }
@@ -247,7 +323,7 @@ func (fd *fontDecoder) parseEncoding(doc *Document, dict Dict) {
 	fd.initSingleByteEncoding(baseName)
 
 	if encDict, ok := AsDict(encObj); ok && encDict != nil {
-		if bn, ok := encDict.GetName("BaseEncoding"); ok && bn != "" {
+		if bn, ok := AsName(doc.Resolve(encDict.Get("BaseEncoding"))); ok && bn != "" {
 			fd.initSingleByteEncoding(bn)
 		}
 		if diffs, ok := AsArray(doc.Resolve(encDict.Get("Differences"))); ok {
@@ -305,12 +381,47 @@ func (fd *fontDecoder) initSingleByteEncoding(encName string) {
 				fd.singleByteMap[i] = string(r)
 			}
 		}
+	case "MacExpertEncoding":
+		for i := 0; i < 256; i++ {
+			if r := macExpertEncoding[i]; r != 0 {
+				fd.singleByteMap[i] = string(r)
+			}
+		}
 	default: // WinAnsiEncoding
 		for i := 0; i < 256; i++ {
 			if r := winAnsiEncoding[i]; r != 0 {
 				fd.singleByteMap[i] = string(r)
 			}
 		}
+	}
+}
+
+func (fd *fontDecoder) readCodespaceRangeBlock(lex *lexer) {
+	for {
+		t1 := lex.nextToken()
+		if t1.kind == tokEOF || (t1.kind == tokKeyword && t1.str == "endcodespacerange") {
+			break
+		}
+		t2 := lex.nextToken()
+		if t1.kind == tokHexString && t2.kind == tokHexString && len(t1.raw) > 0 && len(t1.raw) == len(t2.raw) {
+			fd.codespaces = append(fd.codespaces, codespaceRange{
+				low:  append([]byte(nil), t1.raw...),
+				high: append([]byte(nil), t2.raw...),
+			})
+			fd.addCodeByteLen(len(t1.raw))
+		}
+	}
+}
+
+func (fd *fontDecoder) setToUnicodeMapping(key cmapKey, val string) {
+	val = strings.ReplaceAll(val, "\x00", "")
+	if val == "" {
+		return
+	}
+	fd.toUnicode[key] = val
+	if val == " " && !fd.hasSpaceCode {
+		fd.spaceCode = key.code
+		fd.hasSpaceCode = true
 	}
 }
 
@@ -328,11 +439,7 @@ func (fd *fontDecoder) parseToUnicodeCMap(raw []byte) {
 	}
 
 	consumeBFRangeTarget := func() token {
-		dstTok := lex.nextToken()
-		if dstTok.kind == tokArrayStart {
-			return dstTok
-		}
-		return dstTok
+		return lex.nextToken()
 	}
 	discardArray := func() {
 		for {
@@ -353,22 +460,7 @@ func (fd *fontDecoder) parseToUnicodeCMap(raw []byte) {
 		}
 		switch tok.str {
 		case "begincodespacerange":
-			for {
-				t1 := lex.nextToken()
-				if t1.kind == tokEOF || (t1.kind == tokKeyword && t1.str == "endcodespacerange") {
-					break
-				}
-				t2 := lex.nextToken()
-				if b1, ok1 := readHexBytes(t1); ok1 {
-					if b2, ok2 := readHexBytes(t2); ok2 && len(b1) > 0 && len(b1) == len(b2) {
-						fd.codespaces = append(fd.codespaces, codespaceRange{
-							low:  append([]byte(nil), b1...),
-							high: append([]byte(nil), b2...),
-						})
-						fd.addCodeByteLen(len(b1))
-					}
-				}
-			}
+			fd.readCodespaceRangeBlock(lex)
 
 		case "beginbfchar":
 			for {
@@ -382,7 +474,34 @@ func (fd *fontDecoder) parseToUnicodeCMap(raw []byte) {
 				if ok1 && ok2 && len(srcB) > 0 && len(srcB) <= 4 {
 					fd.addCodeByteLen(len(srcB))
 					key := cmapKey{byteLen: uint8(len(srcB)), code: bytesToUint32(srcB)}
-					fd.toUnicode[key] = decodeCMapTarget(dstB)
+					fd.setToUnicodeMapping(key, decodeCMapTarget(dstB))
+				}
+			}
+
+		case "begincidchar":
+			for {
+				srcTok := lex.nextToken()
+				if srcTok.kind == tokEOF || (srcTok.kind == tokKeyword && srcTok.str == "endcidchar") {
+					break
+				}
+				cidTok := lex.nextToken()
+				if srcB, ok := readHexBytes(srcTok); ok && len(srcB) > 0 && len(srcB) <= 4 && cidTok.kind == tokInt {
+					fd.addCodeByteLen(len(srcB))
+				}
+			}
+
+		case "begincidrange":
+			for {
+				startTok := lex.nextToken()
+				if startTok.kind == tokEOF || (startTok.kind == tokKeyword && startTok.str == "endcidrange") {
+					break
+				}
+				endTok := lex.nextToken()
+				cidTok := lex.nextToken()
+				startB, ok1 := readHexBytes(startTok)
+				_, ok2 := readHexBytes(endTok)
+				if ok1 && ok2 && len(startB) > 0 && len(startB) <= 4 && cidTok.kind == tokInt {
+					fd.addCodeByteLen(len(startB))
 				}
 			}
 
@@ -418,7 +537,7 @@ func (fd *fontDecoder) parseToUnicodeCMap(raw []byte) {
 					base := dstTok.raw
 					for code := sCode; code <= eCode; code++ {
 						key := cmapKey{byteLen: bLen, code: code}
-						fd.toUnicode[key] = decodeCMapTarget(incrementCMapBytes(base, int(code-sCode)))
+						fd.setToUnicodeMapping(key, decodeCMapTarget(incrementCMapBytes(base, int(code-sCode))))
 					}
 				} else if dstTok.kind == tokArrayStart {
 					code := sCode
@@ -428,7 +547,7 @@ func (fd *fontDecoder) parseToUnicodeCMap(raw []byte) {
 							break
 						}
 						if code <= eCode && elem.kind == tokHexString {
-							fd.toUnicode[cmapKey{byteLen: bLen, code: code}] = decodeCMapTarget(elem.raw)
+							fd.setToUnicodeMapping(cmapKey{byteLen: bLen, code: code}, decodeCMapTarget(elem.raw))
 						}
 						code++
 					}
@@ -463,6 +582,28 @@ func incrementCMapBytes(base []byte, delta int) []byte {
 		return base
 	}
 	out := append([]byte(nil), base...)
+	if len(out) == 4 {
+		hi := binary.BigEndian.Uint16(out[0:2])
+		lo := binary.BigEndian.Uint16(out[2:4])
+		if hi >= 0xD800 && hi <= 0xDBFF && lo >= 0xDC00 && lo <= 0xDFFF {
+			r := utf16.DecodeRune(rune(hi), rune(lo))
+			rNext := r + rune(delta)
+			if rNext <= 0x10FFFF {
+				r1, r2 := utf16.EncodeRune(rNext)
+				binary.BigEndian.PutUint16(out[0:2], uint16(r1))
+				binary.BigEndian.PutUint16(out[2:4], uint16(r2))
+				return out
+			}
+		}
+		// Increment only the trailing 16-bit unit so multi-rune ligature prefixes never carry corruptly.
+		binary.BigEndian.PutUint16(out[2:4], lo+uint16(delta))
+		return out
+	}
+	if len(out) == 2 {
+		v := binary.BigEndian.Uint16(out) + uint16(delta)
+		binary.BigEndian.PutUint16(out, v)
+		return out
+	}
 	carry := delta
 	for i := len(out) - 1; i >= 0 && carry > 0; i-- {
 		sum := int(out[i]) + carry
@@ -477,7 +618,15 @@ func decodeCMapTarget(b []byte) string {
 		return ""
 	}
 	if len(b) == 1 {
+		if b[0] == 0 {
+			return ""
+		}
 		return string(rune(b[0]))
+	}
+	if len(b)%2 == 1 {
+		padded := make([]byte, len(b)+1)
+		copy(padded[1:], b)
+		b = padded
 	}
 	u16 := make([]uint16, 0, len(b)/2)
 	for i := 0; i+1 < len(b); i += 2 {
@@ -607,11 +756,18 @@ func (fd *fontDecoder) DecodeStringDetailed(raw []byte, charSpace, wordSpace, fo
 		}
 
 		w := fd.defaultWidth
-		if gw, ok := fd.widths[code]; ok {
+		if fd.isVertical {
+			if fd.verticalDefaultW > 0 {
+				w = fd.verticalDefaultW
+			}
+			if vw, ok := fd.verticalWidths[code]; ok {
+				w = vw
+			}
+		} else if gw, ok := fd.widths[code]; ok {
 			w = gw
 		}
 		ws := 0.0
-		if codeLen == 1 && code == 0x20 {
+		if (codeLen == 1 && code == 0x20) || (fd.hasSpaceCode && code == fd.spaceCode) {
 			ws = wordSpace
 		}
 		advance += ((w/1000.0)*fontSize + charSpace + ws) * scaleX
@@ -627,8 +783,15 @@ func (fd *fontDecoder) DecodeString(raw []byte) (string, float64) {
 }
 
 func (fd *fontDecoder) SpaceWidth() float64 {
-	if w, ok := fd.widths[0x20]; ok && w > 0 {
-		return w
+	if fd.hasSpaceCode {
+		if w, ok := fd.widths[fd.spaceCode]; ok && w > 0 {
+			return w
+		}
+	}
+	if !fd.isTwoByte || fd.predefinedUTF16 || fd.predefinedUTF8 {
+		if w, ok := fd.widths[0x20]; ok && w > 0 {
+			return w
+		}
 	}
 	if fd.isTwoByte {
 		return 280

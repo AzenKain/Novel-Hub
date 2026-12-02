@@ -154,10 +154,14 @@ func TestPDFTextOnlyUsesPDFCraftCoverNotDefaultPurpleSVG(t *testing.T) {
 		t.Fatalf("ParseMetadata: %v", err)
 	}
 	s := string(meta.CoverData)
-	if !meta.IsDefaultCover || meta.CoverType != "image/svg+xml" || !strings.Contains(s, "NovelHub PDFCraft Engine") {
+	if !meta.IsDefaultCover || meta.CoverType != "image/svg+xml" || !strings.Contains(s, "DOCUMENT PREVIEW") {
 		t.Fatalf("expected PDFCraft SVG cover, got default=%v type=%q body=%s", meta.IsDefaultCover, meta.CoverType, s)
 	}
-	if strings.Contains(s, "NOVELHUB DIGITAL") {
-		t.Fatalf("unexpected legacy NOVELHUB DIGITAL text cover")
+	if strings.Contains(s, "NOVELHUB DIGITAL") || strings.Contains(s, "NovelHub PDFCraft Engine") {
+		t.Fatalf("unexpected legacy or engine watermark text cover:\n%s", s)
+	}
+	combMeta, combSpine, err := NewParser().ParseMetadataAndSpine(path)
+	if err != nil || combMeta == nil || len(combSpine) == 0 {
+		t.Fatalf("ParseMetadataAndSpine: err=%v spine=%v", err, combSpine)
 	}
 }

@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  buildDomTtsTextMap,
   extractRangeText,
   extractTextFromHtml,
   getCharacterOffsetOfRange,
   getTextNodeIndex,
   getVisibleTtsStartPoint,
+  highlightTtsTextMapRange,
   resolveToTextNode,
   saveSelection,
   scrollToTextOffset,
@@ -365,5 +367,127 @@ describe("getVisibleTtsStartPoint", () => {
       Range.prototype.getClientRects = originalGetClientRects;
       container.getBoundingClientRect = originalGetBCR;
     }
+  });
+});
+
+describe("buildDomTtsTextMap and highlightTtsTextMapRange", () => {
+  function withCssHighlights(fn: (store: Map<string, { ranges: Range[] }>) => void) {
+    const store = new Map<string, { ranges: Range[] }>();
+    const origCss = (globalThis as Record<string, unknown>).CSS;
+    const origHl = (window as unknown as Record<string, unknown>).Highlight;
+    class MockHighlight {
+      ranges: Range[];
+      priority = 0;
+      constructor(...ranges: Range[]) {
+        this.ranges = ranges;
+      }
+    }
+    (globalThis as Record<string, unknown>).CSS = { highlights: store };
+    (window as unknown as Record<string, unknown>).Highlight = MockHighlight;
+    try {
+      fn(store);
+    } finally {
+      (globalThis as Record<string, unknown>).CSS = origCss;
+      (window as unknown as Record<string, unknown>).Highlight = origHl;
+    }
+  }
+
+  it("extracts PDF textLayer while skipping toolbars/endOfContent and highlights mapped word", () => {
+    withCssHighlights((store) => {
+      const root = render(`
+        <div class="pdf-toolbar"><button>Fit width</button><span>240%</span></div>
+        <div class="overflow-auto">
+          <div data-pdf-page="1">
+            <div class="textLayer">
+              <span>DO</span><span>DUY</span><span>KHANH</span>
+              <div class="endOfContent"></div>
+            </div>
+          </div>
+          <div data-pdf-page="2">
+            <div class="textLayer"><span>SUMMARY</span></div>
+          </div>
+        </div>
+      `);
+
+      const map = buildDomTtsTextMap(root, { mode: "visible" });
+      expect(map.text).toBe("DO DUY KHANH\nSUMMARY");
+
+      const wordIdx = map.text.indexOf("KHANH");
+      highlightTtsTextMapRange(map, wordIdx, 5, root);
+      const hl = store.get("tts-active-word");
+      expect(hl).toBeDefined();
+      expect(hl!.ranges[0].toString()).toBe("KHANH");
+    });
+  });
+
+  it("extracts main PPTX deck slides excluding filmstrip and highlights active word", () => {
+    withCssHighlights((store) => {
+      const root = render(`
+        <div>
+          <aside><div class="deck-slide-surface"><p>Filmstrip Copy</p></div></aside>
+          <div class="deck-slide-frame">
+            <div class="deck-slide-surface">
+              <p>Hello</p><p>Presentation</p>
+            </div>
+          </div>
+        </div>
+      `);
+
+      const map = buildDomTtsTextMap(root, { mode: "visible" });
+      expect(map.text).toBe("Hello Presentation");
+
+      const wordIdx = map.text.indexOf("Presentation");
+      highlightTtsTextMapRange(map, wordIdx, 12, root);
+      expect(store.get("tts-active-word")?.ranges[0].toString()).toBe(
+        "Presentation",
+      );
+    });
+  });
+
+  it("extracts XLSX gridcells excluding column/row headers and highlights active cell", () => {
+    withCssHighlights((store) => {
+      const root = render(`
+        <div class="grid-toolbar"><button>Formulas</button></div>
+        <div role="grid">
+          <div role="columnheader">A</div>
+          <div role="rowheader">1</div>
+          <div role="gridcell">Revenue</div>
+          <div role="gridcell">120</div>
+        </div>
+      `);
+
+      const map = buildDomTtsTextMap(root, { mode: "visible" });
+      expect(map.text).toBe("Revenue\n120");
+
+      const wordIdx = map.text.indexOf("120");
+      highlightTtsTextMapRange(map, wordIdx, 3, root);
+      expect(store.get("tts-active-word")?.ranges[0].toString()).toBe("120");
+    });
+  });
+
+  it("slices accurately for selection and fromRange modes", () => {
+    const root = render(`
+      <div data-pdf-page="1">
+        <div class="textLayer">
+          <span>Alpha Beta</span><span>Gamma Delta</span>
+        </div>
+      </div>
+    `);
+    const spans = root.querySelectorAll(".textLayer span");
+    const selRange = document.createRange();
+    selRange.setStart(spans[0].firstChild!, 6); // "Beta"
+    selRange.setEnd(spans[1].firstChild!, 5); // "Gamma"
+
+    const selMap = buildDomTtsTextMap(root, {
+      mode: "selection",
+      range: selRange,
+    });
+    expect(selMap.text).toBe("Beta Gamma");
+
+    const fromMap = buildDomTtsTextMap(root, {
+      mode: "fromRange",
+      range: selRange,
+    });
+    expect(fromMap.text).toBe("Beta Gamma Delta");
   });
 });

@@ -1310,7 +1310,23 @@
       "cell_empty": "(Пусто)",
       "series_fallback": "Ряд {{index}}",
       "close_charts": "Закрыть панель",
-      "tables_heading": "Таблицы"
+      "tables_heading": "Таблицы",
+      "filter_menu": "Фильтр: {{col}}",
+      "filter_sort_az": "Сортировка от А до Я",
+      "filter_sort_za": "Сортировка от Я до А",
+      "filter_clear_col": "Снять фильтр с «{{col}}»",
+      "filter_clear_all": "Сбросить фильтры",
+      "filter_search_placeholder": "Поиск",
+      "filter_select_all": "(Выделить все)",
+      "filter_select_all_search": "(Выделить все найденные)",
+      "filter_blanks": "(Пустые)",
+      "filter_apply": "ОК",
+      "filter_cancel": "Отмена",
+      "filter_active_summary": "Фильтр: {{visible}} из {{total}} строк",
+      "filter_no_matches": "Нет совпадений",
+      "drag_to_move": "Перетащите для перемещения",
+      "resize_object": "Потяните угол для изменения размера",
+      "reset_object_position": "Сбросить позицию"
     }
   },
   "analytics": {

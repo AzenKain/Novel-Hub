@@ -136,3 +136,102 @@ func TestMaintenanceService_MultiSectionPDF_FTS5SyncAndCleanup(t *testing.T) {
 		t.Fatalf("expected 0 FTS rows after DeleteFTSBook, got %d", ftsCount)
 	}
 }
+
+type spyMultiChapterParser struct {
+	spine         []ebookparse.ChapterData
+	plainChapters []ebookparse.ChapterData
+	getChCalls    int
+	plainCalls    int
+}
+
+func (s *spyMultiChapterParser) ParseMetadata(string) (*ebookparse.BookMetadata, error) {
+	return &ebookparse.BookMetadata{Title: "Spy Book"}, nil
+}
+func (s *spyMultiChapterParser) ParseSpine(string) ([]ebookparse.ChapterData, error) {
+	return s.spine, nil
+}
+func (s *spyMultiChapterParser) ParseBook(string) (*ebookparse.BookData, error) {
+	return &ebookparse.BookData{Metadata: ebookparse.BookMetadata{Title: "Spy Book"}, Chapters: s.spine}, nil
+}
+func (s *spyMultiChapterParser) GetChapterContent(string, string) (string, error) {
+	s.getChCalls++
+	return "", fmt.Errorf("unexpected per-chapter GetChapterContent call during single-pass index")
+}
+func (s *spyMultiChapterParser) GetAsset(string, string) ([]byte, error) { return nil, nil }
+func (s *spyMultiChapterParser) ListImages(string) ([]string, error)     { return nil, nil }
+func (s *spyMultiChapterParser) SaveOriginalMetadataAndFix(string, *ebookparse.BookMetadata) error {
+	return nil
+}
+func (s *spyMultiChapterParser) ExtractPlainTextChapters(string) ([]ebookparse.ChapterData, error) {
+	s.plainCalls++
+	return s.plainChapters, nil
+}
+
+func TestMaintenanceService_MultiChapterUsesSinglePassPlainTextExtractor(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "multi_fts.db")+"?_pragma=foreign_keys(ON)&_pragma=trusted_schema(OFF)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.ApplySchema(db); err != nil {
+		t.Fatal(err)
+	}
+
+	fileRepo, err := repositories.NewBookFileRepository(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bookRepo := repositories.NewBookDBRepository(db, cache.NewRamCache())
+	spy := &spyMultiChapterParser{
+		spine: []ebookparse.ChapterData{
+			{Title: "Slide 1", ContentPath: "slide:0", Index: 0},
+			{Title: "Slide 2", ContentPath: "slide:1", Index: 1},
+		},
+		plainChapters: []ebookparse.ChapterData{
+			{Title: "Slide 1", ContentPath: "slide:0", Content: "SlideZeroAlphaToken", Index: 0},
+			{Title: "Slide 2", ContentPath: "slide:1", Content: "SlideOneBetaToken", Index: 1},
+		},
+	}
+	reg := ebookparse.NewRegistry()
+	reg.Register(spy, "pptx")
+	maint := NewMaintenanceService(bookRepo, fileRepo, nil, reg, database.NewTxManager(db))
+
+	if _, err := db.Exec(`INSERT INTO libraries (id, name) VALUES ('lib-multi', 'Multi Lib')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO books (id, library_id, title, status) VALUES ('bk-multi', 'lib-multi', 'Multi Slide Deck', 'active')`); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := fileRepo.SaveBook(ctx, "bk-multi", "deck.pptx", strings.NewReader("PK\x03\x04dummy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO book_files (id, book_id, path, format, size_bytes, mod_time) VALUES ('bf-multi', 'bk-multi', ?, 'pptx', ?, ?)`,
+		saved.Path, saved.SizeBytes, saved.ModTime.Format("2006-01-02 15:04:05")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := maint.IndexBook(ctx, "bk-multi"); err != nil {
+		t.Fatalf("IndexBook: %v", err)
+	}
+	if spy.plainCalls != 1 {
+		t.Fatalf("ExtractPlainTextChapters calls = %d, want 1", spy.plainCalls)
+	}
+	if spy.getChCalls != 0 {
+		t.Fatalf("GetChapterContent calls = %d, want 0 (single-pass path must avoid per-chapter re-open)", spy.getChCalls)
+	}
+
+	liveChapters, err := bookRepo.ListChaptersByBook(ctx, "bk-multi")
+	if err != nil || len(liveChapters) != 2 {
+		t.Fatalf("expected 2 chapters, got %+v err=%v", liveChapters, err)
+	}
+	hits0, err := bookRepo.SearchFTSInBook(ctx, "bk-multi", "SlideZeroAlphaToken")
+	if err != nil || len(hits0) != 1 || hits0[0].ChapterID != liveChapters[0].ID {
+		t.Fatalf("Slide 1 FTS search failed: hits=%+v err=%v", hits0, err)
+	}
+	hits1, err := bookRepo.SearchFTSInBook(ctx, "bk-multi", "SlideOneBetaToken")
+	if err != nil || len(hits1) != 1 || hits1[0].ChapterID != liveChapters[1].ID {
+		t.Fatalf("Slide 2 FTS search failed: hits=%+v err=%v", hits1, err)
+	}
+}

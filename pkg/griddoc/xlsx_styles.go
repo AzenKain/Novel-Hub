@@ -312,13 +312,18 @@ type rawXF struct {
 
 // parseXLSXStyles parses `xl/styles.xml` into resolved Style entries and numFmt lookup map.
 func parseXLSXStyles(data []byte, theme [12]uint32) ([]Style, map[int]string) {
-	numFmts := make(map[int]string)
-	if len(data) == 0 {
-		return []Style{{FontSize: 11}}, numFmts
-	}
+	styles, numFmts, _ := parseXLSXStylesWithPalette(data, theme)
+	return styles, numFmts
+}
 
+// parseXLSXStylesWithPalette parses `xl/styles.xml` and also returns the resolved 64-entry indexed color palette.
+func parseXLSXStylesWithPalette(data []byte, theme [12]uint32) ([]Style, map[int]string, []uint32) {
 	palette := make([]uint32, len(ExcelIndexedPalette))
 	copy(palette, ExcelIndexedPalette[:])
+	numFmts := make(map[int]string)
+	if len(data) == 0 {
+		return []Style{{FontSize: 11}}, numFmts, palette
+	}
 
 	var fonts []rawFont
 	var fills []rawFill
@@ -599,7 +604,71 @@ func parseXLSXStyles(data []byte, theme [12]uint32) ([]Style, map[int]string) {
 	if len(styles) == 0 {
 		styles = []Style{{FontSize: 11}}
 	}
-	return styles, numFmts
+	return styles, numFmts, palette
+}
+
+func parseXLSXDxfs(data []byte, theme [12]uint32, palette []uint32) []dxfStyle {
+	if len(data) == 0 {
+		return nil
+	}
+	dec := newBoundedXMLDecoder(data)
+	var out []dxfStyle
+	inDxfs := false
+	inFill := false
+	inFont := false
+	var cur *dxfStyle
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "dxfs":
+				inDxfs = true
+			case "dxf":
+				if inDxfs {
+					cur = &dxfStyle{}
+				}
+			case "fill":
+				if cur != nil {
+					inFill = true
+				}
+			case "font":
+				if cur != nil {
+					inFont = true
+				}
+			case "bgColor", "fgColor":
+				if cur != nil && inFill && cur.FillColor == "" {
+					if c := resolveColorSpec(captureColorSpec(t.Attr), theme, palette, false); c != "" {
+						cur.FillColor = c
+					}
+				}
+			case "color":
+				if cur != nil && inFont && cur.FontColor == "" {
+					if c := resolveColorSpec(captureColorSpec(t.Attr), theme, palette, true); c != "" {
+						cur.FontColor = c
+					}
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "dxfs":
+				inDxfs = false
+			case "fill":
+				inFill = false
+			case "font":
+				inFont = false
+			case "dxf":
+				if cur != nil {
+					out = append(out, *cur)
+					cur = nil
+				}
+			}
+		}
+	}
+	return out
 }
 
 func mapBorderStyle(s string) string {
@@ -624,7 +693,7 @@ func mapHAlign(s string) string {
 	case "left", "center", "right", "justify":
 		return strings.ToLower(s)
 	case "centercontinuous":
-		return "center"
+		return "centerContinuous"
 	default:
 		return ""
 	}

@@ -17,12 +17,21 @@ func NewParser() *Parser {
 }
 
 func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error) {
-	meta := &ebookparse.BookMetadata{Title: ebookparse.TitleFromPath(filePath)}
+	meta, _, err := p.ParseMetadataAndSpine(filePath)
+	return meta, err
+}
+
+func (p *Parser) ParseMetadataAndSpine(filePath string) (*ebookparse.BookMetadata, []ebookparse.ChapterData, error) {
 	deck, err := deckdoc.Open(filePath)
 	if err != nil {
-		return p.finalizeMeta(filePath, nil, meta), nil
+		fallback := p.finalizeMeta(filePath, nil, &ebookparse.BookMetadata{Title: ebookparse.TitleFromPath(filePath)})
+		return fallback, p.spineFromDeck(filePath, nil), nil
 	}
+	return p.metadataFromDeck(filePath, deck), p.spineFromDeck(filePath, deck), nil
+}
 
+func (p *Parser) metadataFromDeck(filePath string, deck *deckdoc.Deck) *ebookparse.BookMetadata {
+	meta := &ebookparse.BookMetadata{Title: ebookparse.TitleFromPath(filePath)}
 	if t := strings.TrimSpace(deck.Metadata.Title); t != "" {
 		meta.Title = t
 	} else if len(deck.Slides) > 0 && strings.TrimSpace(deck.Slides[0].Title) != "" {
@@ -34,8 +43,7 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 	if d := strings.TrimSpace(deck.Metadata.Description); d != "" {
 		meta.Description = d
 	}
-
-	return p.finalizeMeta(filePath, deck, meta), nil
+	return p.finalizeMeta(filePath, deck, meta)
 }
 
 func (p *Parser) finalizeMeta(filePath string, deck *deckdoc.Deck, meta *ebookparse.BookMetadata) *ebookparse.BookMetadata {
@@ -57,18 +65,18 @@ func (p *Parser) finalizeMeta(filePath string, deck *deckdoc.Deck, meta *ebookpa
 func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 	deck, err := deckdoc.Open(filePath)
 	if err != nil {
-		return []ebookparse.ChapterData{{
-			Title:       ebookparse.TitleFromPath(filePath),
-			ContentPath: "slide:0",
-			Index:       0,
-		}}, nil
+		return p.spineFromDeck(filePath, nil), nil
 	}
-	if len(deck.Slides) == 0 {
+	return p.spineFromDeck(filePath, deck), nil
+}
+
+func (p *Parser) spineFromDeck(filePath string, deck *deckdoc.Deck) []ebookparse.ChapterData {
+	if deck == nil || len(deck.Slides) == 0 {
 		return []ebookparse.ChapterData{{
 			Title:       ebookparse.TitleFromPath(filePath),
 			ContentPath: "slide:0",
 			Index:       0,
-		}}, nil
+		}}
 	}
 
 	chapters := make([]ebookparse.ChapterData, 0, len(deck.Slides))
@@ -83,16 +91,13 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 			Index:       i,
 		})
 	}
-	return chapters, nil
+	return chapters
 }
 
 func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
-	meta, err := p.ParseMetadata(filePath)
-	if err != nil {
-		return nil, err
-	}
 	deck, err := deckdoc.Open(filePath)
 	if err != nil {
+		meta := p.finalizeMeta(filePath, nil, &ebookparse.BookMetadata{Title: ebookparse.TitleFromPath(filePath)})
 		return &ebookparse.BookData{
 			Metadata: *meta,
 			Chapters: []ebookparse.ChapterData{{
@@ -103,6 +108,7 @@ func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
 			}},
 		}, nil
 	}
+	meta := p.metadataFromDeck(filePath, deck)
 
 	chapters := make([]ebookparse.ChapterData, 0, len(deck.Slides))
 	for i, sl := range deck.Slides {
@@ -126,6 +132,20 @@ func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
 		})
 	}
 	return &ebookparse.BookData{Metadata: *meta, Chapters: chapters}, nil
+}
+
+func (p *Parser) ExtractPlainTextChapters(filePath string) ([]ebookparse.ChapterData, error) {
+	deck, err := deckdoc.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	chapters := p.spineFromDeck(filePath, deck)
+	for i := range chapters {
+		if i < len(deck.Slides) {
+			chapters[i].Content = deck.RenderSlidePlainText(i, true)
+		}
+	}
+	return chapters, nil
 }
 
 func (p *Parser) GetChapterContent(filePath, contentPath string) (string, error) {

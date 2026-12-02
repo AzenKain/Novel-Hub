@@ -192,18 +192,30 @@ func (d *Document) resolveDepth(obj Object, depth int, seen map[int]bool) Object
 	}
 	seen[ref.Num] = true
 
-	loaded, err := d.loadObject(ref.Num, seen)
+	loaded, err := d.loadObject(ref.Num, ref.Gen, seen)
 	if err != nil || loaded == nil {
 		return Null{}
 	}
 	return d.resolveDepth(loaded, depth+1, seen)
 }
 
-func (d *Document) loadObject(objNum int, seen map[int]bool) (Object, error) {
+func (d *Document) loadObject(objNum int, expectedGen int, seen map[int]bool) (Object, error) {
+	if d.xref != nil {
+		if entry, ok := d.xref.entries[objNum]; ok {
+			if expectedGen >= 0 && entry.kind == xrefUncompressed && entry.gen != expectedGen {
+				return Null{}, nil
+			}
+			if expectedGen > 0 && entry.kind == xrefCompressed {
+				return Null{}, nil
+			}
+		}
+	}
 	if cached, ok := d.objects[objNum]; ok {
 		return cached, nil
 	}
-
+	if d.xref == nil {
+		return Null{}, nil
+	}
 	entry, ok := d.xref.entries[objNum]
 	if !ok {
 		return Null{}, nil
@@ -291,7 +303,7 @@ func (d *Document) loadObjectStream(stmObjNum int, seen map[int]bool) (map[int]O
 	}
 	nextSeen[stmObjNum] = true
 
-	rawObj, err := d.loadObject(stmObjNum, nextSeen)
+	rawObj, err := d.loadObject(stmObjNum, 0, nextSeen)
 	if err != nil {
 		return nil, err
 	}
@@ -354,6 +366,15 @@ func (d *Document) loadObjectStream(stmObjNum int, seen map[int]bool) (map[int]O
 		if obj, err := p.parseObject(0); err == nil {
 			parsedByOff[pair.off] = obj
 			result[pair.num] = obj
+		}
+	}
+	if extRef, ok := AsRef(stm.Dict.Get("Extends")); ok && extRef.Num > 0 && !nextSeen[extRef.Num] {
+		if extMap, err := d.loadObjectStream(extRef.Num, nextSeen); err == nil {
+			for k, v := range extMap {
+				if _, exists := result[k]; !exists {
+					result[k] = v
+				}
+			}
 		}
 	}
 	d.objStms[stmObjNum] = result
@@ -465,7 +486,7 @@ func (d *Document) loadPageTree() error {
 			rot = ((int(rv) % 360) + 360) % 360
 		}
 
-		nodeType, _ := dict.GetName("Type")
+		nodeType, _ := AsName(d.Resolve(dict.Get("Type")))
 		kidsArr, hasKids := AsArray(d.Resolve(dict.Get("Kids")))
 		if nodeType == "Pages" || (nodeType == "" && hasKids) {
 			for _, kid := range kidsArr {
@@ -488,11 +509,11 @@ func (d *Document) loadPageTree() error {
 		}
 
 		finalMB := [4]float64{0, 0, 612, 792}
-		if mb != nil {
+		if mb != nil && mb[2]-mb[0] > 0 && mb[3]-mb[1] > 0 {
 			finalMB = *mb
 		}
 		finalCB := finalMB
-		if cb != nil {
+		if cb != nil && cb[2]-cb[0] > 0 && cb[3]-cb[1] > 0 {
 			finalCB = *cb
 		}
 
@@ -515,6 +536,23 @@ func (d *Document) loadPageTree() error {
 	}
 
 	return walk(queueFrame{node: pagesRef})
+}
+
+// PageSize returns the normalized upright (width, height) in points for pageIdx.
+func (d *Document) PageSize(pageIdx int) (float64, float64) {
+	if d == nil || pageIdx < 0 || pageIdx >= len(d.pages) {
+		return 595, 842
+	}
+	p := d.pages[pageIdx]
+	box := p.CropBox
+	if box[2]-box[0] <= 0 || box[3]-box[1] <= 0 {
+		box = p.MediaBox
+	}
+	_, w, h := pageNormMatrix(box, p.Rotate)
+	if w <= 0 || h <= 0 {
+		return 595, 842
+	}
+	return w, h
 }
 
 func (d *Document) mergeResourceDicts(parent, child Dict) Dict {
@@ -624,20 +662,52 @@ func (d *Document) infoText(info Dict, key Name) string {
 func (d *Document) mergeXMP(m *Metadata, xmpBytes []byte) {
 	dec := xml.NewDecoder(bytes.NewReader(xmpBytes))
 	var stack []string
+	var langStack []string
 	var curText strings.Builder
-	var xmpTitle, xmpAuthor, xmpDesc, xmpLang, xmpPub, xmpDate string
+	var xmpTitle, xmpDesc string
+	var xmpTitleDefault, xmpDescDefault bool
+	var xmpLang, xmpPub, xmpDate, xmpModDate, xmpCreator, xmpProducer string
 	var xmpAuthors, xmpSubjects []string
+	const maxXMPTokens = 100_000
+	tokCount := 0
 
-	for {
+	knownXMPNamespace := func(ns string) bool {
+		if ns == "" {
+			return true
+		}
+		switch ns {
+		case "http://purl.org/dc/elements/1.1/",
+			"http://ns.adobe.com/xap/1.0/",
+			"http://ns.adobe.com/pdf/1.3/",
+			"http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+			"adobe:ns:meta/":
+			return true
+		}
+		return false
+	}
+
+	for tokCount < maxXMPTokens {
 		tok, err := dec.Token()
 		if err != nil {
 			break
 		}
+		tokCount++
 		switch t := tok.(type) {
 		case xml.StartElement:
 			stack = append(stack, strings.ToLower(t.Name.Local))
 			curText.Reset()
+			elemLang := ""
+			if len(langStack) > 0 {
+				elemLang = langStack[len(langStack)-1]
+			}
 			for _, attr := range t.Attr {
+				if strings.EqualFold(attr.Name.Local, "lang") {
+					elemLang = strings.TrimSpace(attr.Value)
+					continue
+				}
+				if !knownXMPNamespace(attr.Name.Space) {
+					continue
+				}
 				val := strings.TrimSpace(attr.Value)
 				if val == "" {
 					continue
@@ -667,19 +737,37 @@ func (d *Document) mergeXMP(m *Metadata, xmpBytes []byte) {
 					if xmpDate == "" {
 						xmpDate = val
 					}
+				case "modifydate":
+					if xmpModDate == "" {
+						xmpModDate = val
+					}
+				case "creatortool":
+					if xmpCreator == "" {
+						xmpCreator = val
+					}
+				case "producer":
+					if xmpProducer == "" {
+						xmpProducer = val
+					}
 				case "keywords":
 					if len(xmpSubjects) == 0 {
 						xmpSubjects = append(xmpSubjects, splitKeywords(val)...)
 					}
 				}
 			}
+			langStack = append(langStack, elemLang)
 		case xml.CharData:
 			curText.Write(t)
 		case xml.EndElement:
 			local := strings.ToLower(t.Name.Local)
 			txt := strings.TrimSpace(curText.String())
 			curText.Reset()
-			if txt != "" {
+			elemLang := ""
+			if len(langStack) > 0 {
+				elemLang = langStack[len(langStack)-1]
+			}
+			isDefaultLang := strings.EqualFold(elemLang, "x-default")
+			if txt != "" && (local == "li" || knownXMPNamespace(t.Name.Space)) {
 				parent := ""
 				if len(stack) >= 2 {
 					parent = stack[len(stack)-2]
@@ -697,13 +785,19 @@ func (d *Document) mergeXMP(m *Metadata, xmpBytes []byte) {
 				}
 				switch field {
 				case "title":
-					if xmpTitle == "" {
+					if isDefaultLang && !xmpTitleDefault {
+						xmpTitle = txt
+						xmpTitleDefault = true
+					} else if xmpTitle == "" {
 						xmpTitle = txt
 					}
 				case "creator":
 					xmpAuthors = append(xmpAuthors, txt)
 				case "description":
-					if xmpDesc == "" {
+					if isDefaultLang && !xmpDescDefault {
+						xmpDesc = txt
+						xmpDescDefault = true
+					} else if xmpDesc == "" {
 						xmpDesc = txt
 					}
 				case "subject":
@@ -720,6 +814,18 @@ func (d *Document) mergeXMP(m *Metadata, xmpBytes []byte) {
 					if xmpDate == "" {
 						xmpDate = txt
 					}
+				case "modifydate":
+					if xmpModDate == "" {
+						xmpModDate = txt
+					}
+				case "creatortool":
+					if xmpCreator == "" {
+						xmpCreator = txt
+					}
+				case "producer":
+					if xmpProducer == "" {
+						xmpProducer = txt
+					}
 				case "keywords":
 					if len(xmpSubjects) == 0 {
 						xmpSubjects = append(xmpSubjects, splitKeywords(txt)...)
@@ -729,10 +835,13 @@ func (d *Document) mergeXMP(m *Metadata, xmpBytes []byte) {
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
 			}
+			if len(langStack) > 0 {
+				langStack = langStack[:len(langStack)-1]
+			}
 		}
 	}
 
-	xmpAuthor = strings.Join(xmpAuthors, ", ")
+	xmpAuthor := strings.Join(xmpAuthors, ", ")
 	if m.Title == "" && xmpTitle != "" {
 		m.Title = xmpTitle
 	}
@@ -749,7 +858,16 @@ func (d *Document) mergeXMP(m *Metadata, xmpBytes []byte) {
 		m.Publisher = xmpPub
 	}
 	if m.CreationDate == "" && xmpDate != "" {
-		m.CreationDate = xmpDate
+		m.CreationDate = parsePDFDate(xmpDate)
+	}
+	if m.ModDate == "" && xmpModDate != "" {
+		m.ModDate = parsePDFDate(xmpModDate)
+	}
+	if m.Creator == "" && xmpCreator != "" {
+		m.Creator = xmpCreator
+	}
+	if m.Producer == "" && xmpProducer != "" {
+		m.Producer = xmpProducer
 	}
 	if len(m.Keywords) == 0 && len(xmpSubjects) > 0 {
 		m.Keywords = xmpSubjects
@@ -769,7 +887,7 @@ func splitKeywords(s string) []string {
 	return out
 }
 
-var pdfDateRE = regexp.MustCompile(`^(?:D:)?(\d{4})(\d{2})?(\d{2})?`)
+var pdfDateRE = regexp.MustCompile(`^(?:D:)?(\d{4})(?:-?(\d{2})(?:-?(\d{2}))?)?`)
 
 func parsePDFDate(raw string) string {
 	raw = strings.TrimSpace(raw)
@@ -842,6 +960,8 @@ func (d *Document) Outlines() []OutlineItem {
 					PageIndex: pageIdx,
 					Children:  children,
 				})
+			} else if len(children) > 0 {
+				items = append(items, children...)
 			}
 			cur = dict.Get("Next")
 		}
@@ -857,25 +977,50 @@ func (d *Document) resolveOutlinePage(dict Dict, named map[string]int) int {
 			return idx
 		}
 	}
-	if act, ok := AsDict(d.Resolve(dict.Get("A"))); ok && act != nil {
-		if s, _ := act.GetName("S"); s == "GoTo" {
+	curAct := d.Resolve(dict.Get("A"))
+	for step := 0; curAct != nil && step < 8; step++ {
+		if arr, isArr := AsArray(curAct); isArr {
+			for _, elem := range arr {
+				if act, ok := AsDict(d.Resolve(elem)); ok && act != nil {
+					if s, hasS := act.GetName("S"); s == "GoTo" || (!hasS && act.Get("D") != nil) {
+						if idx := d.resolveDest(act.Get("D"), named); idx >= 0 {
+							return idx
+						}
+					}
+				}
+			}
+			break
+		}
+		act, ok := AsDict(curAct)
+		if !ok || act == nil {
+			break
+		}
+		if s, hasS := act.GetName("S"); s == "GoTo" || (!hasS && act.Get("D") != nil) {
 			if idx := d.resolveDest(act.Get("D"), named); idx >= 0 {
 				return idx
 			}
 		}
+		nextObj := act.Get("Next")
+		if nextObj == nil {
+			break
+		}
+		curAct = d.Resolve(nextObj)
 	}
 	return -1
 }
 
 func (d *Document) resolveDest(dest Object, named map[string]int) int {
 	resolved := d.Resolve(dest)
+	if dict, ok := AsDict(resolved); ok {
+		resolved = d.Resolve(dict.Get("D"))
+	}
 	if arr, ok := AsArray(resolved); ok && len(arr) > 0 {
 		if ref, ok := AsRef(arr[0]); ok {
 			if idx, ok := d.pageByID[ref.Num]; ok {
 				return idx
 			}
 		}
-		if iv, ok := AsInt(arr[0]); ok && iv >= 0 && int(iv) < len(d.pages) {
+		if iv, ok := AsInt(d.Resolve(arr[0])); ok && iv >= 0 && int(iv) < len(d.pages) {
 			return int(iv)
 		}
 	}
@@ -932,6 +1077,9 @@ func (d *Document) walkNameTree(node Dict, out map[string]int, visited map[int]b
 			}
 			if idx := d.resolveDestOnlyArray(namesArr[i+1]); idx >= 0 {
 				out[string(kBytes)] = idx
+				if dec := DecodePDFTextString(kBytes); dec != "" {
+					out[dec] = idx
+				}
 			}
 		}
 	}
@@ -960,6 +1108,9 @@ func (d *Document) resolveDestOnlyArray(v Object) int {
 			if idx, exists := d.pageByID[ref.Num]; exists {
 				return idx
 			}
+		}
+		if iv, ok := AsInt(d.Resolve(arr[0])); ok && iv >= 0 && int(iv) < len(d.pages) {
+			return int(iv)
 		}
 	}
 	return -1

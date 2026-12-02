@@ -123,29 +123,61 @@ func readLimited(r io.Reader, budget *budgetTracker) ([]byte, error) {
 	return data, nil
 }
 
+func readLimitedTolerant(r io.Reader, budget *budgetTracker) ([]byte, error) {
+	maxBytes := maxStreamBytesFor(budget)
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) && len(data) == 0 {
+		return nil, err
+	}
+	if err := checkStreamOutLimit(budget, int64(len(data)), maxBytes, "decompressed stream"); err != nil {
+		return nil, err
+	}
+	if budget != nil {
+		if err := budget.reserveStreamBytes(int64(len(data))); err != nil {
+			return nil, err
+		}
+	}
+	return data, nil
+}
+
 func decodeFlate(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
 	zr, err := zlib.NewReader(bytes.NewReader(raw))
 	var out []byte
 	if err == nil {
-		out, err = readLimited(zr, budget)
+		out, err = readLimitedTolerant(zr, budget)
 		_ = zr.Close()
 	}
 	if err != nil && !errors.Is(err, ErrDecodeBudget) {
+		if trimmed := bytes.TrimLeft(raw, " \t\r\n"); len(trimmed) > 0 && len(trimmed) < len(raw) {
+			if zr2, zerr := zlib.NewReader(bytes.NewReader(trimmed)); zerr == nil {
+				out2, rerr := readLimitedTolerant(zr2, budget)
+				_ = zr2.Close()
+				if rerr == nil {
+					return applyPredictor(out2, parms, budget)
+				}
+				if errors.Is(rerr, ErrDecodeBudget) {
+					return nil, rerr
+				}
+			}
+			raw = trimmed
+		}
 		// Handle zlib streams whose trailing Adler-32 checksum is missing/corrupt by stripping the 2-byte zlib header first.
 		var rawOut []byte
-		var rawErr = err
+		rawErr := err
 		if len(raw) >= 2 && (raw[0]&0x0F) == 8 && (int(raw[0])*256+int(raw[1]))%31 == 0 {
-			stripStart := 2
-			if len(raw) >= 6 && (raw[1]&0x20) != 0 {
-				stripStart = 6 // FDICT preset dictionary present
+			if (raw[1] & 0x20) != 0 {
+				return nil, fmt.Errorf("flate decode: unsupported zlib FDICT preset dictionary")
 			}
-			fr := flate.NewReader(bytes.NewReader(raw[stripStart:]))
-			rawOut, rawErr = readLimited(fr, budget)
+			fr := flate.NewReader(bytes.NewReader(raw[2:]))
+			rawOut, rawErr = readLimitedTolerant(fr, budget)
 			_ = fr.Close()
 		}
 		if rawErr != nil && !errors.Is(rawErr, ErrDecodeBudget) {
 			fr := flate.NewReader(bytes.NewReader(raw))
-			rawOut, rawErr = readLimited(fr, budget)
+			rawOut, rawErr = readLimitedTolerant(fr, budget)
 			_ = fr.Close()
 		}
 		if rawErr != nil {
@@ -183,7 +215,7 @@ func applyPredictor(data []byte, parms Dict, budget *budgetTracker) ([]byte, err
 	if b, ok := parms.GetInt("BitsPerComponent"); ok && b > 0 {
 		bpc = b
 	}
-	if cols <= 0 || colors <= 0 || colors > 16 || (bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16) {
+	if cols <= 0 || colors <= 0 || colors > 255 || (bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16) {
 		return nil, fmt.Errorf("invalid predictor parameters cols=%d colors=%d bpc=%d", cols, colors, bpc)
 	}
 	if cols > (1<<28)/(colors*bpc) {
@@ -235,15 +267,23 @@ func applyTIFFPredictor2(data []byte, cols, colors, bpc int) []byte {
 	out := append([]byte(nil), data...)
 	switch bpc {
 	case 8:
-		for rowStart := 0; rowStart+rowBytes <= len(out); rowStart += rowBytes {
-			for i := colors; i < rowBytes; i++ {
+		for rowStart := 0; rowStart < len(out); rowStart += rowBytes {
+			rowEnd := rowStart + rowBytes
+			if rowEnd > len(out) {
+				rowEnd = len(out)
+			}
+			for i := colors; rowStart+i < rowEnd; i++ {
 				out[rowStart+i] += out[rowStart+i-colors]
 			}
 		}
 	case 16:
-		rowSamples := cols * colors
-		for rowStart := 0; rowStart+rowBytes <= len(out); rowStart += rowBytes {
-			for s := colors; s < rowSamples; s++ {
+		for rowStart := 0; rowStart < len(out); rowStart += rowBytes {
+			rowEnd := rowStart + rowBytes
+			if rowEnd > len(out) {
+				rowEnd = len(out)
+			}
+			availSamples := (rowEnd - rowStart) / 2
+			for s := colors; s < availSamples; s++ {
 				curOff := rowStart + s*2
 				prevOff := rowStart + (s-colors)*2
 				cur := uint16(out[curOff])<<8 | uint16(out[curOff+1])
@@ -256,26 +296,32 @@ func applyTIFFPredictor2(data []byte, cols, colors, bpc int) []byte {
 	case 1, 2, 4:
 		mask := byte((1 << bpc) - 1)
 		rowSamples := cols * colors
-		if len(data) < rowBytes {
-			return out
-		}
 		samples := make([]byte, rowSamples)
-		for rowStart := 0; rowStart+rowBytes <= len(out); rowStart += rowBytes {
+		for rowStart := 0; rowStart < len(out); rowStart += rowBytes {
+			rowEnd := rowStart + rowBytes
+			if rowEnd > len(out) {
+				rowEnd = len(out)
+			}
+			curBytes := rowEnd - rowStart
+			availSamples := (curBytes * 8) / bpc
+			if availSamples > rowSamples {
+				availSamples = rowSamples
+			}
 			bitPos := 0
-			for s := 0; s < rowSamples; s++ {
+			for s := 0; s < availSamples; s++ {
 				b := out[rowStart+(bitPos>>3)]
 				shift := 8 - bpc - (bitPos & 7)
 				samples[s] = byte(b>>uint(shift)) & mask
 				bitPos += bpc
 			}
-			for s := colors; s < rowSamples; s++ {
+			for s := colors; s < availSamples; s++ {
 				samples[s] = (samples[s] + samples[s-colors]) & mask
 			}
-			for i := 0; i < rowBytes; i++ {
+			for i := 0; i < curBytes; i++ {
 				out[rowStart+i] = 0
 			}
 			bitPos = 0
-			for s := 0; s < rowSamples; s++ {
+			for s := 0; s < availSamples; s++ {
 				shift := 8 - bpc - (bitPos & 7)
 				out[rowStart+(bitPos>>3)] |= (samples[s] & mask) << uint(shift)
 				bitPos += bpc
@@ -457,12 +503,12 @@ func decodeASCII85(raw []byte, budget *budgetTracker) ([]byte, error) {
 			continue
 		}
 		if c == '~' {
-			// Skip whitespace after '~' and verify '~>' EOD marker.
+			// Skip whitespace after '~' and accept '~> ' or bare trailing '~' at EOF.
 			j := i + 1
 			for j < len(raw) && isPDFWhitespace(raw[j]) {
 				j++
 			}
-			if j >= len(raw) || raw[j] != '>' {
+			if j < len(raw) && raw[j] != '>' {
 				return nil, fmt.Errorf("malformed ASCII85 EOD marker")
 			}
 			break
@@ -564,6 +610,12 @@ func decodeLZW(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
 	if parms != nil {
 		if ec, ok := parms.GetInt("EarlyChange"); ok {
 			earlyChange = int(ec)
+		} else if ecBool, ok := AsBool(parms.Get("EarlyChange")); ok {
+			if ecBool {
+				earlyChange = 1
+			} else {
+				earlyChange = 0
+			}
 		}
 	}
 

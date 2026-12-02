@@ -40,6 +40,12 @@ export interface GridComment {
   text: string;
 }
 
+export interface GridCellDataBar {
+  p: number;
+  c: string;
+  v?: boolean;
+}
+
 export interface GridCell {
   c: number;
   t: GridCellType;
@@ -48,6 +54,8 @@ export interface GridCell {
   b?: boolean;
   d: string;
   dc?: string;
+  bg?: string;
+  db?: GridCellDataBar;
   f?: string;
   s?: number;
   cm?: GridComment;
@@ -91,16 +99,28 @@ export interface GridTableDef {
 export interface GridChartSeries {
   name?: string;
   values: number[];
+  x_values?: number[];
   color?: string;
+  point_colors?: string[];
 }
 
 export interface GridChart {
   title?: string;
   kind: string;
+  grouping?: string;
+  legend_pos?: string;
+  cat_axis_title?: string;
+  val_axis_title?: string;
+  vary_colors?: boolean;
+  show_gridlines?: boolean;
+  first_slice_angle?: number;
+  hole_size_pct?: number;
   categories?: string[];
   series: GridChartSeries[];
   anchor_col?: number;
   anchor_row?: number;
+  anchor_dx_px?: number;
+  anchor_dy_px?: number;
   width_px?: number;
   height_px?: number;
 }
@@ -111,6 +131,8 @@ export interface GridImage {
   alt?: string;
   anchor_col?: number;
   anchor_row?: number;
+  anchor_dx_px?: number;
+  anchor_dy_px?: number;
   width_px?: number;
   height_px?: number;
 }
@@ -169,6 +191,69 @@ export interface GridCellPos {
 export interface GridSortState {
   col: number;
   direction: "asc" | "desc";
+}
+
+export interface GridRange {
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+}
+
+export type GridColumnFilters = Record<number, string[]>;
+
+export interface GridFilterValueOption {
+  value: string;
+  count: number;
+}
+
+export interface GridObjectLayoutOverride {
+  dx: number;
+  dy: number;
+  widthPx?: number;
+  heightPx?: number;
+}
+
+export interface GridAutoFilterMenuProps {
+  t: TFunction;
+  theme: ReaderTheme;
+  col: number;
+  colLabel: string;
+  anchorRect: {
+    top: number;
+    left: number;
+    bottom: number;
+    right: number;
+    width: number;
+    height: number;
+  };
+  options: GridFilterValueOption[];
+  selectedValues: string[] | null;
+  sortDirection: "asc" | "desc" | null;
+  onSort: (direction: "asc" | "desc") => void;
+  onApply: (allowedValues: string[] | null) => void;
+  onClear: () => void;
+  onClose: () => void;
+}
+
+export interface GridFloatingObjectsLayerProps {
+  t: TFunction;
+  sheet: GridSheetData;
+  zoom: number;
+  colCount: number;
+  rowHeaderWidth: number;
+  totalColsWidth: number;
+  colLeftOffsets: number[];
+  freezeRowCount: number;
+  frozenOffsets: Float64Array;
+  frozenIndexByRowNum: Map<number, number>;
+  frozenHeightTotal: number;
+  bodyOffsets: Float64Array;
+  bodyIndexByRowNum: Map<number, number>;
+  overrides: Record<string, GridObjectLayoutOverride>;
+  onChangeOverride: (key: string, next: GridObjectLayoutOverride) => void;
+  onResetOverride: (key: string) => void;
+  onImageClick?: (src: string, alt?: string) => void;
 }
 
 export interface GridReaderProps {
@@ -246,6 +331,8 @@ export interface GridCanvasProps {
   activeMatchIdx: number;
   sortState: GridSortState | null;
   customColWidths: Record<number, number>;
+  allRows?: GridRow[];
+  activeFilters?: GridColumnFilters;
   scrollToRowSignal?: {
     row: number;
     col?: number;
@@ -254,8 +341,11 @@ export interface GridCanvasProps {
   } | null;
   onSelectCell: (pos: GridCellPos) => void;
   onToggleSort: (col: number) => void;
+  onSetSort?: (sort: GridSortState | null) => void;
+  onApplyColumnFilter?: (col: number, allowedValues: string[] | null) => void;
   onResizeCol: (col: number, widthPx: number) => void;
   onNavigateInternalLink?: (sheetName: string | null, cellRef: string) => void;
+  onImageClick?: (src: string, alt?: string) => void;
 }
 
 export interface GridChartsPanelProps {
@@ -270,4 +360,7 @@ export interface GridChartsPanelProps {
 
 export interface GridChartSvgProps {
   chart: GridChart;
+  width?: number;
+  height?: number;
+  compact?: boolean;
 }

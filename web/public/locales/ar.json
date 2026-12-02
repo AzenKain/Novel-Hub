@@ -1310,7 +1310,23 @@
       "cell_empty": "(فارغ)",
       "series_fallback": "سلسلة {{index}}",
       "close_charts": "إغلاق اللوحة",
-      "tables_heading": "الجداول"
+      "tables_heading": "الجداول",
+      "filter_menu": "تصفية {{col}}",
+      "filter_sort_az": "فرز من الألف إلى الياء",
+      "filter_sort_za": "فرز من الياء إلى الألف",
+      "filter_clear_col": "مسح التصفية من \"{{col}}\"",
+      "filter_clear_all": "مسح التصفية",
+      "filter_search_placeholder": "بحث",
+      "filter_select_all": "(تحديد الكل)",
+      "filter_select_all_search": "(تحديد كل نتائج البحث)",
+      "filter_blanks": "(فراغات)",
+      "filter_apply": "موافق",
+      "filter_cancel": "إلغاء",
+      "filter_active_summary": "التصفية نشطة: {{visible}} من {{total}} صف",
+      "filter_no_matches": "لا توجد قيم مطابقة",
+      "drag_to_move": "اسحب للتحريك",
+      "resize_object": "اسحب الزاوية لتغيير الحجم",
+      "reset_object_position": "إعادة تعيين الموضع"
     }
   },
   "analytics": {

@@ -2,6 +2,7 @@ package worddoc
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -190,6 +191,10 @@ func parseODTStylesXML(doc *Document, data []byte, listIDMap map[string]int, fon
 				if curStyle != nil {
 					if bg := normalizeHexColor(attrVal(t.Attr, "background-color")); bg != "" {
 						curStyle.Para.ShadingHex = bg
+						curStyle.TableCellShading = bg
+					}
+					if va := parseTableCellVAlign(attrVal(t.Attr, "vertical-align")); va != "" {
+						curStyle.TableCellVAlign = va
 					}
 				}
 			case "list-style":
@@ -227,10 +232,35 @@ func parseODTStylesXML(doc *Document, data []byte, listIDMap map[string]int, fon
 						start = 1
 					}
 					fmtStr := odtNumFormat(attrVal(t.Attr, "num-format"))
+					prefix := attrVal(t.Attr, "num-prefix")
+					suffix := attrVal(t.Attr, "num-suffix")
+					disp, _ := strconv.Atoi(attrVal(t.Attr, "display-levels"))
+					var lvlText string
+					if disp > 1 || prefix != "" || suffix != "" {
+						if disp <= 0 {
+							disp = 1
+						}
+						startLvl := lvlIdx - disp + 1
+						if startLvl < 0 {
+							startLvl = 0
+						}
+						var lb strings.Builder
+						lb.WriteString(prefix)
+						for i := startLvl; i <= lvlIdx; i++ {
+							if i > startLvl {
+								lb.WriteByte('.')
+							}
+							lb.WriteByte('%')
+							lb.WriteString(strconv.Itoa(i + 1))
+						}
+						lb.WriteString(suffix)
+						lvlText = lb.String()
+					}
 					curListStyle.Levels[lvlIdx] = &NumLevel{
-						Level:  lvlIdx,
-						Start:  start,
-						Format: fmtStr,
+						Level:     lvlIdx,
+						Start:     start,
+						Format:    fmtStr,
+						LevelText: lvlText,
 					}
 				}
 			}
@@ -374,11 +404,20 @@ func parseODTCharProps(attrs []xml.Attr, c *CharProps, fontFaces map[string]stri
 	if bg := normalizeHexColor(attrVal(attrs, "background-color")); bg != "" && !strings.EqualFold(bg, "transparent") {
 		c.HighlightHex = bg
 	}
-	if tp := strings.ToLower(attrVal(attrs, "text-position")); tp != "" {
+	if tp := strings.ToLower(strings.TrimSpace(attrVal(attrs, "text-position"))); tp != "" {
 		if strings.HasPrefix(tp, "super") {
 			c.VertAlign = "superscript"
 		} else if strings.HasPrefix(tp, "sub") {
 			c.VertAlign = "subscript"
+		} else if flds := strings.Fields(tp); len(flds) > 0 {
+			pctStr := strings.TrimSuffix(flds[0], "%")
+			if v, err := strconv.ParseFloat(pctStr, 64); err == nil {
+				if v > 0 {
+					c.VertAlign = "superscript"
+				} else if v < 0 {
+					c.VertAlign = "subscript"
+				}
+			}
 		}
 	}
 	if strings.EqualFold(attrVal(attrs, "text-transform"), "uppercase") {
@@ -459,6 +498,7 @@ func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
 	defer func() { op.xmlDepth-- }()
 
 	var blocks []Block
+	var pendingBookmarks []string
 	for len(blocks) < MaxBlocks {
 		tok, err := op.nextToken()
 		if err != nil {
@@ -467,8 +507,13 @@ func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
-			case "tracked-changes":
+			case "tracked-changes", "annotation", "annotation-end":
 				skipElementBounded(op.dec, op.ctr)
+			case "bookmark", "bookmark-start":
+				if nm := attrVal(t.Attr, "name"); nm != "" {
+					pendingBookmarks = append(pendingBookmarks, nm)
+				}
+				skipElement(op.dec)
 			case "table-of-content":
 				prevTOC := op.inTOC
 				op.inTOC = true
@@ -501,6 +546,21 @@ func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
 			case "h", "p":
 				p := op.readParagraph(t)
 				if p != nil {
+					if len(pendingBookmarks) > 0 {
+						p.Bookmarks = append(pendingBookmarks, p.Bookmarks...)
+						pendingBookmarks = nil
+					}
+					blocks = append(blocks, NewParaBlock(p))
+				}
+			case "frame":
+				var frameRuns []Run
+				op.readDrawFrameInline("", &frameRuns, CharProps{}, tableDepth)
+				if len(frameRuns) > 0 {
+					p := &Paragraph{Runs: frameRuns}
+					if len(pendingBookmarks) > 0 {
+						p.Bookmarks = pendingBookmarks
+						pendingBookmarks = nil
+					}
 					blocks = append(blocks, NewParaBlock(p))
 				}
 			case "table":
@@ -644,11 +704,11 @@ func (op *odtBodyParser) readParagraph(start xml.StartElement) *Paragraph {
 		}
 	}
 
-	op.readInlineNodes(start.Name.Local, "", &p.Runs, CharProps{})
+	op.readInlineNodes(start.Name.Local, "", &p.Runs, &p.Bookmarks, CharProps{})
 	return p
 }
 
-func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *[]Run, curProps CharProps) {
+func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *[]Run, bookmarks *[]string, curProps CharProps) {
 	if op.xmlDepth >= MaxXMLDepth {
 		skipElementBounded(op.dec, op.ctr)
 		return
@@ -664,6 +724,15 @@ func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "tracked-changes", "annotation", "annotation-end":
+				skipElement(op.dec)
+			case "bookmark", "bookmark-start":
+				if bookmarks != nil {
+					if nm := attrVal(t.Attr, "name"); nm != "" {
+						*bookmarks = append(*bookmarks, nm)
+					}
+				}
+				skipElement(op.dec)
 			case "span":
 				nextProps := curProps
 				if stName := attrVal(t.Attr, "style-name"); stName != "" {
@@ -671,7 +740,7 @@ func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *
 					nextProps = mergeCharProps(curProps, cDiff)
 					nextProps.StyleID = ""
 				}
-				op.readInlineNodes("span", curLink, runs, nextProps)
+				op.readInlineNodes("span", curLink, runs, bookmarks, nextProps)
 			case "a":
 				href := attrVal(t.Attr, "href")
 				if href == "" {
@@ -683,7 +752,7 @@ func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *
 					nextProps = mergeCharProps(curProps, cDiff)
 					nextProps.StyleID = ""
 				}
-				op.readInlineNodes("a", href, runs, nextProps)
+				op.readInlineNodes("a", href, runs, bookmarks, nextProps)
 			case "s":
 				c := 1
 				if nStr := attrVal(t.Attr, "c"); nStr != "" {
@@ -703,12 +772,10 @@ func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *
 			case "line-break":
 				*runs = append(*runs, Run{Props: curProps, IsLineBreak: true})
 				skipElement(op.dec)
+			case "frame":
+				op.readDrawFrameInline(curLink, runs, curProps, 0)
 			case "image":
-				href := strings.TrimLeft(path.Clean(strings.ReplaceAll(attrVal(t.Attr, "href"), "\\", "/")), "/")
-				if href != "" && hasWebImageExt(href) {
-					*runs = append(*runs, Run{Props: curProps, ImagePath: href, Hyperlink: curLink})
-				}
-				skipElement(op.dec)
+				op.readODTImage(t, curLink, runs, curProps)
 			case "note":
 				noteClass := strings.ToLower(attrVal(t.Attr, "note-class"))
 				id := attrVal(t.Attr, "id")
@@ -764,6 +831,164 @@ func (op *odtBodyParser) readNoteBody(endLocal string) []Block {
 	return blks
 }
 
+func odtReadElementText(dec *xml.Decoder, endLocal string) string {
+	var b strings.Builder
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+		case xml.CharData:
+			b.Write(t)
+		case xml.EndElement:
+			depth--
+			if depth == 0 && t.Name.Local == endLocal {
+				return strings.TrimSpace(b.String())
+			}
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func detectODTBinaryImageType(data []byte) (ext, mediaType string, ok bool) {
+	if len(data) >= 8 && string(data[:4]) == "\x89PNG" {
+		return "png", "image/png", true
+	}
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		return "jpg", "image/jpeg", true
+	}
+	if len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a") {
+		return "gif", "image/gif", true
+	}
+	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
+		return "webp", "image/webp", true
+	}
+	return "", "", false
+}
+
+func (op *odtBodyParser) readODTImage(start xml.StartElement, curLink string, runs *[]Run, curProps CharProps) {
+	href := strings.TrimLeft(path.Clean(strings.ReplaceAll(attrVal(start.Attr, "href"), "\\", "/")), "/")
+	var binB64 strings.Builder
+	inBin := false
+	depth := 1
+	for depth > 0 {
+		tok, err := op.nextToken()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			if t.Name.Local == "binary-data" {
+				inBin = true
+			}
+		case xml.CharData:
+			if inBin && binB64.Len() < MaxImageBytes*2 {
+				binB64.Write(t)
+			}
+		case xml.EndElement:
+			if t.Name.Local == "binary-data" {
+				inBin = false
+			}
+			depth--
+		}
+	}
+	if href != "" && hasWebImageExt(href) {
+		*runs = append(*runs, Run{Props: curProps, ImagePath: href, Hyperlink: curLink})
+		return
+	}
+	if binB64.Len() > 0 && op.doc != nil {
+		cleaned := strings.Map(func(r rune) rune {
+			if r == ' ' || r == '\n' || r == '\r' || r == '\t' {
+				return -1
+			}
+			return r
+		}, binB64.String())
+		raw, err := base64.StdEncoding.DecodeString(cleaned)
+		if err == nil && len(raw) > 0 && len(raw) <= MaxImageBytes {
+			if ext, mt, ok := detectODTBinaryImageType(raw); ok {
+				imgPath := fmt.Sprintf("fodt/image_%d.%s", len(op.doc.Images)+1, ext)
+				op.doc.AddImage(EmbeddedImage{Path: imgPath, MediaType: mt, Data: raw})
+				*runs = append(*runs, Run{Props: curProps, ImagePath: imgPath, Hyperlink: curLink})
+			}
+		}
+	}
+}
+
+func (op *odtBodyParser) readDrawFrameInline(curLink string, runs *[]Run, curProps CharProps, tableDepth int) {
+	var altTitle, altDesc string
+	imgStart := len(*runs)
+	for {
+		tok, err := op.nextToken()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "image":
+				op.readODTImage(t, curLink, runs, curProps)
+			case "text-box":
+				boxBlks := op.readBlocks("text-box", tableDepth)
+				for _, bb := range boxBlks {
+					if bb.Kind == BlockParagraph && bb.Paragraph != nil {
+						if len(*runs) > imgStart {
+							*runs = append(*runs, Run{Props: curProps, IsLineBreak: true})
+						}
+						*runs = append(*runs, bb.Paragraph.Runs...)
+					} else if bb.Kind == BlockTable && bb.Table != nil {
+						for _, row := range bb.Table.Rows {
+							for _, cell := range row.Cells {
+								for _, cb := range cell.Blocks {
+									if cb.Kind == BlockParagraph && cb.Paragraph != nil {
+										if len(*runs) > imgStart {
+											*runs = append(*runs, Run{Props: curProps, IsLineBreak: true})
+										}
+										*runs = append(*runs, cb.Paragraph.Runs...)
+									}
+								}
+							}
+						}
+					}
+				}
+			case "desc":
+				if altDesc == "" {
+					altDesc = odtReadElementText(op.dec, "desc")
+				} else {
+					skipElement(op.dec)
+				}
+			case "title":
+				if altTitle == "" {
+					altTitle = odtReadElementText(op.dec, "title")
+				} else {
+					skipElement(op.dec)
+				}
+			default:
+				skipElement(op.dec)
+			}
+		case xml.EndElement:
+			if t.Name.Local == "frame" {
+				alt := altDesc
+				if alt == "" {
+					alt = altTitle
+				}
+				if alt != "" {
+					for i := imgStart; i < len(*runs); i++ {
+						if (*runs)[i].ImagePath != "" && (*runs)[i].ImageAlt == "" {
+							(*runs)[i].ImageAlt = alt
+						}
+					}
+				}
+				return
+			}
+		}
+	}
+}
+
 func (op *odtBodyParser) readTable(tableDepth int) *Table {
 	tbl := &Table{}
 	inHeaderRows := false
@@ -779,9 +1004,27 @@ func (op *odtBodyParser) readTable(tableDepth int) *Table {
 			case "table-header-rows":
 				inHeaderRows = true
 			case "table-row":
+				rep, _ := strconv.Atoi(attrVal(t.Attr, "number-rows-repeated"))
+				if rep <= 0 {
+					rep = 1
+				}
 				row := op.readTableRow(inHeaderRows, tableDepth)
 				if len(row.Cells) > 0 {
-					tbl.Rows = append(tbl.Rows, row)
+					rowEmpty := true
+					for _, c := range row.Cells {
+						if len(c.Blocks) > 0 || c.ShadingHex != "" {
+							rowEmpty = false
+							break
+						}
+					}
+					if rowEmpty && rep > 16 {
+						rep = 1
+					} else if rep > 64 {
+						rep = 64
+					}
+					for k := 0; k < rep; k++ {
+						tbl.Rows = append(tbl.Rows, row)
+					}
 				}
 			}
 		case xml.EndElement:
@@ -798,6 +1041,7 @@ func (op *odtBodyParser) readTable(tableDepth int) *Table {
 
 func (op *odtBodyParser) readTableRow(isHeader bool, tableDepth int) TableRow {
 	row := TableRow{IsHeader: isHeader}
+	hCover := 0
 	for {
 		tok, err := op.nextToken()
 		if err != nil {
@@ -807,26 +1051,56 @@ func (op *odtBodyParser) readTableRow(isHeader bool, tableDepth int) TableRow {
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "covered-table-cell":
+				rep, _ := strconv.Atoi(attrVal(t.Attr, "number-columns-repeated"))
+				if rep <= 0 {
+					rep = 1
+				}
+				if rep > MaxTableCols {
+					rep = MaxTableCols
+				}
+				if hCover > 0 {
+					take := rep
+					if take > hCover {
+						take = hCover
+					}
+					hCover -= take
+					rep -= take
+				}
+				for k := 0; k < rep && len(row.Cells) < MaxTableCols; k++ {
+					row.Cells = append(row.Cells, TableCell{ColSpan: 1, VMerge: "continue"})
+				}
 				skipElement(op.dec)
 			case "table-cell":
+				hCover = 0
 				if len(row.Cells) < MaxTableCols {
 					cell := TableCell{ColSpan: 1}
 					if cs, err := strconv.Atoi(attrVal(t.Attr, "number-columns-spanned")); err == nil && cs > 1 {
 						cell.ColSpan = cs
+						hCover = cs - 1
 					}
 					if rs, err := strconv.Atoi(attrVal(t.Attr, "number-rows-spanned")); err == nil && rs > 1 {
 						cell.RowSpan = rs
 					}
 					if stName := attrVal(t.Attr, "style-name"); stName != "" {
-						if st := findStyle(op.doc, stName); st != nil && st.Para.ShadingHex != "" {
-							cell.ShadingHex = st.Para.ShadingHex
+						if st := findStyle(op.doc, stName); st != nil {
+							if st.TableCellShading != "" {
+								cell.ShadingHex = st.TableCellShading
+							} else if st.Para.ShadingHex != "" {
+								cell.ShadingHex = st.Para.ShadingHex
+							}
+							if st.TableCellVAlign != "" {
+								cell.VAlign = st.TableCellVAlign
+							}
 						}
 					}
 					cell.Blocks = op.readBlocks("table-cell", tableDepth)
 					row.Cells = append(row.Cells, cell)
-					if rep, err := strconv.Atoi(attrVal(t.Attr, "number-columns-repeated")); err == nil && rep > 1 && len(cell.Blocks) > 0 {
-						for k := 1; k < rep && len(row.Cells) < MaxTableCols; k++ {
-							row.Cells = append(row.Cells, cell)
+					if rep, err := strconv.Atoi(attrVal(t.Attr, "number-columns-repeated")); err == nil && rep > 1 {
+						emptyCell := len(cell.Blocks) == 0 && cell.ShadingHex == ""
+						if !(emptyCell && rep > 16) {
+							for k := 1; k < rep && len(row.Cells) < MaxTableCols; k++ {
+								row.Cells = append(row.Cells, cell)
+							}
 						}
 					}
 				} else {

@@ -174,11 +174,19 @@ func (d *Document) decodeImageStream(stm *Stream, ref Ref, pageRes Dict, idx int
 		return ExtractedImage{}, false
 	}
 
-	csKind, palette := d.resolveColorSpace(stm.Dict.Get("ColorSpace"), pageRes, 0)
-	decodeArr := d.parseDecodeArray(stm.Dict.Get("Decode"), colorSpaceComponents(csKind), bpc, csKind)
+	csKind, palette, dnComps := d.resolveColorSpace(stm.Dict.Get("ColorSpace"), pageRes, 0)
+	comps := colorSpaceComponents(csKind, dnComps)
+	decodeArr := d.parseDecodeArray(stm.Dict.Get("Decode"), comps, bpc, csKind)
 	alpha := d.decodeSMask(stm.Dict.Get("SMask"), int(w), int(h))
+	if alpha == nil {
+		if maskObj := stm.Dict.Get("Mask"); maskObj != nil {
+			if _, ok := AsStream(d.Resolve(maskObj)); ok {
+				alpha = d.decodeSMask(maskObj, int(w), int(h))
+			}
+		}
+	}
 
-	rgba := pixelsToNRGBA(decoded, int(w), int(h), bpc, csKind, palette, decodeArr, alpha)
+	rgba := pixelsToNRGBA(decoded, int(w), int(h), bpc, csKind, dnComps, palette, decodeArr, alpha)
 	if rgba == nil {
 		return ExtractedImage{}, false
 	}
@@ -205,32 +213,38 @@ const (
 	csCMYK
 	csIndexed
 	csSeparation
+	csDeviceN
 )
 
-func colorSpaceComponents(cs colorSpaceKind) int {
+func colorSpaceComponents(cs colorSpaceKind, dnComps int) int {
 	switch cs {
 	case csGray, csIndexed, csSeparation:
 		return 1
 	case csCMYK:
 		return 4
+	case csDeviceN:
+		if dnComps > 0 {
+			return dnComps
+		}
+		return 1
 	default:
 		return 3
 	}
 }
 
-func (d *Document) resolveColorSpace(csObj Object, pageRes Dict, depth int) (colorSpaceKind, [][3]byte) {
+func (d *Document) resolveColorSpace(csObj Object, pageRes Dict, depth int) (colorSpaceKind, [][3]byte, int) {
 	if depth > 8 || csObj == nil {
-		return csRGB, nil
+		return csRGB, nil, 0
 	}
 	resolved := d.Resolve(csObj)
 	if name, ok := AsName(resolved); ok {
 		switch name {
 		case "DeviceGray", "G", "CalGray":
-			return csGray, nil
+			return csGray, nil, 0
 		case "DeviceRGB", "RGB", "CalRGB":
-			return csRGB, nil
+			return csRGB, nil, 0
 		case "DeviceCMYK", "CMYK":
-			return csCMYK, nil
+			return csCMYK, nil, 0
 		default:
 			if pageRes != nil {
 				if csMap, ok := AsDict(d.Resolve(pageRes.Get("ColorSpace"))); ok && csMap != nil {
@@ -239,7 +253,7 @@ func (d *Document) resolveColorSpace(csObj Object, pageRes Dict, depth int) (col
 					}
 				}
 			}
-			return csRGB, nil
+			return csRGB, nil, 0
 		}
 	}
 	if arr, ok := AsArray(resolved); ok && len(arr) >= 1 {
@@ -247,7 +261,7 @@ func (d *Document) resolveColorSpace(csObj Object, pageRes Dict, depth int) (col
 		switch name {
 		case "Indexed", "I":
 			if len(arr) >= 4 {
-				baseKind, _ := d.resolveColorSpace(arr[1], pageRes, depth+1)
+				baseKind, _, baseDN := d.resolveColorSpace(arr[1], pageRes, depth+1)
 				hival, _ := AsInt(d.Resolve(arr[2]))
 				var lut []byte
 				switch lobj := d.Resolve(arr[3]).(type) {
@@ -256,7 +270,7 @@ func (d *Document) resolveColorSpace(csObj Object, pageRes Dict, depth int) (col
 				case *Stream:
 					lut, _ = d.DecodeStream(lobj)
 				}
-				comps := colorSpaceComponents(baseKind)
+				comps := colorSpaceComponents(baseKind, baseDN)
 				nEntries := int(hival) + 1
 				if nEntries <= 0 || nEntries > 256 {
 					nEntries = 256
@@ -265,7 +279,7 @@ func (d *Document) resolveColorSpace(csObj Object, pageRes Dict, depth int) (col
 				for i := 0; i < nEntries && i*comps+comps-1 < len(lut); i++ {
 					off := i * comps
 					switch {
-					case baseKind == csSeparation:
+					case baseKind == csSeparation || baseKind == csDeviceN:
 						v := byte(255 - lut[off])
 						pal[i] = [3]byte{v, v, v}
 					case comps == 1:
@@ -277,7 +291,7 @@ func (d *Document) resolveColorSpace(csObj Object, pageRes Dict, depth int) (col
 						pal[i] = [3]byte{byte(rgb[0] * 255), byte(rgb[1] * 255), byte(rgb[2] * 255)}
 					}
 				}
-				return csIndexed, pal
+				return csIndexed, pal, 0
 			}
 		case "ICCBased":
 			if len(arr) >= 2 {
@@ -285,21 +299,38 @@ func (d *Document) resolveColorSpace(csObj Object, pageRes Dict, depth int) (col
 					n, _ := AsInt(d.Resolve(stm.Dict.Get("N")))
 					switch n {
 					case 1:
-						return csGray, nil
+						return csGray, nil, 0
 					case 4:
-						return csCMYK, nil
+						return csCMYK, nil, 0
 					}
 				}
 			}
 		case "CalGray":
-			return csGray, nil
+			return csGray, nil, 0
 		case "CalRGB", "Lab":
-			return csRGB, nil
+			return csRGB, nil, 0
 		case "Separation":
-			return csSeparation, nil
+			return csSeparation, nil, 0
+		case "DeviceN":
+			if len(arr) >= 2 {
+				if namesArr, ok := AsArray(d.Resolve(arr[1])); ok && len(namesArr) > 0 {
+					n := len(namesArr)
+					if n == 1 {
+						return csSeparation, nil, 0
+					}
+					if n == 4 {
+						return csCMYK, nil, 0
+					}
+					if n > 16 {
+						n = 16
+					}
+					return csDeviceN, nil, n
+				}
+			}
+			return csSeparation, nil, 0
 		}
 	}
-	return csRGB, nil
+	return csRGB, nil, 0
 }
 
 func (d *Document) parseDecodeArray(obj Object, comps, bpc int, cs colorSpaceKind) [][2]float64 {
@@ -431,8 +462,8 @@ func clampByte(v float64) byte {
 	return byte(math.Round(v))
 }
 
-func pixelsToNRGBA(data []byte, w, h, bpc int, cs colorSpaceKind, palette [][3]byte, decodeArr [][2]float64, alpha []byte) *image.NRGBA {
-	comps := colorSpaceComponents(cs)
+func pixelsToNRGBA(data []byte, w, h, bpc int, cs colorSpaceKind, dnComps int, palette [][3]byte, decodeArr [][2]float64, alpha []byte) *image.NRGBA {
+	comps := colorSpaceComponents(cs, dnComps)
 	rowBits := w * comps * bpc
 	rowBytes := (rowBits + 7) / 8
 	if len(data) < rowBytes*h {
@@ -463,6 +494,19 @@ func pixelsToNRGBA(data []byte, w, h, bpc int, cs colorSpaceKind, palette [][3]b
 				bitPos += bpc
 				tint := decodeArr[0][0] + (float64(s)/maxSample)*(decodeArr[0][1]-decodeArr[0][0])
 				g := clampByte((1.0 - tint) * 255.0)
+				img.SetNRGBA(x, y, color.NRGBA{R: g, G: g, B: g, A: a})
+
+			case csDeviceN:
+				maxTint := 0.0
+				for k := 0; k < comps; k++ {
+					s := readSampleBits(row, bitPos, bpc)
+					bitPos += bpc
+					t := decodeArr[k][0] + (float64(s)/maxSample)*(decodeArr[k][1]-decodeArr[k][0])
+					if t > maxTint {
+						maxTint = t
+					}
+				}
+				g := clampByte((1.0 - maxTint) * 255.0)
 				img.SetNRGBA(x, y, color.NRGBA{R: g, G: g, B: g, A: a})
 
 			case csIndexed:

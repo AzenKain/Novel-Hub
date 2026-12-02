@@ -55,9 +55,17 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
     const cx = w / 2;
     const cy = padTop + plotH / 2;
     const r = Math.max(12, Math.min(plotW, plotH) * 0.44);
-    const innerR = chart.chart_type === "doughnut" ? r * 0.52 : 0;
+    const holeRatio =
+      chart.hole_size_pct && chart.hole_size_pct > 0 && chart.hole_size_pct < 95
+        ? chart.hole_size_pct / 100
+        : 0.52;
+    const innerR = chart.chart_type === "doughnut" ? r * holeRatio : 0;
 
-    let angle = -Math.PI / 2;
+    const startDeg =
+      chart.first_slice_angle !== undefined
+        ? chart.first_slice_angle - 90
+        : -90;
+    let angle = (startDeg * Math.PI) / 180;
     const slices = vals.map((rawV, idx) => {
       const v = Math.max(0, rawV);
       const frac = v / total;
@@ -164,6 +172,100 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
     );
   }
 
+  const isRadar = chart.chart_type === "radar";
+  const isStacked =
+    chart.grouping === "stacked" || chart.grouping === "percentStacked";
+  const isPercentStacked = chart.grouping === "percentStacked";
+
+  if (isRadar) {
+    const radialCount = Math.max(
+      cats.length,
+      ...series.map((s) => s.values?.length || 0),
+      3,
+    );
+    const maxRVal = Math.max(
+      1,
+      ...series.flatMap((s) => (s.values || []).map((v) => Math.max(0, v))),
+    );
+    const rCx = w / 2;
+    const rCy = padTop + plotH / 2;
+    const radius = Math.max(18, Math.min(plotW, plotH) * 0.38);
+    return (
+      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-full select-none">
+        {hasTitle && (
+          <text
+            x={w / 2}
+            y={18}
+            textAnchor="middle"
+            fontSize={12}
+            fontWeight={600}
+            fill="#1F2937"
+          >
+            {chart.title}
+          </text>
+        )}
+        {[0.25, 0.5, 0.75, 1].map((ring, ri) => (
+          <circle
+            key={ri}
+            cx={rCx}
+            cy={rCy}
+            r={radius * ring}
+            fill="none"
+            stroke="#E5E7EB"
+            strokeWidth={0.75}
+          />
+        ))}
+        {Array.from({ length: radialCount }).map((_, ci) => {
+          const theta = -Math.PI / 2 + (ci / radialCount) * Math.PI * 2;
+          const x2 = rCx + radius * Math.cos(theta);
+          const y2 = rCy + radius * Math.sin(theta);
+          const lx = rCx + (radius + 11) * Math.cos(theta);
+          const ly = rCy + (radius + 11) * Math.sin(theta) + 3;
+          return (
+            <g key={ci}>
+              <line
+                x1={rCx}
+                y1={rCy}
+                x2={x2}
+                y2={y2}
+                stroke="#E5E7EB"
+                strokeWidth={0.75}
+              />
+              <text
+                x={lx}
+                y={ly}
+                textAnchor="middle"
+                fontSize={8}
+                fill="#4B5563"
+              >
+                {(cats[ci] || `${ci + 1}`).slice(0, 10)}
+              </text>
+            </g>
+          );
+        })}
+        {series.map((s, si) => {
+          const pts = Array.from({ length: radialCount }).map((_, ci) => {
+            const v = Math.max(0, s.values?.[ci] ?? 0);
+            const rr = (v / maxRVal) * radius;
+            const theta = -Math.PI / 2 + (ci / radialCount) * Math.PI * 2;
+            return `${rCx + rr * Math.cos(theta)},${rCy + rr * Math.sin(theta)}`;
+          });
+          const color = seriesColor(si);
+          return (
+            <polygon
+              key={si}
+              points={pts.join(" ")}
+              fill={color}
+              fillOpacity={0.18}
+              stroke={color}
+              strokeWidth={1.75}
+            />
+          );
+        })}
+      </svg>
+    );
+  }
+
   // Cartesian & scatter charts
   const isScatter = chart.chart_type === "scatter";
   const count = Math.max(
@@ -171,12 +273,32 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
     ...series.map((s) => s.values?.length || 0),
     1,
   );
+  const categoryTotals = Array.from({ length: count }).map((_, ci) =>
+    series.reduce((acc, s) => acc + Math.max(0, s.values?.[ci] ?? 0), 0),
+  );
   let minVal = 0;
   let maxVal = 0;
-  for (const s of series) {
-    for (const v of s.values || []) {
-      if (v < minVal) minVal = v;
-      if (v > maxVal) maxVal = v;
+  if (isPercentStacked && !isScatter) {
+    minVal = 0;
+    maxVal = 100;
+  } else if (isStacked && !isScatter) {
+    for (let ci = 0; ci < count; ci++) {
+      let posSum = 0;
+      let negSum = 0;
+      for (const s of series) {
+        const v = s.values?.[ci] ?? 0;
+        if (v >= 0) posSum += v;
+        else negSum += v;
+      }
+      if (negSum < minVal) minVal = negSum;
+      if (posSum > maxVal) maxVal = posSum;
+    }
+  } else {
+    for (const s of series) {
+      for (const v of s.values || []) {
+        if (v < minVal) minVal = v;
+        if (v > maxVal) maxVal = v;
+      }
     }
   }
   if (maxVal === minVal) {
@@ -419,20 +541,40 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
           : isHorizontal
             ? series.map((s, si) => {
                 const groupH = plotH / count;
-                const barH = Math.max(
-                  3,
-                  (groupH * 0.72) / Math.max(1, series.length),
-                );
-                const groupPad = (groupH - barH * series.length) / 2;
+                const barH = isStacked
+                  ? Math.max(4, groupH * 0.68)
+                  : Math.max(
+                      3,
+                      (groupH * 0.72) / Math.max(1, series.length),
+                    );
+                const groupPad = isStacked
+                  ? (groupH - barH) / 2
+                  : (groupH - barH * series.length) / 2;
                 const color = seriesColor(si);
                 return (
                   <g key={si}>
                     {Array.from({ length: count }).map((_, ci) => {
-                      const val = s.values?.[ci] ?? 0;
-                      const vx = padLeft + ((val - minVal) / span) * plotW;
-                      const x = Math.min(zeroX, vx);
-                      const bw = Math.max(1, Math.abs(vx - zeroX));
-                      const y = padTop + ci * groupH + groupPad + si * barH;
+                      const rawV = s.values?.[ci] ?? 0;
+                      const tot = categoryTotals[ci] || 1;
+                      const val = isPercentStacked ? (rawV / tot) * 100 : rawV;
+                      let baseV = 0;
+                      if (isStacked) {
+                        for (let pi = 0; pi < si; pi++) {
+                          const pv = series[pi]?.values?.[ci] ?? 0;
+                          if ((val >= 0 && pv >= 0) || (val < 0 && pv < 0)) {
+                            baseV += isPercentStacked ? (pv / tot) * 100 : pv;
+                          }
+                        }
+                      }
+                      const x0 =
+                        padLeft + ((baseV - minVal) / span) * plotW;
+                      const x1 =
+                        padLeft + ((baseV + val - minVal) / span) * plotW;
+                      const x = Math.min(x0, x1);
+                      const bw = Math.max(1, Math.abs(x1 - x0));
+                      const y = isStacked
+                        ? padTop + ci * groupH + groupPad
+                        : padTop + ci * groupH + groupPad + si * barH;
                       return (
                         <rect
                           key={ci}
@@ -450,20 +592,40 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
               })
             : series.map((s, si) => {
                 const groupW = plotW / count;
-                const barW = Math.max(
-                  4,
-                  (groupW * 0.7) / Math.max(1, series.length),
-                );
-                const groupPad = (groupW - barW * series.length) / 2;
+                const barW = isStacked
+                  ? Math.max(5, groupW * 0.68)
+                  : Math.max(
+                      4,
+                      (groupW * 0.7) / Math.max(1, series.length),
+                    );
+                const groupPad = isStacked
+                  ? (groupW - barW) / 2
+                  : (groupW - barW * series.length) / 2;
                 const color = seriesColor(si);
                 return (
                   <g key={si}>
                     {Array.from({ length: count }).map((_, ci) => {
-                      const val = s.values?.[ci] ?? 0;
-                      const vy = padTop + plotH * (1 - (val - minVal) / span);
-                      const x = padLeft + ci * groupW + groupPad + si * barW;
-                      const y = Math.min(zeroY, vy);
-                      const bh = Math.max(1, Math.abs(vy - zeroY));
+                      const rawV = s.values?.[ci] ?? 0;
+                      const tot = categoryTotals[ci] || 1;
+                      const val = isPercentStacked ? (rawV / tot) * 100 : rawV;
+                      let baseV = 0;
+                      if (isStacked) {
+                        for (let pi = 0; pi < si; pi++) {
+                          const pv = series[pi]?.values?.[ci] ?? 0;
+                          if ((val >= 0 && pv >= 0) || (val < 0 && pv < 0)) {
+                            baseV += isPercentStacked ? (pv / tot) * 100 : pv;
+                          }
+                        }
+                      }
+                      const y0 =
+                        padTop + plotH * (1 - (baseV - minVal) / span);
+                      const y1 =
+                        padTop + plotH * (1 - (baseV + val - minVal) / span);
+                      const x = isStacked
+                        ? padLeft + ci * groupW + groupPad
+                        : padLeft + ci * groupW + groupPad + si * barW;
+                      const y = Math.min(y0, y1);
+                      const bh = Math.max(1, Math.abs(y1 - y0));
                       return (
                         <rect
                           key={ci}

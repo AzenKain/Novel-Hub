@@ -4,13 +4,13 @@ import {
   AlignLeft,
   AlignRight,
   BookText,
+  Eye,
   Minus,
   Moon,
+  Palette,
   Plus,
   RotateCcw,
   Sun,
-  Palette,
-  Eye,
   SunMoon,
 } from "lucide-react";
 import React, { useEffect } from "react";
@@ -40,6 +40,7 @@ type ReaderSettingsPanelProps = {
   effectiveReadingMode: ReadingMode;
   canUseDoubleMode: boolean;
   isVisualContent: boolean;
+  isCustomStage?: boolean;
   readingDirection: ReadingDirection;
   pageFit: PageFit;
   pageAnimation: PageAnimation;
@@ -56,6 +57,381 @@ type ReaderSettingsPanelProps = {
   resetSettings: () => void;
 };
 
+type ThemeChoice = {
+  id: ReaderTheme;
+  labelKey: string;
+  fallback: string;
+  renderIcon: () => React.ReactNode;
+};
+
+const STANDARD_THEME_CHOICES: ThemeChoice[] = [
+  {
+    id: "light",
+    labelKey: "reader.theme_light",
+    fallback: "Light",
+    renderIcon: () => <Sun className="h-4 w-4" />,
+  },
+  {
+    id: "sepia",
+    labelKey: "reader.theme_sepia",
+    fallback: "Sepia",
+    renderIcon: () => <AlignLeft className="h-4 w-4" />,
+  },
+  {
+    id: "warm",
+    labelKey: "reader.theme_warm",
+    fallback: "Warm",
+    renderIcon: () => <span className="text-xs font-bold">W</span>,
+  },
+  {
+    id: "coffee",
+    labelKey: "common.coffee",
+    fallback: "Coffee",
+    renderIcon: () => <span className="text-xs font-bold">C</span>,
+  },
+  {
+    id: "dark",
+    labelKey: "reader.theme_dark",
+    fallback: "Dark",
+    renderIcon: () => <Moon className="h-4 w-4" />,
+  },
+  {
+    id: "dim",
+    labelKey: "reader.theme_dim",
+    fallback: "Dim",
+    renderIcon: () => <span className="text-xs font-bold opacity-75">D</span>,
+  },
+  {
+    id: "eink",
+    labelKey: "reader.eink",
+    fallback: "E-Ink",
+    renderIcon: () => <Eye className="h-4 w-4" />,
+  },
+  {
+    id: "custom",
+    labelKey: "reader.theme_custom",
+    fallback: "Custom",
+    renderIcon: () => <Palette className="h-4 w-4" />,
+  },
+];
+
+const COMIC_THEME_ORDER: ReaderTheme[] = [
+  "dark",
+  "dim",
+  "light",
+  "sepia",
+  "warm",
+  "coffee",
+  "eink",
+  "custom",
+];
+
+const COMIC_THEME_CHOICES: ThemeChoice[] = COMIC_THEME_ORDER.map(
+  (id) => STANDARD_THEME_CHOICES.find((choice) => choice.id === id)!,
+);
+
+const PANEL_CONTAINER_CLASS =
+  "reader-settings-panel absolute right-0 top-full z-50 mt-2 max-h-[80dvh] w-[80vw] max-w-[80vw] sm:w-96 md:w-[440px] sm:max-w-md overflow-y-auto rounded-2xl border p-3.5 sm:p-5 shadow-2xl transition-colors duration-300";
+
+const SEGMENT_BTN_CLASS =
+  "reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight";
+
+/**
+ * Renders the theme grid and inline custom color picker drawer.
+ */
+const ReaderThemeSection: React.FC<{
+  t: TFunction;
+  theme: ReaderTheme;
+  isVisualContent: boolean;
+  setTheme: (theme: ReaderTheme) => void;
+}> = ({ t, theme, isVisualContent, setTheme }) => {
+  const { customBg, customText, customAccent, customCss, setCustomThemeColors } =
+    useReaderStore();
+  const { data: customThemes = [] } = useCustomThemesQuery();
+  const choices = isVisualContent
+    ? COMIC_THEME_CHOICES
+    : STANDARD_THEME_CHOICES;
+  const einkTitle = isVisualContent
+    ? t("reader.eink_title")
+    : t("reader.eink_title_fast");
+
+  return (
+    <div className="mb-5">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-sm font-medium opacity-80">
+          {t("reader.theme", "Theme & Appearance")}
+        </span>
+      </div>
+      <div className="grid grid-cols-4 gap-2">
+        {choices.map((choice) => (
+          <button
+            key={choice.id}
+            type="button"
+            onClick={() => setTheme(choice.id)}
+            title={choice.id === "eink" ? einkTitle : undefined}
+            className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
+              theme === choice.id ? "reader-theme-choice-active" : ""
+            }`}
+          >
+            {choice.renderIcon()}
+            <span className="text-[10px] font-medium">
+              {t(choice.labelKey, choice.fallback)}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {theme === "custom" && (
+        <div className="mt-3 p-3 rounded-xl bg-base-200/50 border border-current/10 space-y-3 animate-in fade-in duration-200">
+          {customThemes.length > 0 && (
+            <div>
+              <label className="text-[11px] font-semibold opacity-70 block mb-1">
+                {t("reader.saved_themes", "Saved Custom Themes")}:
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {customThemes.map((th) => (
+                  <button
+                    key={th.id}
+                    type="button"
+                    onClick={() =>
+                      setCustomThemeColors(
+                        th.bg_color,
+                        th.text_color,
+                        th.accent_color,
+                        th.custom_css,
+                      )
+                    }
+                    className="btn btn-xs btn-ghost border border-current/20 rounded-lg text-[11px]"
+                    style={{
+                      backgroundColor: th.bg_color,
+                      color: th.text_color,
+                      borderColor: th.accent_color,
+                    }}
+                  >
+                    {th.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-2">
+            {(
+              [
+                {
+                  labelKey: "reader.bg_color",
+                  fallback: "Background",
+                  value: customBg,
+                  onPick: (val: string) =>
+                    setCustomThemeColors(val, customText, customAccent, customCss),
+                },
+                {
+                  labelKey: "reader.text_color",
+                  fallback: "Text",
+                  value: customText,
+                  onPick: (val: string) =>
+                    setCustomThemeColors(customBg, val, customAccent, customCss),
+                },
+                {
+                  labelKey: "reader.accent_color",
+                  fallback: "Accent",
+                  value: customAccent,
+                  onPick: (val: string) =>
+                    setCustomThemeColors(customBg, customText, val, customCss),
+                },
+              ] as const
+            ).map((picker) => (
+              <div key={picker.labelKey}>
+                <label className="text-[10px] font-semibold opacity-70 block mb-1">
+                  {t(picker.labelKey, picker.fallback)}
+                </label>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="color"
+                    value={picker.value}
+                    onChange={(e) => picker.onPick(e.target.value)}
+                    className="w-7 h-7 rounded border border-current/20 cursor-pointer p-0"
+                  />
+                  <span className="font-mono text-[10px] opacity-70 uppercase">
+                    {picker.value}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Shared content-width slider used by both comic and reflowable text readers.
+ */
+const ContentWidthControl: React.FC<{
+  t: TFunction;
+  maxWidth: number;
+  maxContentWidth: number;
+  setMaxWidth: (width: number) => void;
+}> = ({ t, maxWidth, maxContentWidth, setMaxWidth }) => (
+  <div className="mb-4">
+    <div className="mb-2 flex items-center justify-between">
+      <span className="text-sm font-medium opacity-80">
+        {t("reader.content_width", "Content Width")}
+      </span>
+      <span className="font-mono text-xs opacity-50">
+        {maxWidth >= maxContentWidth
+          ? `${t("common.full", "Full")} (${maxContentWidth}px)`
+          : `${maxWidth}px`}
+      </span>
+    </div>
+    <input
+      type="range"
+      min="400"
+      max={maxContentWidth}
+      step="50"
+      value={Math.min(maxWidth, maxContentWidth)}
+      onChange={(event) => setMaxWidth(parseInt(event.target.value, 10))}
+      className="range range-primary range-sm w-full"
+    />
+  </div>
+);
+
+/**
+ * Shared direction + page-animation controls for paged modes across comics and text.
+ */
+const PagedNavigationControls: React.FC<{
+  t: TFunction;
+  readingDirection: ReadingDirection;
+  pageFit: PageFit;
+  pageAnimation: PageAnimation;
+  showPageFit: boolean;
+  setReadingDirection: (dir: ReadingDirection) => void;
+  setPageFit: (fit: PageFit) => void;
+  setPageAnimation: (anim: PageAnimation) => void;
+}> = ({
+  t,
+  readingDirection,
+  pageFit,
+  pageAnimation,
+  showPageFit,
+  setReadingDirection,
+  setPageFit,
+  setPageAnimation,
+}) => (
+  <>
+    <div className="mt-4 border-t border-current/10 pt-4">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-sm font-medium opacity-80">
+          {t("reader.direction", "Reading Direction")}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-1">
+        {(
+          [
+            {
+              value: "ltr" as const,
+              label: t("reader.direction_ltr", "Left to right"),
+            },
+            {
+              value: "rtl" as const,
+              label: t("reader.direction_rtl", "Right to left"),
+            },
+          ] as const
+        ).map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            onClick={() => setReadingDirection(opt.value)}
+            className={`${SEGMENT_BTN_CLASS} ${
+              readingDirection === opt.value ? "reader-segment-btn-active" : ""
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+    </div>
+
+    {showPageFit && (
+      <div className="mt-4 border-t border-current/10 pt-4">
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-sm font-medium opacity-80">
+            {t("reader.fit", "Page Fit")}
+          </span>
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {(
+            [
+              { value: "width" as const, label: t("reader.fit_width", "Width") },
+              {
+                value: "height" as const,
+                label: t("reader.fit_height", "Height"),
+              },
+              {
+                value: "original" as const,
+                label: t("reader.fit_original", "Original"),
+              },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => setPageFit(opt.value)}
+              className={`${SEGMENT_BTN_CLASS} ${
+                pageFit === opt.value ? "reader-segment-btn-active" : ""
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    )}
+
+    <div className="mt-4 border-t border-current/10 pt-4">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-sm font-medium opacity-80">
+          {t("reader.page_animation", "Page Animation")}
+        </span>
+      </div>
+      <div className="grid grid-cols-2 gap-1">
+        {(
+          [
+            {
+              value: "eink" as const,
+              label: t("reader.animation_eink", "E-Ink Flash"),
+            },
+            {
+              value: "none" as const,
+              label: t("reader.animation_none", "Instant / None"),
+            },
+            { value: "fade" as const, label: t("reader.animation_fade", "Fade") },
+            {
+              value: "slide" as const,
+              label: t("reader.animation_slide", "Slide"),
+            },
+          ] as const
+        ).map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            onClick={() => setPageAnimation(opt.value)}
+            className={`${SEGMENT_BTN_CLASS} ${
+              pageAnimation === opt.value ? "reader-segment-btn-active" : ""
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  </>
+);
+
+/**
+ * Reader settings popover adapting visible controls to the active document viewer capabilities.
+ */
 export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
   t,
   theme,
@@ -67,6 +443,7 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
   effectiveReadingMode,
   canUseDoubleMode,
   isVisualContent,
+  isCustomStage = false,
   readingDirection,
   pageFit,
   pageAnimation,
@@ -86,14 +463,11 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
     customBg,
     customText,
     customAccent,
-    customCss,
-    setCustomThemeColors,
     comicInvertColors,
     setComicInvertColors,
   } = useReaderStore();
 
   const { data: customFonts = [] } = useCustomFontsQuery();
-  const { data: customThemes = [] } = useCustomThemesQuery();
 
   const maxContentWidth =
     typeof window !== "undefined"
@@ -109,6 +483,7 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
       : 1600;
 
   useEffect(() => {
+    if (isCustomStage || isVisualContent) return;
     customFonts.forEach((f) => {
       if (f.source_type === "url" && f.font_url) {
         const linkId = `custom-font-link-${f.id}`;
@@ -129,9 +504,8 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
         }
       }
     });
-  }, [customFonts]);
+  }, [customFonts, isCustomStage, isVisualContent]);
 
-  // Sync custom theme CSS variables to document root when custom theme is active
   useEffect(() => {
     if (theme === "custom") {
       document.documentElement.style.setProperty(
@@ -149,136 +523,62 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
     }
   }, [theme, customBg, customText, customAccent]);
 
-  // Visual/Comic Reader Settings (Comic / Manga / CBZ)
+  const resetSection = (
+    <div className="mt-5 border-t border-current/10 pt-4">
+      <button
+        type="button"
+        onClick={resetSettings}
+        className="reader-outline-btn btn btn-sm w-full animate-none gap-2 rounded-xl"
+      >
+        <RotateCcw className="h-4 w-4" />
+        {t("reader.reset_settings", "Reset settings")}
+      </button>
+    </div>
+  );
+
+  // Dedicated viewers (PDF, PPTX/Deck, XLSX/Grid) manage typography, alignment,
+  // zoom, and layout in their own toolbars; only theme & reset apply globally.
+  if (isCustomStage) {
+    return (
+      <div className={PANEL_CONTAINER_CLASS}>
+        <h3 className="mb-4 text-xs font-bold uppercase tracking-wider opacity-50">
+          {t("reader.settings", "Reader Settings")}
+        </h3>
+        <ReaderThemeSection
+          t={t}
+          theme={theme}
+          isVisualContent={false}
+          setTheme={setTheme}
+        />
+        {resetSection}
+      </div>
+    );
+  }
+
+  const isPagedMode =
+    effectiveReadingMode === "single" || effectiveReadingMode === "double";
+
+  // Visual / Comic Reader Settings (Comic / Manga / CBZ)
   if (isVisualContent) {
     return (
-      <div className="reader-settings-panel absolute right-0 top-full z-50 mt-2 max-h-[80dvh] w-[80vw] max-w-[80vw] sm:w-96 md:w-[440px] sm:max-w-md overflow-y-auto rounded-2xl border p-3.5 sm:p-5 shadow-2xl transition-colors duration-300">
+      <div className={PANEL_CONTAINER_CLASS}>
         <h3 className="mb-4 text-xs font-bold uppercase tracking-wider opacity-50">
           {t("reader.comic_settings", "Comic / Manga Settings")}
         </h3>
 
-        {/* Themes Grid for Comic Reader Background */}
-        <div className="mb-5">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-sm font-medium opacity-80">
-              {t("reader.theme", "Theme & Background")}
-            </span>
-          </div>
-          <div className="grid grid-cols-4 gap-2">
-            <button
-              onClick={() => setTheme("dark")}
-              className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-                theme === "dark" ? "reader-theme-choice-active" : ""
-              }`}
-            >
-              <Moon className="h-4 w-4" />
-              <span className="text-[10px] font-medium">
-                {t("reader.theme_dark", "Dark")}
-              </span>
-            </button>
-            <button
-              onClick={() => setTheme("dim")}
-              className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-                theme === "dim" ? "reader-theme-choice-active" : ""
-              }`}
-            >
-              <span className="text-xs font-bold opacity-75">D</span>
-              <span className="text-[10px] font-medium">
-                {t("reader.theme_dim", "Dim")}
-              </span>
-            </button>
-            <button
-              onClick={() => setTheme("light")}
-              className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-                theme === "light" ? "reader-theme-choice-active" : ""
-              }`}
-            >
-              <Sun className="h-4 w-4" />
-              <span className="text-[10px] font-medium">
-                {t("reader.theme_light", "Light")}
-              </span>
-            </button>
-            <button
-              onClick={() => setTheme("sepia")}
-              className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-                theme === "sepia" ? "reader-theme-choice-active" : ""
-              }`}
-            >
-              <AlignLeft className="h-4 w-4" />
-              <span className="text-[10px] font-medium">
-                {t("reader.theme_sepia", "Sepia")}
-              </span>
-            </button>
-            <button
-              onClick={() => setTheme("warm")}
-              className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-                theme === "warm" ? "reader-theme-choice-active" : ""
-              }`}
-            >
-              <span className="text-xs font-bold">W</span>
-              <span className="text-[10px] font-medium">
-                {t("reader.theme_warm", "Warm")}
-              </span>
-            </button>
-            <button
-              onClick={() => setTheme("coffee")}
-              className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-                theme === "coffee" ? "reader-theme-choice-active" : ""
-              }`}
-            >
-              <span className="text-xs font-bold">C</span>
-              <span className="text-[10px] font-medium">
-                {t("common.coffee", "Coffee")}
-              </span>
-            </button>
-            <button
-              onClick={() => setTheme("eink")}
-              className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-                theme === "eink" ? "reader-theme-choice-active" : ""
-              }`}
-              title={t("reader.eink_title")}
-            >
-              <Eye className="h-4 w-4" />
-              <span className="text-[10px] font-medium">
-                {t("reader.eink")}
-              </span>
-            </button>
-            <button
-              onClick={() => setTheme("custom")}
-              className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-                theme === "custom" ? "reader-theme-choice-active" : ""
-              }`}
-            >
-              <Palette className="h-4 w-4" />
-              <span className="text-[10px] font-medium">
-                {t("reader.theme_custom", "Custom")}
-              </span>
-            </button>
-          </div>
-        </div>
+        <ReaderThemeSection
+          t={t}
+          theme={theme}
+          isVisualContent={true}
+          setTheme={setTheme}
+        />
 
-        {/* Content Width / Page Width Slider for Manga */}
-        <div className="mb-4">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-sm font-medium opacity-80">
-              {t("reader.content_width", "Content Width")}
-            </span>
-            <span className="font-mono text-xs opacity-50">
-              {maxWidth >= maxContentWidth
-                ? `${t("common.full", "Full")} (${maxContentWidth}px)`
-                : `${maxWidth}px`}
-            </span>
-          </div>
-          <input
-            type="range"
-            min="400"
-            max={maxContentWidth}
-            step="50"
-            value={Math.min(maxWidth, maxContentWidth)}
-            onChange={(event) => setMaxWidth(parseInt(event.target.value))}
-            className="range range-primary range-sm w-full"
-          />
-        </div>
+        <ContentWidthControl
+          t={t}
+          maxWidth={maxWidth}
+          maxContentWidth={maxContentWidth}
+          setMaxWidth={setMaxWidth}
+        />
 
         {/* Reading Mode for Comics */}
         <div className="mt-4 border-t border-current/10 pt-4">
@@ -289,8 +589,9 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
           </div>
           <div className="grid grid-cols-3 gap-1">
             <button
+              type="button"
               onClick={() => setReadingMode("webtoon")}
-              className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
+              className={`${SEGMENT_BTN_CLASS} ${
                 effectiveReadingMode === "webtoon" ||
                 effectiveReadingMode === "scroll"
                   ? "reader-segment-btn-active"
@@ -300,8 +601,9 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
               {t("reader.mode_webtoon", "Webtoon")}
             </button>
             <button
+              type="button"
               onClick={() => setReadingMode("single")}
-              className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
+              className={`${SEGMENT_BTN_CLASS} ${
                 effectiveReadingMode === "single"
                   ? "reader-segment-btn-active"
                   : ""
@@ -310,6 +612,7 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
               {t("reader.mode_single", "1 Page")}
             </button>
             <button
+              type="button"
               disabled={!canUseDoubleMode}
               onClick={() => setReadingMode("double")}
               title={
@@ -317,7 +620,7 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
                   ? t("reader.double_page_unavailable")
                   : undefined
               }
-              className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
+              className={`${SEGMENT_BTN_CLASS} ${
                 effectiveReadingMode === "double"
                   ? "reader-segment-btn-active"
                   : ""
@@ -358,348 +661,37 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
           </button>
         </div>
 
-        {/* Reading Direction (Only for paged modes: single & double) */}
-        {(effectiveReadingMode === "single" ||
-          effectiveReadingMode === "double") && (
-          <div className="mt-4 border-t border-current/10 pt-4">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-sm font-medium opacity-80">
-                {t("reader.direction", "Reading Direction")}
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-1">
-              <button
-                onClick={() => setReadingDirection("ltr")}
-                className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                  readingDirection === "ltr" ? "reader-segment-btn-active" : ""
-                }`}
-              >
-                {t("reader.direction_ltr", "Left to right")}
-              </button>
-              <button
-                onClick={() => setReadingDirection("rtl")}
-                className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                  readingDirection === "rtl" ? "reader-segment-btn-active" : ""
-                }`}
-              >
-                {t("reader.direction_rtl", "Right to left")}
-              </button>
-            </div>
-          </div>
+        {isPagedMode && (
+          <PagedNavigationControls
+            t={t}
+            readingDirection={readingDirection}
+            pageFit={pageFit}
+            pageAnimation={pageAnimation}
+            showPageFit={true}
+            setReadingDirection={setReadingDirection}
+            setPageFit={setPageFit}
+            setPageAnimation={setPageAnimation}
+          />
         )}
 
-        {/* Page Fit (For Single/Double Page Modes) */}
-        {effectiveReadingMode !== "webtoon" &&
-          effectiveReadingMode !== "scroll" && (
-            <div className="mt-4 border-t border-current/10 pt-4">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-sm font-medium opacity-80">
-                  {t("reader.fit", "Page Fit")}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1">
-                <button
-                  onClick={() => setPageFit("width")}
-                  className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                    pageFit === "width" ? "reader-segment-btn-active" : ""
-                  }`}
-                >
-                  {t("reader.fit_width", "Width")}
-                </button>
-                <button
-                  onClick={() => setPageFit("height")}
-                  className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                    pageFit === "height" ? "reader-segment-btn-active" : ""
-                  }`}
-                >
-                  {t("reader.fit_height", "Height")}
-                </button>
-                <button
-                  onClick={() => setPageFit("original")}
-                  className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                    pageFit === "original" ? "reader-segment-btn-active" : ""
-                  }`}
-                >
-                  {t("reader.fit_original", "Original")}
-                </button>
-              </div>
-            </div>
-          )}
-
-        {/* Page Animation */}
-        {effectiveReadingMode !== "webtoon" &&
-          effectiveReadingMode !== "scroll" && (
-            <div className="mt-4 border-t border-current/10 pt-4">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-sm font-medium opacity-80">
-                  {t("reader.page_animation", "Page Animation")}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-1">
-                <button
-                  onClick={() => setPageAnimation("eink")}
-                  className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                    pageAnimation === "eink" ? "reader-segment-btn-active" : ""
-                  }`}
-                >
-                  {t("reader.animation_eink", "E-Ink Flash")}
-                </button>
-                <button
-                  onClick={() => setPageAnimation("none")}
-                  className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                    pageAnimation === "none" ? "reader-segment-btn-active" : ""
-                  }`}
-                >
-                  {t("reader.animation_none", "Instant / None")}
-                </button>
-                <button
-                  onClick={() => setPageAnimation("fade")}
-                  className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                    pageAnimation === "fade" ? "reader-segment-btn-active" : ""
-                  }`}
-                >
-                  {t("reader.animation_fade", "Fade")}
-                </button>
-                <button
-                  onClick={() => setPageAnimation("slide")}
-                  className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                    pageAnimation === "slide" ? "reader-segment-btn-active" : ""
-                  }`}
-                >
-                  {t("reader.animation_slide", "Slide")}
-                </button>
-              </div>
-            </div>
-          )}
-
-        {/* Reset */}
-        <div className="mt-5 border-t border-current/10 pt-4">
-          <button
-            type="button"
-            onClick={resetSettings}
-            className="reader-outline-btn btn btn-sm w-full animate-none gap-2 rounded-xl"
-          >
-            <RotateCcw className="h-4 w-4" />
-            {t("reader.reset_settings", "Reset settings")}
-          </button>
-        </div>
+        {resetSection}
       </div>
     );
   }
 
-  // Standard Text Novel / EBook Reader Settings
+  // Standard Reflowable Text / Document Reader Settings
   return (
-    <div className="reader-settings-panel absolute right-0 top-full z-50 mt-2 max-h-[80dvh] w-[80vw] max-w-[80vw] sm:w-96 md:w-[440px] sm:max-w-md overflow-y-auto rounded-2xl border p-3.5 sm:p-5 shadow-2xl transition-colors duration-300">
+    <div className={PANEL_CONTAINER_CLASS}>
       <h3 className="mb-4 text-xs font-bold uppercase tracking-wider opacity-50">
         {t("reader.settings", "Reader Settings")}
       </h3>
 
-      {/* Themes Grid */}
-      <div className="mb-5">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-sm font-medium opacity-80">
-            {t("reader.theme", "Theme & Appearance")}
-          </span>
-        </div>
-        <div className="grid grid-cols-4 gap-2">
-          <button
-            onClick={() => setTheme("light")}
-            className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-              theme === "light" ? "reader-theme-choice-active" : ""
-            }`}
-          >
-            <Sun className="h-4 w-4" />
-            <span className="text-[10px] font-medium">
-              {t("reader.theme_light", "Light")}
-            </span>
-          </button>
-          <button
-            onClick={() => setTheme("sepia")}
-            className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-              theme === "sepia" ? "reader-theme-choice-active" : ""
-            }`}
-          >
-            <AlignLeft className="h-4 w-4" />
-            <span className="text-[10px] font-medium">
-              {t("reader.theme_sepia", "Sepia")}
-            </span>
-          </button>
-          <button
-            onClick={() => setTheme("warm")}
-            className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-              theme === "warm" ? "reader-theme-choice-active" : ""
-            }`}
-          >
-            <span className="text-xs font-bold">W</span>
-            <span className="text-[10px] font-medium">
-              {t("reader.theme_warm", "Warm")}
-            </span>
-          </button>
-          <button
-            onClick={() => setTheme("coffee")}
-            className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-              theme === "coffee" ? "reader-theme-choice-active" : ""
-            }`}
-          >
-            <span className="text-xs font-bold">C</span>
-            <span className="text-[10px] font-medium">
-              {t("common.coffee", "Coffee")}
-            </span>
-          </button>
-          <button
-            onClick={() => setTheme("dark")}
-            className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-              theme === "dark" ? "reader-theme-choice-active" : ""
-            }`}
-          >
-            <Moon className="h-4 w-4" />
-            <span className="text-[10px] font-medium">
-              {t("reader.theme_dark", "Dark")}
-            </span>
-          </button>
-          <button
-            onClick={() => setTheme("dim")}
-            className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-              theme === "dim" ? "reader-theme-choice-active" : ""
-            }`}
-          >
-            <span className="text-xs font-bold opacity-75">D</span>
-            <span className="text-[10px] font-medium">
-              {t("reader.theme_dim", "Dim")}
-            </span>
-          </button>
-          <button
-            onClick={() => setTheme("eink")}
-            className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-              theme === "eink" ? "reader-theme-choice-active" : ""
-            }`}
-            title={t("reader.eink_title_fast")}
-          >
-            <Eye className="h-4 w-4" />
-            <span className="text-[10px] font-medium">{t("reader.eink")}</span>
-          </button>
-          <button
-            onClick={() => setTheme("custom")}
-            className={`reader-theme-choice flex flex-col items-center justify-center gap-1 rounded-xl border py-2 px-1 transition-all ${
-              theme === "custom" ? "reader-theme-choice-active" : ""
-            }`}
-          >
-            <Palette className="h-4 w-4" />
-            <span className="text-[10px] font-medium">
-              {t("reader.theme_custom", "Custom")}
-            </span>
-          </button>
-        </div>
-
-        {/* Custom Theme Customizer Drawer */}
-        {theme === "custom" && (
-          <div className="mt-3 p-3 rounded-xl bg-base-200/50 border border-current/10 space-y-3 animate-in fade-in duration-200">
-            {customThemes.length > 0 && (
-              <div>
-                <label className="text-[11px] font-semibold opacity-70 block mb-1">
-                  {t("reader.saved_themes", "Saved Custom Themes")}:
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {customThemes.map((th) => (
-                    <button
-                      key={th.id}
-                      type="button"
-                      onClick={() =>
-                        setCustomThemeColors(
-                          th.bg_color,
-                          th.text_color,
-                          th.accent_color,
-                          th.custom_css,
-                        )
-                      }
-                      className="btn btn-xs btn-ghost border border-current/20 rounded-lg text-[11px]"
-                      style={{
-                        backgroundColor: th.bg_color,
-                        color: th.text_color,
-                        borderColor: th.accent_color,
-                      }}
-                    >
-                      {th.name}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className="text-[10px] font-semibold opacity-70 block mb-1">
-                  {t("reader.bg_color", "Background")}
-                </label>
-                <div className="flex items-center gap-1">
-                  <input
-                    type="color"
-                    value={customBg}
-                    onChange={(e) =>
-                      setCustomThemeColors(
-                        e.target.value,
-                        customText,
-                        customAccent,
-                        customCss,
-                      )
-                    }
-                    className="w-7 h-7 rounded border border-current/20 cursor-pointer p-0"
-                  />
-                  <span className="font-mono text-[10px] opacity-70 uppercase">
-                    {customBg}
-                  </span>
-                </div>
-              </div>
-              <div>
-                <label className="text-[10px] font-semibold opacity-70 block mb-1">
-                  {t("reader.text_color", "Text")}
-                </label>
-                <div className="flex items-center gap-1">
-                  <input
-                    type="color"
-                    value={customText}
-                    onChange={(e) =>
-                      setCustomThemeColors(
-                        customBg,
-                        e.target.value,
-                        customAccent,
-                        customCss,
-                      )
-                    }
-                    className="w-7 h-7 rounded border border-current/20 cursor-pointer p-0"
-                  />
-                  <span className="font-mono text-[10px] opacity-70 uppercase">
-                    {customText}
-                  </span>
-                </div>
-              </div>
-              <div>
-                <label className="text-[10px] font-semibold opacity-70 block mb-1">
-                  {t("reader.accent_color", "Accent")}
-                </label>
-                <div className="flex items-center gap-1">
-                  <input
-                    type="color"
-                    value={customAccent}
-                    onChange={(e) =>
-                      setCustomThemeColors(
-                        customBg,
-                        customText,
-                        e.target.value,
-                        customCss,
-                      )
-                    }
-                    className="w-7 h-7 rounded border border-current/20 cursor-pointer p-0"
-                  />
-                  <span className="font-mono text-[10px] opacity-70 uppercase">
-                    {customAccent}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+      <ReaderThemeSection
+        t={t}
+        theme={theme}
+        isVisualContent={false}
+        setTheme={setTheme}
+      />
 
       {/* Font Family */}
       <div className="mb-4">
@@ -754,6 +746,7 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
         </div>
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={() => setFontSize((prev) => Math.max(12, prev - 1))}
             className="reader-icon-btn btn btn-circle btn-xs"
             aria-label={t("reader.decrease_font_size", "Decrease font size")}
@@ -765,10 +758,11 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
             min="12"
             max="32"
             value={fontSize}
-            onChange={(event) => setFontSize(parseInt(event.target.value))}
+            onChange={(event) => setFontSize(parseInt(event.target.value, 10))}
             className="range range-primary range-sm flex-1"
           />
           <button
+            type="button"
             onClick={() => setFontSize((prev) => Math.min(32, prev + 1))}
             className="reader-icon-btn btn btn-circle btn-xs"
             aria-label={t("reader.increase_font_size", "Increase font size")}
@@ -797,30 +791,14 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
         />
       </div>
 
-      {/* Content Width */}
-      <div className="mb-4">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="text-sm font-medium opacity-80">
-            {t("reader.content_width", "Content Width")}
-          </span>
-          <span className="font-mono text-xs opacity-50">
-            {maxWidth >= maxContentWidth
-              ? `${t("common.full", "Full")} (${maxContentWidth}px)`
-              : `${maxWidth}px`}
-          </span>
-        </div>
-        <input
-          type="range"
-          min="400"
-          max={maxContentWidth}
-          step="50"
-          value={Math.min(maxWidth, maxContentWidth)}
-          onChange={(event) => setMaxWidth(parseInt(event.target.value))}
-          className="range range-primary range-sm w-full"
-        />
-      </div>
+      <ContentWidthControl
+        t={t}
+        maxWidth={maxWidth}
+        maxContentWidth={maxContentWidth}
+        setMaxWidth={setMaxWidth}
+      />
 
-      {/* Text Alignment (Dàn trang / Căn lề) */}
+      {/* Text Alignment */}
       <div className="mb-4">
         <div className="mb-2 flex items-center justify-between">
           <span className="text-sm font-medium opacity-80">
@@ -828,58 +806,47 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
           </span>
         </div>
         <div className="grid grid-cols-4 gap-1">
-          <button
-            type="button"
-            onClick={() => setTextAlign?.("original")}
-            className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight cursor-pointer ${
-              textAlign === "original" ? "reader-segment-btn-active" : ""
-            }`}
-            title={t("reader.align_original", "Publisher Default")}
-          >
-            <BookText className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">
-              {t("reader.align_original_short", "Original")}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTextAlign?.("left")}
-            className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight cursor-pointer ${
-              textAlign === "left" ? "reader-segment-btn-active" : ""
-            }`}
-            title={t("reader.align_left", "Align Left")}
-          >
-            <AlignLeft className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">
-              {t("reader.align_left_short", "Left")}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTextAlign?.("center")}
-            className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight cursor-pointer ${
-              textAlign === "center" ? "reader-segment-btn-active" : ""
-            }`}
-            title={t("reader.align_center", "Align Center")}
-          >
-            <AlignCenter className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">
-              {t("reader.align_center_short", "Center")}
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTextAlign?.("right")}
-            className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight cursor-pointer ${
-              textAlign === "right" ? "reader-segment-btn-active" : ""
-            }`}
-            title={t("reader.align_right", "Align Right")}
-          >
-            <AlignRight className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">
-              {t("reader.align_right_short", "Right")}
-            </span>
-          </button>
+          {(
+            [
+              {
+                value: "original" as const,
+                icon: <BookText className="w-3.5 h-3.5" />,
+                label: t("reader.align_original_short", "Original"),
+                title: t("reader.align_original", "Publisher Default"),
+              },
+              {
+                value: "left" as const,
+                icon: <AlignLeft className="w-3.5 h-3.5" />,
+                label: t("reader.align_left_short", "Left"),
+                title: t("reader.align_left", "Align Left"),
+              },
+              {
+                value: "center" as const,
+                icon: <AlignCenter className="w-3.5 h-3.5" />,
+                label: t("reader.align_center_short", "Center"),
+                title: t("reader.align_center", "Align Center"),
+              },
+              {
+                value: "right" as const,
+                icon: <AlignRight className="w-3.5 h-3.5" />,
+                label: t("reader.align_right_short", "Right"),
+                title: t("reader.align_right", "Align Right"),
+              },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => setTextAlign?.(opt.value)}
+              className={`${SEGMENT_BTN_CLASS} gap-1 cursor-pointer ${
+                textAlign === opt.value ? "reader-segment-btn-active" : ""
+              }`}
+              title={opt.title}
+            >
+              {opt.icon}
+              <span className="hidden sm:inline">{opt.label}</span>
+            </button>
+          ))}
         </div>
       </div>
 
@@ -892,8 +859,9 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
         </div>
         <div className="grid grid-cols-3 gap-1">
           <button
+            type="button"
             onClick={() => setReadingMode("scroll")}
-            className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
+            className={`${SEGMENT_BTN_CLASS} ${
               effectiveReadingMode === "scroll"
                 ? "reader-segment-btn-active"
                 : ""
@@ -902,8 +870,9 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
             {t("reader.mode_scroll", "Scroll")}
           </button>
           <button
+            type="button"
             onClick={() => setReadingMode("single")}
-            className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
+            className={`${SEGMENT_BTN_CLASS} ${
               effectiveReadingMode === "single"
                 ? "reader-segment-btn-active"
                 : ""
@@ -912,6 +881,7 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
             {t("reader.mode_single", "Single Page")}
           </button>
           <button
+            type="button"
             disabled={!canUseDoubleMode}
             onClick={() => setReadingMode("double")}
             title={
@@ -919,7 +889,7 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
                 ? t("reader.double_page_unavailable")
                 : undefined
             }
-            className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
+            className={`${SEGMENT_BTN_CLASS} ${
               effectiveReadingMode === "double"
                 ? "reader-segment-btn-active"
                 : ""
@@ -930,93 +900,20 @@ export const ReaderSettingsPanel: React.FC<ReaderSettingsPanelProps> = ({
         </div>
       </div>
 
-      {/* Reading Direction (Only for paged modes: single & double) */}
-      {(effectiveReadingMode === "single" ||
-        effectiveReadingMode === "double") && (
-        <div className="mt-4 border-t border-current/10 pt-4">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-sm font-medium opacity-80">
-              {t("reader.direction", "Reading Direction")}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-1">
-            <button
-              onClick={() => setReadingDirection("ltr")}
-              className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                readingDirection === "ltr" ? "reader-segment-btn-active" : ""
-              }`}
-            >
-              {t("reader.direction_ltr", "Left to right")}
-            </button>
-            <button
-              onClick={() => setReadingDirection("rtl")}
-              className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                readingDirection === "rtl" ? "reader-segment-btn-active" : ""
-              }`}
-            >
-              {t("reader.direction_rtl", "Right to left")}
-            </button>
-          </div>
-        </div>
+      {isPagedMode && (
+        <PagedNavigationControls
+          t={t}
+          readingDirection={readingDirection}
+          pageFit={pageFit}
+          pageAnimation={pageAnimation}
+          showPageFit={false}
+          setReadingDirection={setReadingDirection}
+          setPageFit={setPageFit}
+          setPageAnimation={setPageAnimation}
+        />
       )}
 
-      {/* Page Animation */}
-      {(effectiveReadingMode === "single" ||
-        effectiveReadingMode === "double") && (
-        <div className="mt-4 border-t border-current/10 pt-4">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-sm font-medium opacity-80">
-              {t("reader.page_animation", "Page Animation")}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-1">
-            <button
-              onClick={() => setPageAnimation("eink")}
-              className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                pageAnimation === "eink" ? "reader-segment-btn-active" : ""
-              }`}
-            >
-              {t("reader.animation_eink", "E-Ink Flash")}
-            </button>
-            <button
-              onClick={() => setPageAnimation("none")}
-              className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                pageAnimation === "none" ? "reader-segment-btn-active" : ""
-              }`}
-            >
-              {t("reader.animation_none", "Instant / None")}
-            </button>
-            <button
-              onClick={() => setPageAnimation("fade")}
-              className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                pageAnimation === "fade" ? "reader-segment-btn-active" : ""
-              }`}
-            >
-              {t("reader.animation_fade", "Fade")}
-            </button>
-            <button
-              onClick={() => setPageAnimation("slide")}
-              className={`reader-segment-btn btn h-auto min-h-7.5 flex items-center justify-center rounded-lg px-1 py-1.5 text-center text-[11px] leading-tight ${
-                pageAnimation === "slide" ? "reader-segment-btn-active" : ""
-              }`}
-            >
-              {t("reader.animation_slide", "Slide")}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Reset */}
-      <div className="mt-5 border-t border-current/10 pt-4">
-        <button
-          type="button"
-          onClick={resetSettings}
-          className="reader-outline-btn btn btn-sm w-full animate-none gap-2 rounded-xl"
-        >
-          <RotateCcw className="h-4 w-4" />
-          {t("reader.reset_settings", "Reset settings")}
-        </button>
-      </div>
+      {resetSection}
     </div>
   );
 };

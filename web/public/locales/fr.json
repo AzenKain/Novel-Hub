@@ -1310,7 +1310,23 @@
       "cell_empty": "(Vide)",
       "series_fallback": "Série {{index}}",
       "close_charts": "Fermer le panneau",
-      "tables_heading": "Tableaux"
+      "tables_heading": "Tableaux",
+      "filter_menu": "Filtrer {{col}}",
+      "filter_sort_az": "Trier de A à Z",
+      "filter_sort_za": "Trier de Z à A",
+      "filter_clear_col": "Effacer le filtre de « {{col}} »",
+      "filter_clear_all": "Effacer les filtres",
+      "filter_search_placeholder": "Rechercher",
+      "filter_select_all": "(Tout sélectionner)",
+      "filter_select_all_search": "(Sélectionner tous les résultats)",
+      "filter_blanks": "(Vides)",
+      "filter_apply": "OK",
+      "filter_cancel": "Annuler",
+      "filter_active_summary": "Filtre actif : {{visible}} sur {{total}} lignes",
+      "filter_no_matches": "Aucune valeur correspondante",
+      "drag_to_move": "Glisser pour déplacer",
+      "resize_object": "Glisser le coin pour redimensionner",
+      "reset_object_position": "Réinitialiser la position"
     }
   },
   "analytics": {

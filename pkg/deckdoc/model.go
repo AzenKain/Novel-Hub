@@ -159,6 +159,7 @@ type TextLevelProps struct {
 	Align           string
 	BulletType      string // "none" | "char" | "auto"
 	BulletChar      string
+	BulletFont      string
 	AutoNumType     string
 	AutoNumStart    int
 	BulletColor     string
@@ -175,6 +176,7 @@ type TextLevelProps struct {
 	Strike          *bool
 	Caps            string
 	Color           string
+	subLevels       [9]*TextLevelProps
 }
 
 // TextListStyle holds level-0..8 defaults (9 levels per ECMA-376 DrawingML).
@@ -218,6 +220,7 @@ type Theme struct {
 	fillTemplates   []themeFillTemplate `json:"-"`
 	lineTemplates   []themeLineTemplate `json:"-"`
 	bgFillTemplates []themeFillTemplate `json:"-"`
+	effectTemplates []*Shadow           `json:"-"`
 	DefaultText     *TextListStyle      `json:"-"`
 	TitleStyle      *TextListStyle      `json:"-"`
 	BodyStyle       *TextListStyle      `json:"-"`
@@ -296,7 +299,11 @@ type Table struct {
 	ColWidthsPt []float64  `json:"col_widths_pt"`
 	Rows        []TableRow `json:"rows"`
 	HeaderRow   bool       `json:"header_row,omitempty"`
+	LastRow     bool       `json:"last_row,omitempty"`
+	FirstCol    bool       `json:"first_col,omitempty"`
+	LastCol     bool       `json:"last_col,omitempty"`
 	BandedRows  bool       `json:"banded_rows,omitempty"`
+	BandedCols  bool       `json:"banded_cols,omitempty"`
 }
 
 // ChartSeries represents a single data series inside a native chart.
@@ -310,11 +317,14 @@ type ChartSeries struct {
 
 // Chart represents an extracted native presentation chart.
 type Chart struct {
-	ChartType  string        `json:"chart_type"` // "col" | "bar" | "line" | "pie" | "doughnut" | "area" | "scatter"
-	Title      string        `json:"title,omitempty"`
-	Categories []string      `json:"categories,omitempty"`
-	Series     []ChartSeries `json:"series"`
-	ShowLegend bool          `json:"show_legend,omitempty"`
+	ChartType       string        `json:"chart_type"` // "col" | "bar" | "line" | "pie" | "doughnut" | "area" | "scatter" | "radar"
+	Grouping        string        `json:"grouping,omitempty"`
+	Title           string        `json:"title,omitempty"`
+	Categories      []string      `json:"categories,omitempty"`
+	Series          []ChartSeries `json:"series"`
+	ShowLegend      bool          `json:"show_legend,omitempty"`
+	HoleSizePct     int           `json:"hole_size_pct,omitempty"`
+	FirstSliceAngle int           `json:"first_slice_angle,omitempty"`
 }
 
 // ElementKind classifies rendered slide elements.

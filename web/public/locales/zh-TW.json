@@ -1310,7 +1310,23 @@
       "cell_empty": "(空白)",
       "series_fallback": "數列 {{index}}",
       "close_charts": "關閉面板",
-      "tables_heading": "表格"
+      "tables_heading": "表格",
+      "filter_menu": "篩選 {{col}}",
+      "filter_sort_az": "遞增排序 (A 到 Z)",
+      "filter_sort_za": "遞減排序 (Z 到 A)",
+      "filter_clear_col": "從「{{col}}」清除篩選",
+      "filter_clear_all": "清除篩選",
+      "filter_search_placeholder": "搜尋",
+      "filter_select_all": "(全選)",
+      "filter_select_all_search": "(全選搜尋結果)",
+      "filter_blanks": "(空白)",
+      "filter_apply": "確定",
+      "filter_cancel": "取消",
+      "filter_active_summary": "篩選已啟用：{{visible}} / {{total}} 列",
+      "filter_no_matches": "沒有相符的值",
+      "drag_to_move": "拖曳以移動",
+      "resize_object": "拖曳角落以調整大小",
+      "reset_object_position": "重設位置"
     }
   },
   "analytics": {

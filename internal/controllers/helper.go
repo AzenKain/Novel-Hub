@@ -58,16 +58,18 @@ func getUserIdFromLocals(ctx fiber.Ctx) (string, bool) {
 }
 
 // SendLocalFile avoids fasthttp v1.80+ rejecting Windows drive-letter colons ("C:/...")
-// when Fiber's SendFile uses osFS with an empty root.
+// when Fiber's SendFile uses osFS with an empty root, and disables Fiber's 10s inactive
+// file-handle cache by default so Windows can delete files immediately after serving.
 func SendLocalFile(c fiber.Ctx, filePath string, config ...fiber.SendFile) error {
-	if filePath == "" {
-		return c.SendFile(filePath, config...)
-	}
 	var cfg fiber.SendFile
 	if len(config) > 0 {
 		cfg = config[0]
 	}
-	if cfg.FS == nil {
+	// Negative CacheDuration sets SkipCache in Fiber v3, closing OS file handles on response finish.
+	if cfg.CacheDuration == 0 {
+		cfg.CacheDuration = -time.Second
+	}
+	if filePath != "" && cfg.FS == nil {
 		if absPath, err := filepath.Abs(filePath); err == nil {
 			if vol := filepath.VolumeName(absPath); vol != "" {
 				root := vol + string(filepath.Separator)
@@ -80,7 +82,7 @@ func SendLocalFile(c fiber.Ctx, filePath string, config ...fiber.SendFile) error
 			}
 		}
 	}
-	return c.SendFile(filePath, config...)
+	return c.SendFile(filePath, cfg)
 }
 
 func downloadLocalFile(c fiber.Ctx, filePath string, filename ...string) error {

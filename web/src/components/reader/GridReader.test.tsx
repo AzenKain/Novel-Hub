@@ -522,4 +522,445 @@ describe("GridReader", () => {
     });
     expect(container.querySelector('[data-testid="grid-name-box"]')?.textContent).toBe("B2");
   });
+
+  it("renders frozen-row merged banners across full column span instead of squishing into column A", () => {
+    const wb = buildSampleWorkbook(false);
+    const sheet = wb.sheet!;
+    sheet.max_row = 5;
+    sheet.max_col = 5;
+    sheet.freeze = { rows: 3 };
+    sheet.merges = [
+      { r1: 0, c1: 0, r2: 0, c2: 4 },
+      { r1: 1, c1: 0, r2: 1, c2: 4 },
+    ];
+    sheet.rows = [
+      {
+        r: 0,
+        cells: [{ c: 0, t: "string", d: "CHI TIẾT CHI PHÍ — TỜ 2", s: 1 }],
+      },
+      {
+        r: 1,
+        cells: [{ c: 0, t: "string", d: "Đơn vị gốc trên giấy: nghìn VNĐ" }],
+      },
+      {
+        r: 2,
+        cells: [
+          { c: 0, t: "string", d: "STT", s: 1 },
+          { c: 1, t: "string", d: "Hạng mục chi phí", s: 1 },
+          { c: 2, t: "string", d: "Số tiền", s: 1 },
+          { c: 3, t: "string", d: "Thành tiền", s: 1 },
+          { c: 4, t: "string", d: "Ghi chú", s: 1 },
+        ],
+      },
+      {
+        r: 3,
+        cells: [
+          { c: 0, t: "number", d: "1", n: 1 },
+          { c: 1, t: "string", d: "Thịt xay" },
+          { c: 2, t: "number", d: "350", n: 350 },
+          { c: 3, t: "number", d: "350,000", n: 350000 },
+        ],
+      },
+    ];
+    mockGridState.data = wb;
+
+    act(() => {
+      root.render(<GridReader bookId="b1" title="Chi Phí" theme="dark" />);
+    });
+
+    const a1 = container.querySelector('[data-cell-addr="A1"]') as HTMLElement | null;
+    const a2 = container.querySelector('[data-cell-addr="A2"]') as HTMLElement | null;
+    expect(a1).not.toBeNull();
+    expect(a2).not.toBeNull();
+    // 5 columns * 96px default_col_width_px = 480px
+    expect(a1?.style.width).toBe("480px");
+    expect(a2?.style.width).toBe("480px");
+    expect(a1?.textContent).toContain("CHI TIẾT CHI PHÍ — TỜ 2");
+
+    for (const addr of ["B1", "C1", "D1", "E1", "B2", "C2", "D2", "E2"]) {
+      expect(container.querySelector(`[data-cell-addr="${addr}"]`)).toBeNull();
+    }
+  });
+
+  it("renders conditional data bars, conditional background color, and respects showValue=false and formula toggle", () => {
+    const wb = buildSampleWorkbook(false);
+    const sheet = wb.sheet!;
+    sheet.rows = [
+      {
+        r: 0,
+        cells: [
+          {
+            c: 0,
+            t: "number",
+            d: "350,000",
+            n: 350000,
+            f: 'IF(ISNUMBER(C4), C4*1000, "")',
+            db: { p: 0.5, c: "#7BA7BC" },
+          },
+          {
+            c: 1,
+            t: "number",
+            d: "100",
+            n: 100,
+            db: { p: 0.8, c: "#638EC6", v: false },
+          },
+          {
+            c: 2,
+            t: "number",
+            d: "900",
+            n: 900,
+            bg: "#63BE7B",
+          },
+        ],
+      },
+    ];
+    mockGridState.data = wb;
+
+    act(() => {
+      root.render(<GridReader bookId="b1" title="DataBars" theme="light" />);
+    });
+
+    const a1 = container.querySelector('[data-cell-addr="A1"]') as HTMLElement;
+    const barA1 = a1.querySelector('[data-testid="grid-cell-databar"]') as HTMLElement | null;
+    expect(barA1).not.toBeNull();
+    expect(barA1?.style.width).toBe("calc(50% - 4px)");
+    expect(a1.textContent).toContain("350,000");
+
+    // showValue=false hides cell text while still painting the bar
+    const b1 = container.querySelector('[data-cell-addr="B1"]') as HTMLElement;
+    expect(b1.querySelector('[data-testid="grid-cell-databar"]')).not.toBeNull();
+    expect(b1.textContent?.trim()).toBe("");
+
+    // Conditional background colorScale hex applies
+    const c1 = container.querySelector('[data-cell-addr="C1"]') as HTMLElement;
+    expect(c1.style.backgroundColor).toBe("rgb(99, 190, 123)");
+
+    // Toggling Formulas mode hides data bars and shows formula text
+    const fmlBtn = container.querySelector('button[title="Show formulas"]') as HTMLButtonElement;
+    act(() => {
+      fmlBtn.click();
+    });
+    expect(a1.querySelector('[data-testid="grid-cell-databar"]')).toBeNull();
+    expect(a1.textContent).toContain('=IF(ISNUMBER(C4), C4*1000, "")');
+  });
+
+  it("renders floating charts on GridCanvas, preserves empty gap rows, allows right overflow, and lifts dark-mode ink", () => {
+    const wb = buildSampleWorkbook(false);
+    wb.styles = [
+      { font_name: "Calibri" },
+      { bold: true, font_color: "#2F4858", font_size: 11 },
+    ];
+    const sheet = wb.sheet!;
+    sheet.max_row = 6;
+    sheet.max_col = 4;
+    // Intentionally sparse rows: r=0 and r=3 present, r=1 and r=2 omitted
+    sheet.rows = [
+      {
+        r: 0,
+        cells: [
+          {
+            c: 0,
+            t: "string",
+            d: "1. TỔNG HỢP CHI PHÍ RẤT DÀI KHÔNG BỊ CẮT CỤT",
+            s: 1,
+          },
+        ],
+      },
+      {
+        r: 3,
+        cells: [{ c: 0, t: "string", d: "After Gap", s: 0 }],
+      },
+    ];
+    sheet.charts = [
+      {
+        title: "Top 10 khoản chi",
+        kind: "bar",
+        categories: ["Item A", "Item B"],
+        series: [{ name: "Chi phí", values: [300, 600], color: "#2F5597" }],
+        anchor_row: 4,
+        width_px: 420,
+        height_px: 240,
+      },
+      {
+        title: "Tỷ trọng",
+        kind: "pie",
+        categories: ["Tờ 1", "Tờ 2"],
+        series: [{ name: "Tỷ trọng", values: [25, 75] }],
+        anchor_row: 4,
+        anchor_col: 2,
+        width_px: 300,
+        height_px: 240,
+      },
+    ];
+    mockGridState.data = wb;
+
+    act(() => {
+      root.render(<GridReader bookId="b1" title="Chart Sheet" theme="dark" />);
+    });
+
+    // 1. Both floating charts paint directly inside the GridCanvas body overlay (even with omitted anchor_col=0)
+    const canvasCharts = container.querySelectorAll('[data-testid="grid-canvas-chart"]');
+    expect(canvasCharts).toHaveLength(2);
+    expect(canvasCharts[0]?.textContent).toContain("Top 10 khoản chi");
+    expect(canvasCharts[1]?.textContent).toContain("Tỷ trọng");
+
+    // 2. Empty gap rows (r=1, r=2) are materialized contiguously so row indices 2 & 3 exist
+    const rows = container.querySelectorAll('[role="row"]');
+    expect(rows.length).toBeGreaterThanOrEqual(6);
+
+    // 3. Unmerged heading in A1 allows horizontal overflow across empty adjacent cells
+    const a1 = container.querySelector('[data-cell-addr="A1"]') as HTMLElement;
+    expect(a1.className).toContain("overflow-visible");
+
+    // 4. Dark-theme lifts dark #2F4858 font color on unfilled cell to readable contrast
+    const color = a1.style.color.toLowerCase();
+    expect(color).not.toBe("rgb(47, 72, 88)");
+    expect(color).not.toBe("#2f4858");
+    expect(color).not.toBe("");
+  });
+
+  it("opens interactive AutoFilter dropdown menu, filters values, sorts within range, and clears filters", () => {
+    const wb = buildSampleWorkbook();
+    wb.sheets = [
+      { index: 0, name: "Tờ 2", visibility: "visible", max_row: 6, max_col: 3 },
+    ];
+    const sheet = wb.sheet!;
+    sheet.name = "Tờ 2";
+    sheet.max_row = 6;
+    sheet.max_col = 3;
+    sheet.total_rows = 6;
+    sheet.freeze = undefined;
+    sheet.auto_filter = "A2:C5";
+    sheet.merges = [{ r1: 0, c1: 0, r2: 0, c2: 2 }];
+    sheet.rows = [
+      { r: 0, cells: [{ c: 0, t: "string", d: "CHI TIẾT CHI PHÍ — TỜ 2" }] },
+      {
+        r: 1,
+        cells: [
+          { c: 0, t: "string", d: "STT" },
+          { c: 1, t: "string", d: "Hạng mục chi phí" },
+          { c: 2, t: "string", d: "Số tiền" },
+        ],
+      },
+      {
+        r: 2,
+        cells: [
+          { c: 0, t: "number", n: 1, d: "1" },
+          { c: 1, t: "string", d: "Thịt bò" },
+          { c: 2, t: "number", n: 500, d: "500" },
+        ],
+      },
+      {
+        r: 3,
+        cells: [
+          { c: 0, t: "number", n: 2, d: "2" },
+          { c: 1, t: "string", d: "Rau muống" },
+          { c: 2, t: "number", n: 100, d: "100" },
+        ],
+      },
+      {
+        r: 4,
+        cells: [
+          { c: 0, t: "number", n: 3, d: "3" },
+          { c: 1, t: "string", d: "Gạo nếp" },
+          { c: 2, t: "number", n: 300, d: "300" },
+        ],
+      },
+      {
+        r: 5,
+        cells: [
+          { c: 0, t: "string", d: "TỔNG CỘNG" },
+          { c: 2, t: "number", n: 900, d: "900" },
+        ],
+      },
+    ];
+    mockGridState.data = wb;
+
+    act(() => {
+      root.render(<GridReader bookId="b1" title="Expenses" theme="dark" />);
+    });
+
+    const filterBtns = container.querySelectorAll(
+      '[data-testid="grid-autofilter-btn"]',
+    );
+    expect(filterBtns).toHaveLength(3);
+
+    const itemColBtn = container.querySelector(
+      '[data-testid="grid-autofilter-btn"][data-col="1"]',
+    ) as HTMLButtonElement;
+    expect(itemColBtn).toBeTruthy();
+
+    act(() => {
+      itemColBtn.click();
+    });
+
+    const menu = document.body.querySelector(
+      '[data-testid="grid-autofilter-menu"]',
+    ) as HTMLElement;
+    expect(menu).toBeTruthy();
+    expect(menu.textContent).toContain("Thịt bò");
+    expect(menu.textContent).toContain("Rau muống");
+    expect(menu.textContent).toContain("Gạo nếp");
+
+    // Uncheck "Rau muống"
+    const labels = Array.from(menu.querySelectorAll("label"));
+    const rauLabel = labels.find((el) => el.textContent?.includes("Rau muống"));
+    const rauCheckbox = rauLabel?.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement;
+    expect(rauCheckbox).toBeTruthy();
+
+    act(() => {
+      rauCheckbox.click();
+    });
+
+    const applyBtn = menu.querySelector(
+      '[data-testid="grid-autofilter-apply"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      applyBtn.click();
+    });
+
+    // Menu closed, filtered bar shown, "Rau muống" hidden while Title & Total remain
+    expect(
+      document.body.querySelector('[data-testid="grid-autofilter-menu"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="grid-filter-bar"]')?.textContent,
+    ).toContain("Filter active: 2 of 3 rows");
+    expect(container.textContent).not.toContain("Rau muống");
+    expect(container.textContent).toContain("Thịt bò");
+    expect(container.textContent).toContain("Gạo nếp");
+    expect(container.textContent).toContain("TỔNG CỘNG");
+
+    // Reopen and sort A to Z inside AutoFilter range (Gạo nếp should come before Thịt bò; TỔNG CỘNG stays last)
+    const reopenedBtn = container.querySelector(
+      '[data-testid="grid-autofilter-btn"][data-col="1"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      reopenedBtn.click();
+    });
+    const menu2 = document.body.querySelector(
+      '[data-testid="grid-autofilter-menu"]',
+    ) as HTMLElement;
+    const sortAzBtn = Array.from(menu2.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Sort A to Z"),
+    ) as HTMLButtonElement;
+    act(() => {
+      sortAzBtn.click();
+    });
+
+    const bodyRowsAfterSort = Array.from(
+      container.querySelectorAll('[role="row"]'),
+    );
+    const bodyTexts = bodyRowsAfterSort.map((r) => r.textContent || "");
+    const gaoIdx = bodyTexts.findIndex((txt) => txt.includes("Gạo nếp"));
+    const thitIdx = bodyTexts.findIndex((txt) => txt.includes("Thịt bò"));
+    const totalIdx = bodyTexts.findIndex((txt) => txt.includes("TỔNG CỘNG"));
+    expect(gaoIdx).toBeGreaterThan(-1);
+    expect(thitIdx).toBeGreaterThan(gaoIdx);
+    expect(totalIdx).toBeGreaterThan(thitIdx);
+
+    // Clear all filters brings back "Rau muống"
+    const clearAllBtn = container.querySelector(
+      '[data-testid="grid-clear-all-filters"]',
+    ) as HTMLButtonElement;
+    act(() => {
+      clearAllBtn.click();
+    });
+    expect(container.textContent).toContain("Rau muống");
+    expect(container.querySelector('[data-testid="grid-filter-bar"]')).toBeNull();
+  });
+
+  it("allows dragging, resizing, and resetting floating charts on the sheet canvas", () => {
+    const wb = buildSampleWorkbook();
+    wb.sheet!.charts = [
+      {
+        title: "Bar Chart",
+        kind: "bar",
+        categories: ["A", "B"],
+        series: [{ name: "S1", values: [10, 20] }],
+        anchor_row: 2,
+        anchor_col: 0,
+        width_px: 320,
+        height_px: 200,
+      },
+    ];
+    mockGridState.data = wb;
+
+    act(() => {
+      root.render(<GridReader bookId="b1" title="Drag Chart" theme="dark" />);
+    });
+
+    const chartEl = container.querySelector(
+      '[data-testid="grid-canvas-chart"]',
+    ) as HTMLElement;
+    expect(chartEl).toBeTruthy();
+    const initialLeft = parseFloat(chartEl.style.left);
+    const initialTop = parseFloat(chartEl.style.top);
+    const initialWidth = parseFloat(chartEl.style.width);
+    const initialHeight = parseFloat(chartEl.style.height);
+
+    const makePtr = (type: string, x: number, y: number) => {
+      const Ctor =
+        typeof PointerEvent !== "undefined" ? PointerEvent : MouseEvent;
+      return new Ctor(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: x,
+        clientY: y,
+      });
+    };
+
+    // Drag chart +60px right, +40px down
+    act(() => {
+      chartEl.dispatchEvent(makePtr("pointerdown", 100, 100));
+    });
+    act(() => {
+      window.dispatchEvent(makePtr("pointermove", 160, 140));
+    });
+    act(() => {
+      window.dispatchEvent(makePtr("pointerup", 160, 140));
+    });
+
+    expect(parseFloat(chartEl.style.left)).toBe(initialLeft + 60);
+    expect(parseFloat(chartEl.style.top)).toBe(initialTop + 40);
+
+    // Resize handle +50px width, +30px height
+    const resizeHandle = chartEl.querySelector(
+      '[data-testid="grid-object-resize-handle"]',
+    ) as HTMLElement;
+    expect(resizeHandle).toBeTruthy();
+
+    act(() => {
+      resizeHandle.dispatchEvent(makePtr("pointerdown", 300, 300));
+    });
+    act(() => {
+      window.dispatchEvent(makePtr("pointermove", 350, 330));
+    });
+    act(() => {
+      window.dispatchEvent(makePtr("pointerup", 350, 330));
+    });
+
+    expect(parseFloat(chartEl.style.width)).toBe(initialWidth + 50);
+    expect(parseFloat(chartEl.style.height)).toBe(initialHeight + 30);
+
+    // Reset button restores original coordinates and size
+    const resetBtn = chartEl.querySelector(
+      '[data-testid="grid-object-reset-btn"]',
+    ) as HTMLButtonElement;
+    expect(resetBtn).toBeTruthy();
+    act(() => {
+      resetBtn.click();
+    });
+
+    expect(parseFloat(chartEl.style.left)).toBe(initialLeft);
+    expect(parseFloat(chartEl.style.top)).toBe(initialTop);
+    expect(parseFloat(chartEl.style.width)).toBe(initialWidth);
+    expect(parseFloat(chartEl.style.height)).toBe(initialHeight);
+    expect(
+      chartEl.querySelector('[data-testid="grid-object-reset-btn"]'),
+    ).toBeNull();
+  });
 });

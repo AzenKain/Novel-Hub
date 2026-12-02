@@ -101,6 +101,33 @@ function strokeDashArray(dash?: string, w = 1): string | undefined {
   }
 }
 
+function renderArrowMarkerShape(kind: string, color: string, isHead: boolean) {
+  switch (kind) {
+    case "oval":
+      return <circle cx="4" cy="4" r="3" fill={color} />;
+    case "diamond":
+      return <path d="M 4 0.5 L 7.5 4 L 4 7.5 L 0.5 4 Z" fill={color} />;
+    case "open":
+      return isHead ? (
+        <path d="M 7 1 L 1 4 L 7 7" fill="none" stroke={color} strokeWidth="1.4" />
+      ) : (
+        <path d="M 1 1 L 7 4 L 1 7" fill="none" stroke={color} strokeWidth="1.4" />
+      );
+    case "stealth":
+      return isHead ? (
+        <path d="M 8 0.5 L 0 4 L 8 7.5 L 5.8 4 Z" fill={color} />
+      ) : (
+        <path d="M 0 0.5 L 8 4 L 0 7.5 L 2.2 4 Z" fill={color} />
+      );
+    default:
+      return isHead ? (
+        <path d="M 8 0 L 0 4 L 8 8 Z" fill={color} />
+      ) : (
+        <path d="M 0 0 L 8 4 L 0 8 Z" fill={color} />
+      );
+  }
+}
+
 function borderCss(stroke?: DeckStroke): string | undefined {
   if (!stroke) return undefined;
   if (stroke.color === "none" || stroke.width_pt === 0 || (stroke.opacity ?? 1) <= 0) {
@@ -334,7 +361,7 @@ const TextBodyView: React.FC<{ body: DeckTextBody; interactive: boolean }> = ({
   );
 };
 
-export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
+const DeckSlideCanvasInner: React.FC<DeckSlideCanvasProps> = ({
   slide,
   slideWidthPt,
   slideHeightPt,
@@ -509,20 +536,12 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
                         rowSpan={cell.row_span && cell.row_span > 1 ? cell.row_span : undefined}
                         style={{
                           ...cellBg,
-                          borderTop:
-                            borderCss(cell.border_top) ||
-                            "1px solid rgba(100,116,139,0.35)",
-                          borderRight:
-                            borderCss(cell.border_right) ||
-                            "1px solid rgba(100,116,139,0.35)",
-                          borderBottom:
-                            borderCss(cell.border_bottom) ||
-                            "1px solid rgba(100,116,139,0.35)",
-                          borderLeft:
-                            borderCss(cell.border_left) ||
-                            "1px solid rgba(100,116,139,0.35)",
+                          borderTop: borderCss(cell.border_top),
+                          borderRight: borderCss(cell.border_right),
+                          borderBottom: borderCss(cell.border_bottom),
+                          borderLeft: borderCss(cell.border_left),
                           verticalAlign: cell.vert_align || "middle",
-                          padding: "2px 4px",
+                          padding: cell.text ? 0 : "2px 4px",
                         }}
                       >
                         {cell.text && (
@@ -578,6 +597,10 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
           : "none";
     const strokeW =
       el.stroke?.width_pt ?? (el.kind === "connector" ? 1.5 : 0);
+    const vbW = el.view_box_w || ew;
+    const vbH = el.view_box_h || eh;
+    const vbScale = ew > 0 && vbW > 0 ? vbW / ew : 1;
+    const scaledStrokeW = strokeW * vbScale;
     const linCoords = linearGradientCoords(el.fill?.angle_deg);
 
     return (
@@ -585,7 +608,7 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
         {el.svg_path &&
           (el.fill || el.stroke || el.kind === "connector") && (
             <svg
-              viewBox={`0 0 ${el.view_box_w || ew} ${el.view_box_h || eh}`}
+              viewBox={`0 0 ${vbW} ${vbH}`}
               className="absolute inset-0 w-full h-full overflow-visible pointer-events-none"
               preserveAspectRatio="none"
               style={{
@@ -644,11 +667,11 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
                     id={headMarkerId}
                     markerWidth="8"
                     markerHeight="8"
-                    refX="2"
+                    refX={el.stroke.head_arrow === "oval" || el.stroke.head_arrow === "diamond" ? "4" : "2"}
                     refY="4"
                     orient="auto"
                   >
-                    <path d="M 8 0 L 0 4 L 8 8 Z" fill={strokeColor} />
+                    {renderArrowMarkerShape(el.stroke.head_arrow, strokeColor, true)}
                   </marker>
                 )}
                 {el.stroke?.tail_arrow && (
@@ -656,11 +679,11 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
                     id={tailMarkerId}
                     markerWidth="8"
                     markerHeight="8"
-                    refX="6"
+                    refX={el.stroke.tail_arrow === "oval" || el.stroke.tail_arrow === "diamond" ? "4" : "6"}
                     refY="4"
                     orient="auto"
                   >
-                    <path d="M 0 0 L 8 4 L 0 8 Z" fill={strokeColor} />
+                    {renderArrowMarkerShape(el.stroke.tail_arrow, strokeColor, false)}
                   </marker>
                 )}
               </defs>
@@ -669,8 +692,8 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
                 fill={el.kind === "connector" ? "none" : svgFill}
                 fillOpacity={fillOpacity}
                 stroke={strokeColor}
-                strokeWidth={strokeW}
-                strokeDasharray={strokeDashArray(el.stroke?.dash, strokeW)}
+                strokeWidth={scaledStrokeW}
+                strokeDasharray={strokeDashArray(el.stroke?.dash, scaledStrokeW)}
                 markerStart={
                   el.stroke?.head_arrow ? `url(#${headMarkerId})` : undefined
                 }
@@ -691,7 +714,7 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
 
   return (
     <div
-      className="relative overflow-hidden shrink-0"
+      className="deck-slide-surface relative overflow-hidden shrink-0"
       style={{
         width: `${w * scale}px`,
         height: `${h * scale}px`,
@@ -711,3 +734,5 @@ export const DeckSlideCanvas: React.FC<DeckSlideCanvasProps> = ({
     </div>
   );
 };
+
+export const DeckSlideCanvas = React.memo(DeckSlideCanvasInner);

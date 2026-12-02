@@ -26,7 +26,6 @@ type CardSpec struct {
 	Title        string
 	Subtitle     string
 	SectionLabel string
-	EngineFooter string
 	BodySVG      string
 }
 
@@ -139,10 +138,6 @@ func RenderCard(spec CardSpec) []byte {
 	if sectionLabel == "" {
 		sectionLabel = "DOCUMENT PREVIEW"
 	}
-	footer := TruncateRunes(spec.EngineFooter, 42)
-	if footer == "" {
-		footer = "NovelHub Document Engine"
-	}
 
 	var titleSVG strings.Builder
 	subY := 124
@@ -175,7 +170,7 @@ func RenderCard(spec CardSpec) []byte {
       <rect x="24" y="24" width="352" height="120" rx="12"/>
     </clipPath>
     <clipPath id="%[1]s-body-clip">
-      <rect x="40" y="186" width="320" height="304"/>
+      <rect x="40" y="186" width="320" height="334"/>
     </clipPath>
   </defs>
   <rect width="400" height="560" rx="16" fill="url(#%[1]s-bg)"/>
@@ -192,7 +187,6 @@ func RenderCard(spec CardSpec) []byte {
   <g clip-path="url(#%[1]s-body-clip)">
     %[13]s
   </g>
-  <text x="200" y="512" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="11" fill="#94A3B8">%[14]s</text>
 </svg>`,
 		html.EscapeString(prefix),
 		html.EscapeString(spec.Theme.BgTop),
@@ -207,7 +201,6 @@ func RenderCard(spec CardSpec) []byte {
 		subSVG,
 		EscapeXML(sectionLabel),
 		spec.BodySVG,
-		EscapeXML(footer),
 	)
 
 	return []byte(svg)
@@ -216,23 +209,23 @@ func RenderCard(spec CardSpec) []byte {
 // RenderSkeletonBody renders a clean paper preview card with subtle placeholder bars and status text.
 func RenderSkeletonBody(accentBarColor, tintBg, tintText, label string) string {
 	var b strings.Builder
-	b.WriteString(`<rect x="44" y="194" width="312" height="284" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>`)
+	b.WriteString(`<rect x="44" y="194" width="312" height="320" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>`)
 	fmt.Fprintf(&b, `<rect x="44" y="194" width="312" height="4" rx="2" fill="%s"/>`, html.EscapeString(accentBarColor))
 	if label = SanitizeText(label); label != "" {
 		fmt.Fprintf(&b, `<rect x="60" y="216" width="280" height="28" rx="6" fill="%s"/>`, html.EscapeString(tintBg))
 		fmt.Fprintf(&b, `<text x="72" y="234" font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="700" fill="%s">%s</text>`,
 			html.EscapeString(tintText), EscapeXML(TruncateRunes(label, 34)))
 	}
-	widths := []int{268, 240, 280, 220, 260, 190}
+	widths := []int{268, 240, 280, 220, 260, 236, 190}
 	y := 264
 	for _, w := range widths {
 		fmt.Fprintf(&b, `<rect x="60" y="%d" width="%d" height="10" rx="4" fill="#E2E8F0"/>`, y, w)
-		y += 28
+		y += 30
 	}
 	return b.String()
 }
 
-// RenderDocumentPreviewBody renders clean, readable heading bands and wrapped text paragraphs inside a 312x284 paper inset.
+// RenderDocumentPreviewBody renders clean, readable heading bands and wrapped text paragraphs inside a 312x320 paper inset.
 func RenderDocumentPreviewBody(accentColor, tintBg, headingColor string, blocks []PreviewBlock, emptyLabel string) string {
 	var items strings.Builder
 	y := 214
@@ -250,7 +243,7 @@ func RenderDocumentPreviewBody(accentColor, tintBg, headingColor string, blocks 
 				continue
 			}
 			boxH := len(lines)*16 + 10
-			if y+boxH > 468 {
+			if y+boxH > 504 {
 				break
 			}
 			fmt.Fprintf(&items, `<rect x="56" y="%d" width="288" height="%d" rx="4" fill="%s"/>`,
@@ -276,7 +269,7 @@ func RenderDocumentPreviewBody(accentColor, tintBg, headingColor string, blocks 
 		}
 		drawn := 0
 		for _, line := range lines {
-			if y+13 > 466 {
+			if y+13 > 502 {
 				break
 			}
 			fmt.Fprintf(&items, `<text x="58" y="%d" font-family="system-ui,-apple-system,sans-serif" font-size="10.5" fill="%s">%s</text>`,
@@ -296,7 +289,7 @@ func RenderDocumentPreviewBody(accentColor, tintBg, headingColor string, blocks 
 	}
 
 	var out strings.Builder
-	out.WriteString(`<rect x="44" y="194" width="312" height="284" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>`)
+	out.WriteString(`<rect x="44" y="194" width="312" height="320" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>`)
 	fmt.Fprintf(&out, `<rect x="44" y="194" width="312" height="4" rx="2" fill="%s"/>`, html.EscapeString(accentColor))
 	out.WriteString(items.String())
 	return out.String()

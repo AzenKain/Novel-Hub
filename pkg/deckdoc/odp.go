@@ -65,6 +65,7 @@ type odpMasterPage struct {
 }
 
 type odpContext struct {
+	version       string
 	files         map[string]*zip.File
 	fontFaces     map[string]string
 	pageLayouts   map[string][2]float64 // layoutName -> [wPt, hPt]
@@ -94,9 +95,10 @@ func (ctx *odpContext) putStyle(st *odpStyleDef) {
 }
 
 type odpListLvl struct {
-	isNum  bool
-	bullet string
-	numFmt string
+	isNum   bool
+	bullet  string
+	numFmt  string
+	startAt int
 }
 
 // ParseODPBytes parses an ODF presentation (.odp, .otp, or flat .fodp).
@@ -287,10 +289,10 @@ func parseODPMetaXML(data []byte, meta *Metadata) {
 	}
 }
 
-func parseODFAngleToDrawingMLDeg(raw string) float64 {
+func parseODFAngleToDrawingMLDeg(raw string, version string) float64 {
 	s := strings.TrimSpace(strings.ToLower(raw))
 	if s == "" {
-		return 0
+		return 90
 	}
 	var odfDeg float64
 	switch {
@@ -304,13 +306,16 @@ func parseODFAngleToDrawingMLDeg(raw string) float64 {
 		v, _ := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(s, "rad")), 64)
 		odfDeg = v * 180.0 / math.Pi
 	default:
-		// ODF 1.1: integer tenths of a degree
+		// ODF 1.3 treats unitless numbers as degrees; pre-1.3 (or omitted) uses integer tenths of a degree.
 		v, _ := strconv.ParseFloat(s, 64)
-		odfDeg = v / 10.0
+		if version >= "1.3" {
+			odfDeg = v
+		} else {
+			odfDeg = v / 10.0
+		}
 	}
-	// ODF draw:angle is CCW from vertical-up (0 = N -> S visually top->bottom? Spec: 0deg points upward = 270deg in CW-from-East; +angle rotates CCW -> -angle CW).
-	// Convert to DrawingML CW-from-East angle:
-	dml := math.Mod(270.0-odfDeg, 360.0)
+	// ODF 0deg points downward/vertical (DrawingML 90deg) and +angle rotates CCW -> DrawingML = 90 - odfDeg.
+	dml := math.Mod(90.0-odfDeg, 360.0)
 	if dml < 0 {
 		dml += 360.0
 	}
@@ -367,6 +372,10 @@ func parseODPStylesAndMasters(data []byte, ctx *odpContext) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "document", "document-styles", "document-content":
+				if ver := xAttr(t.Attr, "version"); ver != "" && ctx.version == "" {
+					ctx.version = ver
+				}
 			case "font-face":
 				nm := xAttr(t.Attr, "name")
 				ff := strings.Trim(xAttr(t.Attr, "font-family"), `"' `)
@@ -389,7 +398,7 @@ func parseODPStylesAndMasters(data []byte, ctx *odpContext) {
 					ctx.gradients[nm] = odpGradient{
 						StartColor: "#" + normalizeHex6(xAttr(t.Attr, "start-color")),
 						EndColor:   "#" + normalizeHex6(xAttr(t.Attr, "end-color")),
-						AngleDeg:   parseODFAngleToDrawingMLDeg(xAttr(t.Attr, "angle")),
+						AngleDeg:   parseODFAngleToDrawingMLDeg(xAttr(t.Attr, "angle"), ctx.version),
 						Style:      xAttr(t.Attr, "style"),
 					}
 				}
@@ -457,6 +466,10 @@ func parseODPAutomaticStyles(data []byte, ctx *odpContext) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "document", "document-styles", "document-content":
+				if ver := xAttr(t.Attr, "version"); ver != "" && ctx.version == "" {
+					ctx.version = ver
+				}
 			case "font-face":
 				nm := xAttr(t.Attr, "name")
 				ff := strings.Trim(xAttr(t.Attr, "font-family"), `"' `)
@@ -465,6 +478,24 @@ func parseODPAutomaticStyles(data []byte, ctx *odpContext) {
 				}
 			case "automatic-styles":
 				inAuto = true
+			case "gradient":
+				nm := xAttr(t.Attr, "name")
+				if nm != "" {
+					ctx.gradients[nm] = odpGradient{
+						StartColor: "#" + normalizeHex6(xAttr(t.Attr, "start-color")),
+						EndColor:   "#" + normalizeHex6(xAttr(t.Attr, "end-color")),
+						AngleDeg:   parseODFAngleToDrawingMLDeg(xAttr(t.Attr, "angle"), ctx.version),
+						Style:      xAttr(t.Attr, "style"),
+					}
+				}
+			case "fill-image":
+				nm := xAttr(t.Attr, "name")
+				href := xAttr(t.Attr, "href")
+				if nm != "" && href != "" {
+					if ap := ctx.recordAsset(href); ap != "" {
+						ctx.fillImages[nm] = ap
+					}
+				}
 			case "style":
 				if inAuto {
 					st := parseODPStyleElement(dec, t, ctx)
@@ -823,18 +854,24 @@ func (ctx *odpContext) buildFill(st *odpStyleDef) *Fill {
 				ec = "#E5E7EB"
 			}
 			kind := "linear"
+			stops := []GradientStop{
+				{Position: 0, Color: sc, Opacity: op},
+				{Position: 1, Color: ec, Opacity: op},
+			}
 			if g.Style == "radial" || g.Style == "ellipsoid" {
 				kind = "radial"
+				// ODF radial gradients place start-color at outer boundary and end-color at center.
+				stops = []GradientStop{
+					{Position: 0, Color: ec, Opacity: op},
+					{Position: 1, Color: sc, Opacity: op},
+				}
 			}
 			return &Fill{
 				Kind:     kind,
-				Color:    sc,
+				Color:    stops[0].Color,
 				Opacity:  op,
 				AngleDeg: g.AngleDeg,
-				Stops: []GradientStop{
-					{Position: 0, Color: sc, Opacity: op},
-					{Position: 1, Color: ec, Opacity: op},
-				},
+				Stops:    stops,
 			}
 		}
 	case "bitmap":
@@ -886,7 +923,14 @@ func parseODPListStyle(dec *xml.Decoder, start xml.StartElement, ctx *odpContext
 			case "list-level-style-number":
 				lv, _ := strconv.Atoi(xAttr(t.Attr, "level"))
 				nf := xAttr(t.Attr, "num-format")
-				lvls[max0(lv-1)] = odpListLvl{isNum: true, numFmt: nf}
+				sv, _ := strconv.Atoi(xAttr(t.Attr, "start-value"))
+				if sv <= 0 {
+					sv = 1
+				}
+				lvls[max0(lv-1)] = odpListLvl{isNum: true, numFmt: nf, startAt: sv}
+			case "list-level-style-image":
+				lv, _ := strconv.Atoi(xAttr(t.Attr, "level"))
+				lvls[max0(lv-1)] = odpListLvl{bullet: "•"}
 			}
 			depth++
 		case xml.EndElement:
@@ -983,7 +1027,7 @@ func parseODPPageWithNotes(dec *xml.Decoder, ctx *odpContext) ([]Element, string
 				if el, ok := parseODPCustomShape(dec, t, ctx); ok && len(elems) < MaxElementsPerSlide {
 					elems = append(elems, el)
 				}
-			case "rect", "ellipse", "circle", "line":
+			case "rect", "ellipse", "circle", "line", "connector", "path", "polygon", "polyline":
 				if el, ok := parseODPBasicShape(dec, t, ctx); ok && len(elems) < MaxElementsPerSlide {
 					elems = append(elems, el)
 				}
@@ -1030,7 +1074,7 @@ func parseODPPageChildren(dec *xml.Decoder, endTag string, ctx *odpContext, skip
 				if ok && (!skipPlaceholders || !isPh) && len(elems) < MaxElementsPerSlide {
 					elems = append(elems, el)
 				}
-			case "rect", "ellipse", "circle", "line":
+			case "rect", "ellipse", "circle", "line", "connector", "path", "polygon", "polyline":
 				el, ok := parseODPBasicShape(dec, t, ctx)
 				if ok && (!skipPlaceholders || !isPh) && len(elems) < MaxElementsPerSlide {
 					elems = append(elems, el)
@@ -1341,7 +1385,7 @@ func parseODPCustomShape(dec *xml.Decoder, start xml.StartElement, ctx *odpConte
 					el.PresetGeom = mapODPGeomType(dt)
 				}
 				skipXMLElement(dec)
-			case "p":
+			case "p", "h":
 				paras = append(paras, parseODPParagraph(dec, t, ctx, st, textStName, "", 0))
 			case "list":
 				listName := xAttr(t.Attr, "style-name")
@@ -1364,15 +1408,18 @@ func parseODPCustomShape(dec *xml.Decoder, start xml.StartElement, ctx *odpConte
 func parseODPBasicShape(dec *xml.Decoder, start xml.StartElement, ctx *odpContext) (Element, bool) {
 	x, y, w, h, rot := parseODPBoxAttrs(start.Attr)
 	var flipH, flipV bool
-	if start.Name.Local == "line" {
-		x1, _ := ParseCSSLengthPt(xAttr(start.Attr, "x1"))
-		y1, _ := ParseCSSLengthPt(xAttr(start.Attr, "y1"))
-		x2, _ := ParseCSSLengthPt(xAttr(start.Attr, "x2"))
-		y2, _ := ParseCSSLengthPt(xAttr(start.Attr, "y2"))
-		x, y = math.Min(x1, x2), math.Min(y1, y2)
-		w, h = math.Max(1, math.Abs(x2-x1)), math.Max(1, math.Abs(y2-y1))
-		flipH = x2 < x1
-		flipV = y2 < y1
+	if start.Name.Local == "line" || start.Name.Local == "connector" {
+		x1s, y1s, x2s, y2s := xAttr(start.Attr, "x1"), xAttr(start.Attr, "y1"), xAttr(start.Attr, "x2"), xAttr(start.Attr, "y2")
+		if x1s != "" || x2s != "" || y1s != "" || y2s != "" {
+			x1, _ := ParseCSSLengthPt(x1s)
+			y1, _ := ParseCSSLengthPt(y1s)
+			x2, _ := ParseCSSLengthPt(x2s)
+			y2, _ := ParseCSSLengthPt(y2s)
+			x, y = math.Min(x1, x2), math.Min(y1, y2)
+			w, h = math.Max(1, math.Abs(x2-x1)), math.Max(1, math.Abs(y2-y1))
+			flipH = x2 < x1
+			flipV = y2 < y1
+		}
 	}
 	st := ctx.resolveStyle(xAttr(start.Attr, "style-name"))
 	textStName := xAttr(start.Attr, "text-style-name")
@@ -1382,7 +1429,7 @@ func parseODPBasicShape(dec *xml.Decoder, start xml.StartElement, ctx *odpContex
 	switch start.Name.Local {
 	case "ellipse", "circle":
 		prst = "ellipse"
-	case "line":
+	case "line", "connector":
 		prst = "straightConnector1"
 		kind = ElementConnector
 	}
@@ -1397,7 +1444,7 @@ func parseODPBasicShape(dec *xml.Decoder, start xml.StartElement, ctx *odpContex
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
-			case "p":
+			case "p", "h":
 				paras = append(paras, parseODPParagraph(dec, t, ctx, st, textStName, "", 0))
 			case "list":
 				paras = append(paras, parseODPList(dec, ctx, st, textStName, xAttr(t.Attr, "style-name"), 0)...)
@@ -1521,7 +1568,7 @@ func parseODPTextBody(dec *xml.Decoder, endTag string, ctx *odpContext, boxSt *o
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
-			case "p":
+			case "p", "h":
 				paras = append(paras, parseODPParagraph(dec, t, ctx, boxSt, textStName, "", 0))
 			case "list":
 				paras = append(paras, parseODPList(dec, ctx, boxSt, textStName, xAttr(t.Attr, "style-name"), 0)...)
@@ -1552,7 +1599,7 @@ func parseODPList(dec *xml.Decoder, ctx *odpContext, boxSt *odpStyleDef, textStN
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
-			case "p":
+			case "p", "h":
 				paras = append(paras, parseODPParagraph(dec, t, ctx, boxSt, textStName, listName, level))
 			case "list":
 				subName := xAttr(t.Attr, "style-name")
@@ -1605,8 +1652,23 @@ func parseODPParagraph(dec *xml.Decoder, start xml.StartElement, ctx *odpContext
 			if lv, lok := lvMap[listLevel]; lok {
 				if lv.isNum {
 					p.BulletType = "auto"
-					p.AutoNumType = "arabicPeriod"
-					p.AutoNumStart = 1
+					switch lv.numFmt {
+					case "a":
+						p.AutoNumType = "alphaLcPeriod"
+					case "A":
+						p.AutoNumType = "alphaUcPeriod"
+					case "i":
+						p.AutoNumType = "romanLcPeriod"
+					case "I":
+						p.AutoNumType = "romanUcPeriod"
+					default:
+						p.AutoNumType = "arabicPeriod"
+					}
+					if lv.startAt > 0 {
+						p.AutoNumStart = lv.startAt
+					} else {
+						p.AutoNumStart = 1
+					}
 				} else {
 					p.BulletType = "char"
 					p.BulletChar = lv.bullet
@@ -1764,7 +1826,26 @@ func parseODPTable(dec *xml.Decoder, ctx *odpContext) *Table {
 				}
 				skipXMLElement(dec)
 			case "table-row":
-				tbl.Rows = append(tbl.Rows, parseODPTableRow(dec, t, ctx))
+				rep, _ := strconv.Atoi(xAttr(t.Attr, "number-rows-repeated"))
+				if rep <= 0 {
+					rep = 1
+				}
+				row := parseODPTableRow(dec, t, ctx)
+				rowEmpty := true
+				for _, c := range row.Cells {
+					if odpTextHasContent(c.Text) || c.Fill != nil {
+						rowEmpty = false
+						break
+					}
+				}
+				if rowEmpty && rep > 16 {
+					rep = 1
+				} else if rep > 32 {
+					rep = 32
+				}
+				for i := 0; i < rep; i++ {
+					tbl.Rows = append(tbl.Rows, row)
+				}
 			default:
 				depth++
 			}
@@ -1773,6 +1854,20 @@ func parseODPTable(dec *xml.Decoder, ctx *odpContext) *Table {
 		}
 	}
 	return tbl
+}
+
+func odpTextHasContent(tb *TextBody) bool {
+	if tb == nil {
+		return false
+	}
+	for _, p := range tb.Paragraphs {
+		for _, r := range p.Runs {
+			if strings.TrimSpace(r.Text) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func parseODPTableRow(dec *xml.Decoder, start xml.StartElement, ctx *odpContext) TableRow {
@@ -1791,6 +1886,10 @@ func parseODPTableRow(dec *xml.Decoder, start xml.StartElement, ctx *odpContext)
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "table-cell":
+				rep, _ := strconv.Atoi(xAttr(t.Attr, "number-columns-repeated"))
+				if rep <= 0 {
+					rep = 1
+				}
 				cell := TableCell{ColSpan: 1, RowSpan: 1, VertAlign: "middle"}
 				if cs, ok := xAttrInt(t.Attr, "number-columns-spanned"); ok && cs > 1 {
 					cell.ColSpan = int(cs)
@@ -1808,9 +1907,25 @@ func parseODPTableRow(dec *xml.Decoder, start xml.StartElement, ctx *odpContext)
 					cell.VertAlign = st.VertAlign
 				}
 				cell.Text = parseODPTextBody(dec, "table-cell", ctx, st, "")
-				row.Cells = append(row.Cells, cell)
+				cellEmpty := !odpTextHasContent(cell.Text) && cell.Fill == nil
+				if cellEmpty && rep > 16 {
+					rep = 1
+				} else if rep > 32 {
+					rep = 32
+				}
+				for i := 0; i < rep; i++ {
+					row.Cells = append(row.Cells, cell)
+				}
 			case "covered-table-cell":
-				row.Cells = append(row.Cells, TableCell{ColSpan: 1, RowSpan: 1, Merged: true})
+				rep, _ := strconv.Atoi(xAttr(t.Attr, "number-columns-repeated"))
+				if rep <= 0 {
+					rep = 1
+				} else if rep > 32 {
+					rep = 32
+				}
+				for i := 0; i < rep; i++ {
+					row.Cells = append(row.Cells, TableCell{ColSpan: 1, RowSpan: 1, Merged: true})
+				}
 				skipXMLElement(dec)
 			default:
 				depth++
@@ -1835,7 +1950,7 @@ func parseODPEmbeddedChart(href string, ctx *odpContext) *Chart {
 	dec := xml.NewDecoder(bytes.NewReader(raw))
 
 	// Read chart class and local data <table:table> matrix
-	var inTable, inHeaderCols bool
+	var inTable bool
 	var rows [][]string
 	var curRow []string
 	var curCell strings.Builder
@@ -1870,8 +1985,6 @@ func parseODPEmbeddedChart(href string, ctx *odpContext) *Chart {
 				seriesCount++
 			case "table":
 				inTable = true
-			case "table-header-columns":
-				inHeaderCols = true
 			case "table-row":
 				if inTable {
 					curRow = nil
@@ -1881,7 +1994,7 @@ func parseODPEmbeddedChart(href string, ctx *odpContext) *Chart {
 					curCell.Reset()
 				}
 			case "p":
-				if inTable && !inHeaderCols {
+				if inTable {
 					inP = true
 				}
 			}
@@ -1891,8 +2004,6 @@ func parseODPEmbeddedChart(href string, ctx *odpContext) *Chart {
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
-			case "table-header-columns":
-				inHeaderCols = false
 			case "p":
 				inP = false
 			case "table-cell":

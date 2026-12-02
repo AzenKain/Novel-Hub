@@ -1310,7 +1310,23 @@
       "cell_empty": "(खाली)",
       "series_fallback": "श्रृंखला {{index}}",
       "close_charts": "पैनल बंद करें",
-      "tables_heading": "तालिकाएँ"
+      "tables_heading": "तालिकाएँ",
+      "filter_menu": "{{col}} फ़िल्टर करें",
+      "filter_sort_az": "A से Z क्रमबद्ध करें",
+      "filter_sort_za": "Z से A क्रमबद्ध करें",
+      "filter_clear_col": "\"{{col}}\" से फ़िल्टर हटाएँ",
+      "filter_clear_all": "फ़िल्टर साफ़ करें",
+      "filter_search_placeholder": "खोजें",
+      "filter_select_all": "(सभी चुनें)",
+      "filter_select_all_search": "(सभी खोज परिणाम चुनें)",
+      "filter_blanks": "(रिक्त)",
+      "filter_apply": "ठीक है",
+      "filter_cancel": "रद्द करें",
+      "filter_active_summary": "फ़िल्टर सक्रिय: {{total}} में से {{visible}} पंक्तियाँ",
+      "filter_no_matches": "कोई मेल खाने वाला मान नहीं",
+      "drag_to_move": "ले जाने के लिए खींचें",
+      "resize_object": "आकार बदलने के लिए कोना खींचें",
+      "reset_object_position": "स्थिति रीसेट करें"
     }
   },
   "analytics": {

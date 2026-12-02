@@ -314,16 +314,16 @@ func (pt *docPieceTable) decodeCPRange(word []byte, cpFrom uint32, cpTo uint32) 
 	return runes, fcs, prms
 }
 
+var cp1252CtrlTable = [32]rune{
+	0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+	0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+	0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+	0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+}
+
 func decodeCP1252Byte(b byte) rune {
-	if b < 0x80 {
-		return rune(b)
-	}
-	dec := charmap.Windows1252.NewDecoder()
-	out, err := dec.Bytes([]byte{b})
-	if err == nil && len(out) > 0 {
-		for _, r := range string(out) {
-			return r
-		}
+	if b >= 0x80 && b <= 0x9F {
+		return cp1252CtrlTable[b-0x80]
 	}
 	return rune(b)
 }

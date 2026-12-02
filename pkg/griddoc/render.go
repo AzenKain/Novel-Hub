@@ -277,6 +277,41 @@ func (wb *Workbook) RenderSheetHTML(sheetIdx int, maxRows int) string {
 	return out.String()
 }
 
+// RenderSheetPlainText extracts plain cell text from a sheet for search indexing without HTML overhead.
+func (wb *Workbook) RenderSheetPlainText(sheetIdx int, maxRows int) string {
+	if wb == nil || sheetIdx < 0 || sheetIdx >= len(wb.Sheets) {
+		return ""
+	}
+	sh := wb.Sheets[sheetIdx]
+	if maxRows <= 0 {
+		maxRows = 500
+	}
+	var out strings.Builder
+	if sh.Name != "" {
+		out.WriteString(sh.Name)
+	}
+	count := 0
+	for _, r := range sh.Rows {
+		if count >= maxRows {
+			break
+		}
+		count++
+		var rowVals []string
+		for _, c := range r.Cells {
+			if t := strings.TrimSpace(c.Display); t != "" {
+				rowVals = append(rowVals, t)
+			}
+		}
+		if len(rowVals) > 0 {
+			if out.Len() > 0 {
+				out.WriteByte('\n')
+			}
+			out.WriteString(strings.Join(rowVals, " "))
+		}
+	}
+	return out.String()
+}
+
 var gridCoverTheme = defaultcover.CardTheme{
 	IDPrefix:  "gc",
 	BgTop:     "#147A40",
@@ -342,62 +377,110 @@ func (wb *Workbook) RenderCoverSVGWithTitle(fallbackTitle string) []byte {
 			}
 			if hasVisible {
 				sampled = append(sampled, r)
-				if len(sampled) >= 7 {
+				if len(sampled) >= 10 {
 					break
 				}
 			}
 		}
 		if len(sampled) == 0 && len(sh.Rows) > 0 {
-			limit := min(7, len(sh.Rows))
+			limit := min(10, len(sh.Rows))
 			sampled = sh.Rows[:limit]
 		}
 
 		y := 196
+		const rowH = 30
 		if len(sampled) > 0 {
+			visCols := pickCoverGridColumns(sh, sampled)
+			colWidths := computeCoverColWidths(sh, visCols, 312)
+			mergeMap := buildCoverRowMergeMap(sh)
+
+			// Identify the main column header row when row 0 is a wide title banner.
+			headerRowIdx := sampled[0].Index
+			if _, wideBanner := mergeMap[[2]int{sampled[0].Index, 0}]; wideBanner && len(sampled) > 1 {
+				for _, cand := range sampled[1:] {
+					nonEmpty := 0
+					for _, c := range cand.Cells {
+						if strings.TrimSpace(c.Display) != "" {
+							nonEmpty++
+						}
+					}
+					if nonEmpty >= 2 {
+						headerRowIdx = cand.Index
+						break
+					}
+				}
+			}
+
 			for ri, r := range sampled {
-				cellMap := make(map[int]string)
+				if y+rowH > 514 {
+					break
+				}
+				cellByCol := make(map[int]Cell, len(r.Cells))
 				for _, c := range r.Cells {
-					if c.Col < 3 {
-						cellMap[c.Col] = defaultcover.TruncateRunes(c.Display, 12)
+					cellByCol[c.Col] = c
+				}
+
+				// Full or multi-column merged banner cell starting at col 0
+				if endMergeCol, isMerged := mergeMap[[2]int{r.Index, 0}]; isMerged && endMergeCol >= 1 {
+					c0 := cellByCol[0]
+					bg, fg, fw := resolveCoverCellPalette(wb, c0, ri == 0, ri%2 == 1, false)
+					fmt.Fprintf(&previewRows, `<rect x="44" y="%d" width="312" height="%d" fill="%s" stroke="#E2E8F0" stroke-width="1"/>`, y, rowH, bg)
+					bannerText := defaultcover.TruncateRunes(c0.Display, 44)
+					if bannerText != "" {
+						alignAttr, textX := resolveCoverTextAlign(wb, c0, 44, 312, false)
+						fmt.Fprintf(&previewRows, `<text x="%d" y="%d"%s font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="%s" fill="%s">%s</text>`,
+							textX, y+19, alignAttr, fw, fg, defaultcover.EscapeXML(bannerText))
 					}
+					y += rowH
+					continue
 				}
-				bg := "#FFFFFF"
-				fg := "#1F2937"
-				fw := "400"
-				if ri == 0 {
-					bg = "#E6F4EA"
-					fg = "#0F5132"
-					fw = "700"
-				} else if ri%2 == 1 {
-					bg = "#F8FAFC"
+
+				isHeaderRow := r.Index == headerRowIdx
+				rowDefaultBg := "#FFFFFF"
+				if ri%2 == 1 {
+					rowDefaultBg = "#F8FAFC"
 				}
-				fmt.Fprintf(&previewRows, `<rect x="44" y="%d" width="312" height="28" fill="%s" stroke="#E2E8F0" stroke-width="1"/>`, y, bg)
-				for ci := 0; ci < 3; ci++ {
-					x := 52 + ci*104
-					if ci > 0 {
-						fmt.Fprintf(&previewRows, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#E2E8F0" stroke-width="1"/>`, 44+ci*104, y, 44+ci*104, y+28)
+				fmt.Fprintf(&previewRows, `<rect x="44" y="%d" width="312" height="%d" fill="%s" stroke="#E2E8F0" stroke-width="1"/>`, y, rowH, rowDefaultBg)
+
+				curX := 44
+				for vi, cIdx := range visCols {
+					cw := colWidths[vi]
+					cell := cellByCol[cIdx]
+					bg, fg, fw := resolveCoverCellPalette(wb, cell, isHeaderRow, ri%2 == 1, cell.Type == CellNumber)
+					if bg != rowDefaultBg {
+						fmt.Fprintf(&previewRows, `<rect x="%d" y="%d" width="%d" height="%d" fill="%s" stroke="#E2E8F0" stroke-width="0.8"/>`, curX, y, cw, rowH, bg)
 					}
-					fmt.Fprintf(&previewRows, `<text x="%d" y="%d" font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="%s" fill="%s">%s</text>`,
-						x, y+18, fw, fg, defaultcover.EscapeXML(cellMap[ci]))
+					if vi > 0 {
+						fmt.Fprintf(&previewRows, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#E2E8F0" stroke-width="1"/>`, curX, y, curX, y+rowH)
+					}
+					maxChars := max(5, (cw-10)/6)
+					txt := defaultcover.TruncateRunes(cell.Display, maxChars)
+					if txt != "" {
+						isNum := cell.Type == CellNumber || cell.Type == CellDate
+						alignAttr, textX := resolveCoverTextAlign(wb, cell, curX, cw, isNum && !isHeaderRow)
+						fmt.Fprintf(&previewRows, `<text x="%d" y="%d"%s font-family="system-ui,-apple-system,sans-serif" font-size="10.5" font-weight="%s" fill="%s">%s</text>`,
+							textX, y+19, alignAttr, fw, fg, defaultcover.EscapeXML(txt))
+					}
+					curX += cw
 				}
-				y += 28
+				y += rowH
 			}
 		} else {
-			for ri := 0; ri < 5; ri++ {
+			for ri := 0; ri < 6; ri++ {
 				bg := "#FFFFFF"
 				if ri == 0 {
 					bg = "#E6F4EA"
 				} else if ri%2 == 1 {
 					bg = "#F8FAFC"
 				}
-				fmt.Fprintf(&previewRows, `<rect x="44" y="%d" width="312" height="28" fill="%s" stroke="#E2E8F0" stroke-width="1"/>`, y, bg)
+				fmt.Fprintf(&previewRows, `<rect x="44" y="%d" width="312" height="%d" fill="%s" stroke="#E2E8F0" stroke-width="1"/>`, y, rowH, bg)
 				for ci := 1; ci < 3; ci++ {
-					fmt.Fprintf(&previewRows, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#E2E8F0" stroke-width="1"/>`, 44+ci*104, y, 44+ci*104, y+28)
+					fmt.Fprintf(&previewRows, `<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#E2E8F0" stroke-width="1"/>`, 44+ci*104, y, 44+ci*104, y+rowH)
 				}
 				if ri == 0 {
-					fmt.Fprintf(&previewRows, `<text x="52" y="%d" font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="700" fill="#0F5132">Empty worksheet</text>`, y+18)
+					fmt.Fprintf(&previewRows, `<text x="52" y="%d" font-family="system-ui,-apple-system,sans-serif" font-size="11" font-weight="700" fill="#0F5132">Empty worksheet</text>`, y+19)
 				}
-				y += 28
+				y += rowH
 			}
 		}
 	}
@@ -408,9 +491,152 @@ func (wb *Workbook) RenderCoverSVGWithTitle(fallbackTitle string) []byte {
 		Title:        title,
 		Subtitle:     sub,
 		SectionLabel: "WORKSHEET PREVIEW",
-		EngineFooter: "NovelHub GridCraft Engine",
 		BodySVG:      previewRows.String(),
 	})
+}
+
+func pickCoverGridColumns(sh Sheet, sampled []Row) []int {
+	hasMergedBanner := make(map[int]bool)
+	for _, m := range sh.Merges {
+		if m.EndCol > m.StartCol {
+			hasMergedBanner[m.StartRow] = true
+		}
+	}
+	popCols := make(map[int]bool)
+	maxColSeen := 0
+	for _, r := range sampled {
+		if hasMergedBanner[r.Index] && len(r.Cells) <= 1 {
+			continue
+		}
+		for _, c := range r.Cells {
+			if strings.TrimSpace(c.Display) != "" && c.Col < 8 {
+				popCols[c.Col] = true
+				if c.Col > maxColSeen {
+					maxColSeen = c.Col
+				}
+			}
+		}
+	}
+	target := 3
+	if maxColSeen >= 3 || len(popCols) >= 4 {
+		target = 4
+	}
+	cols := make([]int, 0, target)
+	for c := 0; c <= maxColSeen && len(cols) < target; c++ {
+		if popCols[c] || c < 3 {
+			cols = append(cols, c)
+		}
+	}
+	for c := 0; len(cols) < 3; c++ {
+		found := false
+		for _, ec := range cols {
+			if ec == c {
+				found = true
+				break
+			}
+		}
+		if !found {
+			cols = append(cols, c)
+		}
+	}
+	return cols
+}
+
+func computeCoverColWidths(sh Sheet, cols []int, totalWidth int) []int {
+	if len(cols) == 0 {
+		return nil
+	}
+	raw := make([]float64, len(cols))
+	sum := 0.0
+	for i, c := range cols {
+		w := sh.DefaultColWidthPx
+		if w <= 0 {
+			w = DefaultColWidthPx
+		}
+		for _, cd := range sh.Cols {
+			if c >= cd.Start && c <= cd.End && cd.WidthPx > 0 {
+				w = cd.WidthPx
+				break
+			}
+		}
+		if i == 0 {
+			w = max(w, 120.0)
+		} else if w > 180 {
+			w = 180
+		} else if w < 64 {
+			w = 64
+		}
+		raw[i] = w
+		sum += w
+	}
+	widths := make([]int, len(cols))
+	used := 0
+	for i := range cols {
+		if i == len(cols)-1 {
+			widths[i] = totalWidth - used
+		} else {
+			widths[i] = max(48, int(float64(totalWidth)*raw[i]/sum))
+			used += widths[i]
+		}
+	}
+	return widths
+}
+
+func buildCoverRowMergeMap(sh Sheet) map[[2]int]int {
+	m := make(map[[2]int]int)
+	for _, rng := range sh.Merges {
+		if rng.EndCol > rng.StartCol {
+			m[[2]int{rng.StartRow, rng.StartCol}] = rng.EndCol
+		}
+	}
+	return m
+}
+
+func resolveCoverCellPalette(wb *Workbook, cell Cell, isHeader, isAlt, isNumeric bool) (bg, fg, fw string) {
+	bg = "#FFFFFF"
+	if isAlt {
+		bg = "#F8FAFC"
+	}
+	fg = "#1F2937"
+	fw = "400"
+	if isHeader {
+		bg = "#E6F4EA"
+		fg = "#0F5132"
+		fw = "700"
+	}
+	if wb != nil && cell.StyleIdx > 0 && cell.StyleIdx < len(wb.Styles) {
+		st := wb.Styles[cell.StyleIdx]
+		if st.Bold {
+			fw = "700"
+		}
+		if !isHeader && strings.HasPrefix(st.FillColor, "#") && len(st.FillColor) == 7 && !strings.EqualFold(st.FillColor, "#000000") {
+			bg = st.FillColor
+		}
+		if strings.HasPrefix(st.FontColor, "#") && len(st.FontColor) == 7 && !strings.EqualFold(bg, st.FontColor) {
+			if !(strings.EqualFold(st.FontColor, "#FFFFFF") && (bg == "#FFFFFF" || bg == "#F8FAFC" || bg == "#E6F4EA")) {
+				fg = st.FontColor
+			}
+		}
+	}
+	return bg, fg, fw
+}
+
+func resolveCoverTextAlign(wb *Workbook, cell Cell, cellX, cellW int, defaultRight bool) (attr string, x int) {
+	align := ""
+	if wb != nil && cell.StyleIdx >= 0 && cell.StyleIdx < len(wb.Styles) {
+		align = wb.Styles[cell.StyleIdx].HAlign
+	}
+	if align == "" && defaultRight {
+		align = "right"
+	}
+	switch align {
+	case "center":
+		return ` text-anchor="middle"`, cellX + cellW/2
+	case "right":
+		return ` text-anchor="end"`, cellX + cellW - 7
+	default:
+		return "", cellX + 7
+	}
 }
 
 // RenderFallbackCoverSVG generates a GridCraft green cover when a spreadsheet cannot be opened.
@@ -425,7 +651,6 @@ func RenderFallbackCoverSVG(format, title string) []byte {
 		Title:        title,
 		Subtitle:     "Spreadsheet document",
 		SectionLabel: "WORKSHEET PREVIEW",
-		EngineFooter: "NovelHub GridCraft Engine",
 		BodySVG:      defaultcover.RenderSkeletonBody("#22C55E", "#E6F4EA", "#0F5132", "Spreadsheet"),
 	})
 }

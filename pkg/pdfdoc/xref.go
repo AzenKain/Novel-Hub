@@ -150,9 +150,30 @@ func parseXRefChain(data []byte, offset, headerOff int64, tbl *xrefTable, limits
 		}
 
 		if tbl.trailer == nil {
-			tbl.trailer = stepTrailer
+			tbl.trailer = stepTrailer.Clone()
+		} else {
+			for k, v := range stepTrailer {
+				if tbl.trailer.Get(k) == nil {
+					tbl.trailer[k] = v
+				}
+			}
 		}
 		prev, ok := stepTrailer.GetInt("Prev")
+		if !ok {
+			if prevRef, isRef := AsRef(stepTrailer.Get("Prev")); isRef {
+				if entry, exists := tbl.entries[prevRef.Num]; exists && entry.kind == xrefUncompressed && entry.offset > 0 && int(entry.offset) < len(data) {
+					rp := newParser(data, int(entry.offset), limits.MaxRecursionDepth, nil)
+					_ = rp.next()
+					_ = rp.next()
+					_ = rp.next()
+					if pObj, err := rp.parseObject(0); err == nil {
+						if iv, iok := AsInt(pObj); iok {
+							prev, ok = iv, true
+						}
+					}
+				}
+			}
+		}
 		if !ok || prev <= 0 {
 			break
 		}
@@ -227,10 +248,7 @@ func parseClassicXRef(data []byte, lex *lexer, headerOff int64, tbl *xrefTable, 
 				addedFree[objNum] = true
 			case "n":
 				if offTok.intVal > 0 {
-					entryOff := offTok.intVal
-					if headerOff > 0 && headerOff+entryOff < int64(len(data)) {
-						entryOff += headerOff
-					}
+					entryOff := adjustHeaderOffset(data, headerOff, offTok.intVal)
 					tbl.entries[objNum] = xrefEntry{
 						kind:   xrefUncompressed,
 						offset: entryOff,
@@ -332,10 +350,7 @@ func parseXRefStreamAt(data []byte, offset, headerOff int64, tbl *xrefTable, lim
 				tbl.entries[objNum] = xrefEntry{kind: xrefFree}
 			case 1:
 				if f1 > 0 {
-					entryOff := int64(f1)
-					if headerOff > 0 && headerOff+entryOff < int64(len(data)) {
-						entryOff += headerOff
-					}
+					entryOff := adjustHeaderOffset(data, headerOff, int64(f1))
 					tbl.entries[objNum] = xrefEntry{
 						kind:   xrefUncompressed,
 						offset: entryOff,
@@ -469,12 +484,39 @@ func repairXRefByScan(data []byte, limits Limits, budget *budgetTracker) (*xrefT
 			continue
 		}
 		if stm, ok := AsStream(obj); ok {
-			if tp, _ := stm.Dict.GetName("Type"); tp == "XRef" {
+			tp, _ := stm.Dict.GetName("Type")
+			switch tp {
+			case "XRef":
 				if tbl.trailer == nil {
 					tbl.trailer = stm.Dict
 				}
 				// Populate any compressed ObjStm entries from this XRef stream.
 				_, _ = parseXRefStreamAt(data, sc.offset, 0, tbl, limits, budget, nil)
+			case "ObjStm":
+				nVal, _ := stm.Dict.GetInt("N")
+				firstVal, _ := stm.Dict.GetInt("First")
+				if nVal > 0 && firstVal > 0 {
+					if decoded, err := decodeFilters(stm.Raw, stm.Dict, budget); err == nil && int(firstVal) <= len(decoded) {
+						oLex := newLexer(decoded[:int(firstVal)], 0)
+						for oi := 0; oi < int(nVal); oi++ {
+							numTok := oLex.nextToken()
+							offTok := oLex.nextToken()
+							if numTok.kind != tokInt || offTok.kind != tokInt {
+								break
+							}
+							cNum := int(numTok.intVal)
+							if cNum > 0 {
+								if _, exists := tbl.entries[cNum]; !exists {
+									tbl.entries[cNum] = xrefEntry{
+										kind:   xrefCompressed,
+										offset: int64(sc.num),
+										gen:    oi,
+									}
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 		if d, ok := AsDict(obj); ok && catalogCandidate == nil {
@@ -486,9 +528,20 @@ func repairXRefByScan(data []byte, limits Limits, budget *budgetTracker) (*xrefT
 
 	if tbl.trailer == nil {
 		tbl.trailer = catalogCandidate
+	} else if tbl.trailer.Get("Root") == nil && catalogCandidate != nil {
+		tbl.trailer["Root"] = catalogCandidate["Root"]
 	}
 	if tbl.trailer == nil {
 		return nil, fmt.Errorf("could not locate PDF trailer or Root catalog")
 	}
 	return tbl, nil
+}
+
+func adjustHeaderOffset(data []byte, headerOff, rawOff int64) int64 {
+	if headerOff > 0 && headerOff+rawOff < int64(len(data)) {
+		if looksLikeObjHeader(data, headerOff+rawOff) || !looksLikeObjHeader(data, rawOff) {
+			return headerOff + rawOff
+		}
+	}
+	return rawOff
 }

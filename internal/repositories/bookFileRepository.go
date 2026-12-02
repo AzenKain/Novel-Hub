@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -342,8 +343,25 @@ func (r *localBookFileRepository) Exists(ctx context.Context, path string) bool 
 	return err == nil
 }
 
+const (
+	windowsSharingViolation syscall.Errno = 32  // ERROR_SHARING_VIOLATION
+	windowsLockViolation    syscall.Errno = 33  // ERROR_LOCK_VIOLATION
+	windowsDirNotEmpty      syscall.Errno = 145 // ERROR_DIR_NOT_EMPTY
+)
+
 func isRetryableRemoveError(err error) bool {
-	return errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.ENOTEMPTY)
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.ENOTEMPTY) {
+		return true
+	}
+	if runtime.GOOS == "windows" {
+		return errors.Is(err, windowsSharingViolation) ||
+			errors.Is(err, windowsLockViolation) ||
+			errors.Is(err, windowsDirNotEmpty)
+	}
+	return false
 }
 
 func removeAllWithRetry(ctx context.Context, remove func() error) error {
@@ -427,21 +445,22 @@ func (r *localBookFileRepository) RemoveBookDir(ctx context.Context, bookID stri
 		return err
 	}
 
-	time.AfterFunc(500*time.Millisecond, func() {
-		_ = r.withRoot(func(root *os.Root) error {
-			dir, err := root.Open(bookID)
-			if err != nil {
-				return err
-			}
-			_, readErr := dir.Readdirnames(1)
-			_ = dir.Close()
-			if errors.Is(readErr, io.EOF) {
-				return root.Remove(bookID)
-			}
-			return nil
-		})
-	})
+	r.scheduleDelayedRemove(bookID, []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond, 3 * time.Second})
 	return nil
+}
+
+func (r *localBookFileRepository) scheduleDelayedRemove(bookID string, delays []time.Duration) {
+	if len(delays) == 0 {
+		return
+	}
+	time.AfterFunc(delays[0], func() {
+		err := r.withRoot(func(root *os.Root) error {
+			return root.RemoveAll(bookID)
+		})
+		if isRetryableRemoveError(err) {
+			r.scheduleDelayedRemove(bookID, delays[1:])
+		}
+	})
 }
 
 func (r *localBookFileRepository) RemoveEmptyBookDirs(ctx context.Context) (int, error) {
@@ -473,7 +492,7 @@ func (r *localBookFileRepository) RemoveEmptyBookDirs(ctx context.Context) (int,
 		if err := r.withRoot(func(root *os.Root) error {
 			return removeAllWithRetry(ctx, func() error { return root.Remove(bookID) })
 		}); err != nil {
-			if errors.Is(err, syscall.ENOTEMPTY) {
+			if errors.Is(err, syscall.ENOTEMPTY) || (runtime.GOOS == "windows" && errors.Is(err, windowsDirNotEmpty)) {
 				continue
 			}
 			return removed, err

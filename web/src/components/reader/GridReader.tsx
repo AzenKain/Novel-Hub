@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Filter, X } from "lucide-react";
 import { useGridQuery } from "@/hooks/useGridQuery";
 import type {
   GridCell,
   GridCellPos,
+  GridColumnFilters,
   GridReaderProps,
-  GridRow,
   GridSortState,
 } from "@/types";
 import { GridCanvas } from "./GridCanvas";
@@ -13,7 +14,10 @@ import { GridChartsPanel } from "./GridChartsPanel";
 import { GridFormulaBar } from "./GridFormulaBar";
 import { GridSheetTabs } from "./GridSheetTabs";
 import { GridToolbar } from "./GridToolbar";
-import { compareGridCells } from "./gridUtils";
+import {
+  applyAutoFilterAndSort,
+  getSheetAutoFilterRange,
+} from "./gridUtils";
 
 const PAGE_ROW_LIMIT = 5000;
 
@@ -66,6 +70,7 @@ export const GridReader: React.FC<GridReaderProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [sortState, setSortState] = useState<GridSortState | null>(null);
+  const [columnFilters, setColumnFilters] = useState<GridColumnFilters>({});
   const [showFormulas, setShowFormulas] = useState(false);
   const [wrapText, setWrapText] = useState(false);
   const [gridLinesOverride, setGridLinesOverride] = useState<boolean | null>(
@@ -99,6 +104,7 @@ export const GridReader: React.FC<GridReaderProps> = ({
       initialSheet != null && initialSheet >= 1 ? initialSheet - 1 : undefined,
     );
     setRowStart(0);
+    setColumnFilters({});
   }, [initialSheet, bookId, fileId]);
 
   useEffect(() => {
@@ -107,6 +113,7 @@ export const GridReader: React.FC<GridReaderProps> = ({
     setActiveSheet(targetIdx);
     setRowStart(0);
     setSortState(null);
+    setColumnFilters({});
     setSelectedPos({ row: 0, col: 0 });
     onJumpHandled?.();
   }, [jumpToSheet, onJumpHandled]);
@@ -135,6 +142,7 @@ export const GridReader: React.FC<GridReaderProps> = ({
     setActiveSheet(idx);
     setRowStart(0);
     setSortState(null);
+    setColumnFilters({});
     setGridLinesOverride(null);
     setCustomColWidths({});
     setSelectedPos({ row: 0, col: 0 });
@@ -229,34 +237,46 @@ export const GridReader: React.FC<GridReaderProps> = ({
     });
   }, [sheetData]);
 
-  // Sort rows in current page window (preserve frozen rows in place; only default-pin row 0 on first page).
-  const displayRows: GridRow[] = useMemo(() => {
-    if (!sheetData?.rows) return [];
-    if (!sortState) return sheetData.rows;
+  const autoFilterRange = useMemo(
+    () => getSheetAutoFilterRange(sheetData),
+    [sheetData],
+  );
 
-    const freezeCount =
-      sheetData.freeze?.rows ?? (sheetData.row_start === 0 ? 1 : 0);
-    const pinned: GridRow[] = [];
-    const sortable: GridRow[] = [];
-    for (const r of sheetData.rows) {
-      if (r.r < freezeCount) {
-        pinned.push(r);
-      } else {
-        sortable.push(r);
-      }
+  const {
+    rows: displayRows,
+    filteredVisibleCount,
+    filteredTotalCount,
+  } = useMemo(() => {
+    if (!sheetData?.rows) {
+      return { rows: [], filteredVisibleCount: 0, filteredTotalCount: 0 };
     }
-    const cellAt = (row: GridRow, col: number): GridCell | undefined =>
-      row.cells.find((c) => c.c === col);
-
-    sortable.sort((a, b) =>
-      compareGridCells(
-        cellAt(a, sortState.col),
-        cellAt(b, sortState.col),
-        sortState.direction,
-      ),
+    return applyAutoFilterAndSort(
+      sheetData.rows,
+      sheetData,
+      autoFilterRange,
+      columnFilters,
+      sortState,
     );
-    return [...pinned, ...sortable];
-  }, [sheetData, sortState]);
+  }, [sheetData, autoFilterRange, columnFilters, sortState]);
+
+  const handleApplyColumnFilter = useCallback(
+    (col: number, allowedValues: string[] | null) => {
+      setColumnFilters((prev) => {
+        const next = { ...prev };
+        if (allowedValues === null) {
+          delete next[col];
+        } else {
+          next[col] = allowedValues;
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleClearAllFilters = useCallback(() => {
+    setColumnFilters({});
+  }, []);
 
   const selectedCell = useMemo(() => {
     if (!selectedPos || !sheetData) return null;
@@ -464,6 +484,8 @@ export const GridReader: React.FC<GridReaderProps> = ({
   const tables = sheetData.tables || [];
   const mediaCount = charts.length + images.length + tables.length;
 
+  const activeFilterCount = Object.keys(columnFilters).length;
+
   return (
     <div
       ref={containerRef}
@@ -516,6 +538,36 @@ export const GridReader: React.FC<GridReaderProps> = ({
         onCopy={handleCopyCell}
       />
 
+      {activeFilterCount > 0 && (
+        <div
+          data-testid="grid-filter-bar"
+          className="flex items-center justify-between gap-2 px-3 py-1 text-xs border-b border-emerald-500/30 bg-emerald-500/10 shrink-0"
+        >
+          <span className="flex items-center gap-1.5 font-medium">
+            <Filter className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            <span>
+              {t(
+                "reader.grid.filter_active_summary",
+                "Filter active: {{visible}} of {{total}} rows",
+                {
+                  visible: filteredVisibleCount,
+                  total: filteredTotalCount,
+                },
+              )}
+            </span>
+          </span>
+          <button
+            type="button"
+            data-testid="grid-clear-all-filters"
+            onClick={handleClearAllFilters}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-700 dark:text-emerald-300 font-medium transition-colors"
+          >
+            <X className="w-3 h-3" />
+            <span>{t("reader.grid.filter_clear_all", "Clear filters")}</span>
+          </button>
+        </div>
+      )}
+
       {isFetching && (
         <div
           aria-hidden="true"
@@ -530,6 +582,7 @@ export const GridReader: React.FC<GridReaderProps> = ({
           t={t}
           sheet={sheetData}
           rows={displayRows}
+          allRows={sheetData.rows}
           styles={workbook.styles || []}
           theme={theme}
           zoom={zoom}
@@ -540,14 +593,18 @@ export const GridReader: React.FC<GridReaderProps> = ({
           searchMatches={searchMatches}
           activeMatchIdx={activeMatchIdx}
           sortState={sortState}
+          activeFilters={columnFilters}
           customColWidths={customColWidths}
           scrollToRowSignal={scrollToRowSignal}
           onSelectCell={setSelectedPos}
           onToggleSort={handleToggleSort}
+          onSetSort={setSortState}
+          onApplyColumnFilter={handleApplyColumnFilter}
           onResizeCol={(col, w) =>
             setCustomColWidths((prev) => ({ ...prev, [col]: w }))
           }
           onNavigateInternalLink={handleNavigateInternalLink}
+          onImageClick={onImageClick}
         />
 
         {showCharts && (

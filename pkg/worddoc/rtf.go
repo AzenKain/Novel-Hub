@@ -25,6 +25,7 @@ const (
 	rtfDestListTable
 	rtfDestListEntry
 	rtfDestListLevel
+	rtfDestListLevelText
 	rtfDestListOverrideTbl
 	rtfDestListOverride
 	rtfDestPict
@@ -76,17 +77,23 @@ type rtfGroupState struct {
 	indentRight  *float64
 	firstLine    *float64
 	spaceBefore  *float64
-	spaceAfter   *float64
-	shadingHex   string
-	ls           *int
-	ilvl         *int
-	inTable      bool
-	inTOC        bool
+	spaceAfter      *float64
+	lineSpacingRaw  int
+	lineSpacingMult int
+	shadingHex      string
+	ls              *int
+	ilvl            *int
+	keepNext        TriBool
+	pageBreakBef    TriBool
+	hasLeftBorder   bool
+	inTable         bool
+	inTOC           bool
 }
 
 type rtfTableCellDef struct {
 	shadingHex string
 	vmerge     string
+	vAlign     string
 	mergeFirst bool
 	mergeCont  bool
 }
@@ -125,12 +132,13 @@ type rtfParser struct {
 	pictBin       []byte
 
 	// list builders
-	curAbsList     *AbstractNum
-	curListLvl     *NumLevel
-	curListLvlIdx  int
-	curListLvlFmt  int
-	curListName    strings.Builder
-	curLFO         *NumInstance
+	curAbsList           *AbstractNum
+	curListLvl           *NumLevel
+	curListLvlIdx        int
+	curListLvlFmt        int
+	curListLvlTextHasLen bool
+	curListName          strings.Builder
+	curLFO               *NumInstance
 
 	// pict builder
 	pictExt  string
@@ -234,6 +242,14 @@ func (p *rtfParser) parse() {
 				}
 				flushSurrogate()
 				p.emitRune(rune(esc))
+			case ' ':
+				p.pos++
+				if skipChars > 0 {
+					skipChars--
+					continue
+				}
+				flushSurrogate()
+				p.emitRune('\u00A0')
 			case '~':
 				p.pos++
 				if skipChars > 0 {
@@ -243,7 +259,13 @@ func (p *rtfParser) parse() {
 				flushSurrogate()
 				p.emitRune('\u00A0')
 			case '-':
-				p.pos++ // optional hyphen
+				p.pos++
+				if skipChars > 0 {
+					skipChars--
+					continue
+				}
+				flushSurrogate()
+				p.emitRune('\u00AD')
 			case '_':
 				p.pos++
 				if skipChars > 0 {
@@ -251,7 +273,7 @@ func (p *rtfParser) parse() {
 					continue
 				}
 				flushSurrogate()
-				p.emitRune('-')
+				p.emitRune('\u2011')
 			case '*':
 				p.pos++
 				// Ignorable destination marker \*
@@ -274,10 +296,25 @@ func (p *rtfParser) parse() {
 							continue
 						}
 						flushSurrogate()
+						hexBuf := []byte{bVal[0]}
+						for p.pos+4 <= n && p.src[p.pos] == '\\' && p.src[p.pos+1] == '\'' {
+							if nb, err2 := hex.DecodeString(p.src[p.pos+2 : p.pos+4]); err2 == nil && len(nb) == 1 {
+								hexBuf = append(hexBuf, nb[0])
+								p.pos += 4
+							} else {
+								break
+							}
+						}
 						cp := p.activeCodepage()
-						decoded := decodeSingleByteCodepage(bVal, cp)
-						for _, r := range decoded {
-							p.emitRune(r)
+						if cp == 65001 && utf8.Valid(hexBuf) {
+							for _, r := range string(hexBuf) {
+								p.emitRune(r)
+							}
+						} else {
+							decoded := decodeSingleByteCodepage(hexBuf, cp)
+							for _, r := range decoded {
+								p.emitRune(r)
+							}
 						}
 						continue
 					}
@@ -489,6 +526,9 @@ func (p *rtfParser) popGroup() {
 		if link := parseFieldHyperlinkTarget(instr); link != "" {
 			prev.hyperlink = link
 		}
+		if isTOCFieldInstr(instr) {
+			prev.inTOC = true
+		}
 	case rtfDestFootnote:
 		txt := strings.TrimSpace(p.footnoteBuf.String())
 		p.footnoteBuf.Reset()
@@ -518,10 +558,18 @@ func (p *rtfParser) popGroup() {
 		p.footnoteAlt = false
 	case rtfDestPict:
 		p.finishPict()
+	case rtfDestListLevelText:
+		// Trim RTF string delimiter ';' and length byte already filtered in emitRune.
+		txt := strings.TrimSuffix(p.curListName.String(), ";")
+		p.curListName.Reset()
+		p.curListName.WriteString(txt)
 	case rtfDestListLevel:
 		if p.curAbsList != nil && p.curListLvl != nil {
-			if p.curListLvl.Format == "bullet" && p.curListName.Len() > 0 {
-				p.curListLvl.LevelText = p.curListName.String()
+			if p.curListName.Len() > 0 {
+				txt := strings.TrimSuffix(p.curListName.String(), ";")
+				if txt != "" {
+					p.curListLvl.LevelText = txt
+				}
 			}
 			p.curAbsList.Levels[p.curListLvlIdx] = p.curListLvl
 			p.curListLvl = nil
@@ -573,6 +621,17 @@ func (p *rtfParser) handleStarDestination(ctrl string, hasParam bool, param int)
 func (p *rtfParser) handleControlWord(ctrl string, hasParam bool, param int) {
 	// Always handle nested destination changes cleanly.
 	if p.state.dest == rtfDestSkip {
+		return
+	}
+	if (ctrl == "ansicpg" || ctrl == "cpg") && hasParam {
+		if ctrl == "ansicpg" {
+			p.defaultCodepage = uint16(param)
+		}
+		p.state.codepage = uint16(param)
+		return
+	}
+	if ctrl == "uc" && hasParam {
+		p.state.ucSkip = param
 		return
 	}
 
@@ -705,12 +764,22 @@ func (p *rtfParser) handleControlWord(ctrl string, hasParam bool, param int) {
 			p.curListName.Reset()
 		}
 		return
+	case rtfDestListLevelText:
+		return
 	case rtfDestListLevel:
-		if p.curListLvl != nil {
-			switch ctrl {
-			case "levelnfc":
+		switch ctrl {
+		case "leveltext":
+			p.state.dest = rtfDestListLevelText
+			p.curListName.Reset()
+			p.curListLvlTextHasLen = false
+		case "levelnumbers":
+			p.state.dest = rtfDestSkip
+		case "levelnfc":
+			if p.curListLvl != nil {
 				p.curListLvl.Format = msonfcFormat(byte(param))
-			case "levelstartat":
+			}
+		case "levelstartat":
+			if p.curListLvl != nil {
 				p.curListLvl.Start = param
 			}
 		}
@@ -759,18 +828,6 @@ func (p *rtfParser) handleControlWord(ctrl string, hasParam bool, param int) {
 	}
 
 	// Body processing:
-	if (ctrl == "ansicpg" || ctrl == "cpg") && hasParam {
-		if ctrl == "ansicpg" {
-			p.defaultCodepage = uint16(param)
-		}
-		p.state.codepage = uint16(param)
-		return
-	}
-	if ctrl == "uc" && hasParam {
-		p.state.ucSkip = param
-		return
-	}
-
 	switch ctrl {
 	case "par", "line":
 		if ctrl == "line" {
@@ -803,7 +860,6 @@ func (p *rtfParser) handleControlWord(ctrl string, hasParam bool, param int) {
 		p.appendTextRune('•')
 	case "trowd":
 		p.flushParagraph()
-		p.curRowCells = nil
 		p.curCellBlks = nil
 		p.cellDefs = nil
 		p.rowHeader = false
@@ -821,6 +877,12 @@ func (p *rtfParser) handleControlWord(ctrl string, hasParam bool, param int) {
 		p.ensureCellDef().vmerge = "restart"
 	case "clvmrg":
 		p.ensureCellDef().vmerge = "continue"
+	case "clvertalt":
+		p.ensureCellDef().vAlign = "top"
+	case "clvertalc":
+		p.ensureCellDef().vAlign = "center"
+	case "clvertalb":
+		p.ensureCellDef().vAlign = "bottom"
 	case "clcbpat":
 		if hasParam && param >= 0 && param < len(p.colors) && p.colors[param] != "" {
 			p.ensureCellDef().shadingHex = p.colors[param]
@@ -868,9 +930,14 @@ func (p *rtfParser) handleParaCharControl(ctrl string, hasParam bool, param int)
 		p.state.firstLine = nil
 		p.state.spaceBefore = nil
 		p.state.spaceAfter = nil
+		p.state.lineSpacingRaw = 0
+		p.state.lineSpacingMult = 0
 		p.state.shadingHex = ""
 		p.state.ls = nil
 		p.state.ilvl = nil
+		p.state.keepNext = TriUnset
+		p.state.pageBreakBef = TriUnset
+		p.state.hasLeftBorder = false
 		p.state.inTable = false
 	case "plain":
 		p.state.bold = TriUnset
@@ -927,6 +994,14 @@ func (p *rtfParser) handleParaCharControl(ctrl string, hasParam bool, param int)
 			v := float64(param) / 20.0
 			p.state.spaceAfter = &v
 		}
+	case "sl":
+		if hasParam {
+			p.state.lineSpacingRaw = param
+		}
+	case "slmult":
+		if hasParam {
+			p.state.lineSpacingMult = param
+		}
 	case "ls":
 		if hasParam {
 			v := param
@@ -937,6 +1012,20 @@ func (p *rtfParser) handleParaCharControl(ctrl string, hasParam bool, param int)
 			v := param
 			p.state.ilvl = &v
 		}
+	case "keepn":
+		if hasParam && param == 0 {
+			p.state.keepNext = TriFalse
+		} else {
+			p.state.keepNext = TriTrue
+		}
+	case "pagebb":
+		if hasParam && param == 0 {
+			p.state.pageBreakBef = TriFalse
+		} else {
+			p.state.pageBreakBef = TriTrue
+		}
+	case "brdrl":
+		p.state.hasLeftBorder = true
 	case "b":
 		if hasParam && param == 0 {
 			p.state.bold = TriFalse
@@ -1038,6 +1127,18 @@ func (p *rtfParser) emitRune(r rune) {
 		p.infoText.WriteRune(r)
 	case rtfDestFieldInst:
 		p.fieldInst.WriteRune(r)
+	case rtfDestListLevelText:
+		if !p.curListLvlTextHasLen {
+			p.curListLvlTextHasLen = true
+			if r < 0x20 {
+				return
+			}
+		}
+		if r >= 0 && r <= 8 {
+			p.curListName.WriteString(fmt.Sprintf("%%%d", int(r)+1))
+		} else if r >= 0x20 {
+			p.curListName.WriteRune(BulletRune(r))
+		}
 	case rtfDestListLevel:
 		p.curListName.WriteRune(BulletRune(r))
 	case rtfDestFootnote:
@@ -1125,6 +1226,7 @@ func (p *rtfParser) flushCell() {
 		def := p.cellDefs[p.curCellIdx]
 		cell.ShadingHex = def.shadingHex
 		cell.VMerge = def.vmerge
+		cell.VAlign = def.vAlign
 	}
 	p.curRowCells = append(p.curRowCells, cell)
 	p.curCellBlks = nil
@@ -1240,6 +1342,9 @@ func (p *rtfParser) paraPropsFromGroup(g rtfGroupState) ParaProps {
 		v := *g.firstLine
 		pp.FirstLinePt = &v
 	}
+	pp.KeepNext = g.keepNext
+	pp.PageBreakBefore = g.pageBreakBef
+	pp.HasLeftBorder = g.hasLeftBorder
 	if g.spaceBefore != nil {
 		v := *g.spaceBefore
 		pp.SpaceBeforePt = &v
@@ -1247,6 +1352,17 @@ func (p *rtfParser) paraPropsFromGroup(g rtfGroupState) ParaProps {
 	if g.spaceAfter != nil {
 		v := *g.spaceAfter
 		pp.SpaceAfterPt = &v
+	}
+	if g.lineSpacingMult == 1 && g.lineSpacingRaw > 0 {
+		m := float64(g.lineSpacingRaw) / 240.0
+		pp.LineSpacingMult = &m
+	} else if g.lineSpacingRaw != 0 {
+		rawAbs := g.lineSpacingRaw
+		if rawAbs < 0 {
+			rawAbs = -rawAbs
+		}
+		pt := float64(rawAbs) / 20.0
+		pp.LineSpacingPt = &pt
 	}
 	pp.ShadingHex = g.shadingHex
 	if g.ls != nil {

@@ -7,7 +7,10 @@ import { useTranslation } from "react-i18next";
 import { pdfjsLib } from "@/lib/pdfWorker";
 import type { PdfPageCanvasProps } from "@/types";
 
-export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
+const MAX_CANVAS_PIXELS = 8_388_608;
+const MAX_CANVAS_DIM = 4096;
+
+const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   pdfDoc,
   pageNumber,
   scale,
@@ -30,35 +33,47 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     let renderTask: { cancel: () => void; promise: Promise<unknown> } | null =
       null;
     let textLayerInstance: { cancel?: () => void } | null = null;
+    let cleanupSelectionListeners: (() => void) | null = null;
 
     const renderPage = async () => {
       try {
         const page = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
 
-        const baseViewport = page.getViewport({ scale: 1, rotation });
+        const naturalViewport = page.getViewport({ scale: 1 });
         onPageDimensionsRef.current?.(
           pageNumber,
-          baseViewport.width,
-          baseViewport.height,
+          naturalViewport.width,
+          naturalViewport.height,
         );
 
-        const viewport = page.getViewport({ scale, rotation });
+        const pageRotate = (page as { rotate?: number }).rotate || 0;
+        const effectiveRotation = (pageRotate + rotation) % 360;
+        const viewport = page.getViewport({
+          scale,
+          rotation: effectiveRotation,
+        });
+        const displayWidth = Math.max(1, Math.floor(viewport.width));
+        const displayHeight = Math.max(1, Math.floor(viewport.height));
         setSize({
-          width: Math.floor(viewport.width),
-          height: Math.floor(viewport.height),
+          width: displayWidth,
+          height: displayHeight,
         });
 
         const canvas = canvasRef.current;
         if (!canvas) return;
-        const dpr = Math.min(
+        const rawDpr = Math.min(
           typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
-          2.5,
+          2,
         );
+        const pixelArea = Math.max(1, viewport.width * viewport.height);
+        const areaDpr = Math.sqrt(MAX_CANVAS_PIXELS / pixelArea);
+        const dimDpr = MAX_CANVAS_DIM / Math.max(1, viewport.width, viewport.height);
+        const dpr = Math.max(0.5, Math.min(rawDpr, areaDpr, dimDpr));
         canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
         canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
+        canvas.style.width = `${displayWidth}px`;
+        canvas.style.height = `${displayHeight}px`;
 
         const transform =
           dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined;
@@ -76,19 +91,58 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
           typeof pdfjsLib.TextLayer === "function" &&
           typeof page.streamTextContent === "function"
         ) {
-          textContainer.innerHTML = "";
-          textContainer.style.setProperty("--total-scale-factor", String(scale));
+          textContainer.replaceChildren();
+          textContainer.style.width = "";
+          textContainer.style.height = "";
+          const userUnit = (page as { userUnit?: number }).userUnit || 1;
+          const totalScale = scale * userUnit;
+          textContainer.style.setProperty("--scale-factor", String(scale));
+          textContainer.style.setProperty("--user-unit", String(userUnit));
+          textContainer.style.setProperty(
+            "--total-scale-factor",
+            String(totalScale),
+          );
+          textContainer.style.setProperty("--scale-round-x", "1px");
+          textContainer.style.setProperty("--scale-round-y", "1px");
+
           const tl = new pdfjsLib.TextLayer({
-            textContentSource: page.streamTextContent(),
+            textContentSource: page.streamTextContent({
+              includeMarkedContent: false,
+            }),
             container: textContainer,
             viewport,
           });
           textLayerInstance = tl;
           await tl.render();
+          if (cancelled) return;
+
+          const endOfContent = document.createElement("div");
+          endOfContent.className = "endOfContent";
+          textContainer.append(endOfContent);
+
+          const onMouseDown = () => {
+            textContainer.classList.add("selecting");
+          };
+          const onPointerEnd = () => {
+            textContainer.classList.remove("selecting");
+          };
+          textContainer.addEventListener("mousedown", onMouseDown);
+          window.addEventListener("pointerup", onPointerEnd);
+          window.addEventListener("mouseup", onPointerEnd);
+          cleanupSelectionListeners = () => {
+            textContainer.removeEventListener("mousedown", onMouseDown);
+            window.removeEventListener("pointerup", onPointerEnd);
+            window.removeEventListener("mouseup", onPointerEnd);
+            textContainer.classList.remove("selecting");
+          };
         }
       } catch (err) {
         const name = (err as { name?: string })?.name;
-        if (name !== "RenderingCancelledException" && !cancelled) {
+        if (
+          name !== "RenderingCancelledException" &&
+          name !== "AbortException" &&
+          !cancelled
+        ) {
           console.error(`Failed to render PDF page ${pageNumber}`, err);
         }
       }
@@ -98,6 +152,7 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
 
     return () => {
       cancelled = true;
+      cleanupSelectionListeners?.();
       try {
         renderTask?.cancel();
       } catch {}
@@ -110,14 +165,16 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
   return (
     <div
       data-pdf-page={pageNumber}
-      className="relative mx-auto bg-white shadow-md rounded-sm overflow-hidden select-text"
+      className="pdf-page-surface relative shrink-0 mx-auto bg-white shadow-md rounded-sm overflow-hidden select-text"
       style={{
         width: size ? `${size.width}px` : undefined,
         height: size ? `${size.height}px` : undefined,
         filter: filterStyle !== "none" ? filterStyle : undefined,
       }}
     >
-      <canvas ref={canvasRef} className="block" />
+      <div className="pdf-canvas-wrapper">
+        <canvas ref={canvasRef} className="block max-w-none" />
+      </div>
       <div ref={textLayerRef} className="textLayer" />
       {highlightCount > 0 && (
         <div
@@ -133,3 +190,5 @@ export const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
     </div>
   );
 };
+
+export const PdfPageCanvas = React.memo(PdfPageCanvasInner);

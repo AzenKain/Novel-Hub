@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => {
   const setRate = vi.fn();
   const clearHighlight = vi.fn();
   const highlightTextRangeFromNode = vi.fn();
+  const highlightTtsTextMapRange = vi.fn();
+  const buildDomTtsTextMap = vi.fn(() => ({ text: "", segments: [] as unknown[] }));
   const extractTextFromHtml = vi.fn(() => "extracted fallback text");
   const getVisibleTtsStartPoint = vi.fn(() => ({
     text: "visible paragraph text",
@@ -48,6 +50,8 @@ const mocks = vi.hoisted(() => {
     setRate,
     clearHighlight,
     highlightTextRangeFromNode,
+    highlightTtsTextMapRange,
+    buildDomTtsTextMap,
     extractTextFromHtml,
     getVisibleTtsStartPoint,
     state,
@@ -82,6 +86,8 @@ vi.mock("./useTTS", () => ({
 vi.mock("@/lib/readerHighlight", () => ({
   clearHighlight: mocks.clearHighlight,
   highlightTextRangeFromNode: mocks.highlightTextRangeFromNode,
+  highlightTtsTextMapRange: mocks.highlightTtsTextMapRange,
+  buildDomTtsTextMap: mocks.buildDomTtsTextMap,
   extractTextFromHtml: mocks.extractTextFromHtml,
   getVisibleTtsStartPoint: mocks.getVisibleTtsStartPoint,
 }));
@@ -245,5 +251,63 @@ describe("useReaderTTS", () => {
       vi.advanceTimersByTime(300);
     });
     expect(mocks.speak).not.toHaveBeenCalled();
+  });
+
+  it("plays custom-stage DOM text (PDF/PPTX/XLSX) and highlights word boundaries via ttsTextMap", () => {
+    const fakeNode = document.createTextNode("PDF Page One");
+    const mapped = {
+      text: "PDF Page One",
+      segments: [
+        {
+          node: fakeNode,
+          startOffset: 0,
+          endOffset: 12,
+          speechStart: 0,
+          speechEnd: 12,
+        },
+      ],
+    };
+    mocks.buildDomTtsTextMap.mockReturnValueOnce(mapped);
+
+    const contentEl = document.createElement("div");
+    const { getApi } = mountTTS({
+      columnsRef: { current: null },
+      contentRef: { current: contentEl },
+      htmlContent: '<div class="novelhub-raw-reader"><iframe /></div>',
+    });
+
+    act(() => {
+      getApi().handleTtsPlayPause();
+    });
+    expect(mocks.buildDomTtsTextMap).toHaveBeenCalledWith(contentEl, {
+      mode: "visible",
+    });
+    expect(mocks.speak).toHaveBeenCalledWith("PDF Page One");
+
+    act(() => {
+      mocks.state.lastOptions?.onBoundary?.({
+        name: "word",
+        charIndex: 4,
+        charLength: 4,
+      });
+    });
+    expect(mocks.highlightTtsTextMapRange).toHaveBeenCalledWith(
+      mapped,
+      4,
+      4,
+      contentEl,
+    );
+
+    // speakFromRange triggers mapped speech and range boundary highlight
+    mocks.buildDomTtsTextMap.mockReturnValueOnce(mapped);
+    const range = document.createRange();
+    act(() => {
+      getApi().speakFromRange(range, "selection", "Fallback");
+    });
+    expect(mocks.buildDomTtsTextMap).toHaveBeenCalledWith(contentEl, {
+      range,
+      mode: "selection",
+    });
+    expect(mocks.speak).toHaveBeenCalledWith("PDF Page One");
   });
 });

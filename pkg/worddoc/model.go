@@ -42,14 +42,22 @@ const (
 	TriUnset TriBool = iota
 	TriFalse
 	TriTrue
+	TriToggle
 )
 
 // Apply merges an override onto a parent TriBool.
 func (t TriBool) Apply(override TriBool) TriBool {
-	if override == TriUnset {
+	switch override {
+	case TriUnset:
 		return t
+	case TriToggle:
+		if t == TriTrue {
+			return TriFalse
+		}
+		return TriTrue
+	default:
+		return override
 	}
-	return override
 }
 
 // Toggle applies an MS-DOC toggle operand (0x00=Off, 0x01=On, 0x80=Keep, 0x81=Invert).
@@ -188,15 +196,29 @@ func (d *Document) AddImage(img EmbeddedImage) {
 	d.Images = append(d.Images, img)
 }
 
+// TableStylePart captures conditional formatting inside a Word table style (<w:tblStylePr w:type="...">).
+type TableStylePart struct {
+	Type        string
+	Para        ParaProps
+	Char        CharProps
+	Align       Align
+	CellShading string
+	CellVAlign  string
+}
+
 // Style represents a named paragraph, character, table, or numbering style.
 type Style struct {
-	ID        string
-	Name      string
-	Type      string // "paragraph", "character", "table", "numbering"
-	BasedOn   string
-	IsDefault bool
-	Para      ParaProps
-	Char      CharProps
+	ID               string
+	Name             string
+	Type             string // "paragraph", "character", "table", "numbering"
+	BasedOn          string
+	LinkedStyleID    string
+	IsDefault        bool
+	Para             ParaProps
+	Char             CharProps
+	TableCellShading string
+	TableCellVAlign  string
+	TableStyleParts  map[string]*TableStylePart
 }
 
 // ParaProps captures inheritable paragraph-level properties.
@@ -265,36 +287,54 @@ func NewTableBlock(t *Table) Block {
 
 // Paragraph represents a single paragraph and its runs.
 type Paragraph struct {
-	Props           ParaProps
-	Runs            []Run
-	InTOC           bool
-	PageBreakBefore bool
+	Props               ParaProps
+	Runs                []Run
+	Bookmarks           []string
+	InTOC               bool
+	PageBreakBefore     bool
+	SoftPageBreakBefore bool
 }
 
 // Run represents a contiguous span of text or inline content with shared CharProps.
 type Run struct {
-	Props       CharProps
-	Text        string
-	Hyperlink   string
-	ImagePath   string
-	ImageAlt    string
-	FootnoteID  string
-	EndnoteID   string
-	IsLineBreak bool
-	IsTab       bool
-	IsPageBreak bool
+	Props           CharProps
+	Text            string
+	Hyperlink       string
+	ImagePath       string
+	ImageAlt        string
+	FootnoteID      string
+	EndnoteID       string
+	IsLineBreak     bool
+	IsTab           bool
+	IsPageBreak     bool
+	IsSoftPageBreak bool
+	IsRule          bool
+}
+
+// TableLook captures the active conditional formatting flags on a table (<w:tblLook>).
+type TableLook struct {
+	HasLook  bool
+	FirstRow bool
+	LastRow  bool
+	FirstCol bool
+	LastCol  bool
+	NoHBand  bool
+	NoVBand  bool
 }
 
 // Table represents a grid of rows and cells.
 type Table struct {
-	StyleID string
-	Align   Align
-	Rows    []TableRow
+	StyleID    string
+	Align      Align
+	Look       TableLook
+	ShadingHex string
+	Rows       []TableRow
 }
 
 // TableRow represents a single row in a Table.
 type TableRow struct {
 	IsHeader bool
+	CnfStyle string
 	Cells    []TableCell
 }
 
@@ -306,6 +346,7 @@ type TableCell struct {
 	Align      Align
 	VAlign     string // "", "top", "center", "bottom"
 	ShadingHex string
+	CnfStyle   string
 	Blocks     []Block
 }
 
@@ -331,20 +372,23 @@ type AbstractNum struct {
 
 // NumLevel defines formatting for a single list level (0..8).
 type NumLevel struct {
-	Level     int
-	Start     int
-	Format    string // "decimal", "decimalZero", "bullet", "lowerLetter", "upperLetter", "lowerRoman", "upperRoman", "none"
-	LevelText string // e.g. "%1.%2." or "\u2022"
-	Suffix    string // "tab", "space", "nothing"
-	Para      ParaProps
-	Char      CharProps
+	Level      int
+	Start      int
+	Format     string // "decimal", "decimalZero", "bullet", "lowerLetter", "upperLetter", "lowerRoman", "upperRoman", "ordinal", "none"
+	LevelText  string // e.g. "%1.%2." or "\u2022"
+	Suffix     string // "tab", "space", "nothing"
+	LvlRestart *int
+	IsLegal    bool
+	Para       ParaProps
+	Char       CharProps
 }
 
-// NumInstance binds a concrete numId to an abstractNumId plus start overrides.
+// NumInstance binds a concrete numId to an abstractNumId plus start/level overrides.
 type NumInstance struct {
 	NumID          int
 	AbstractNumID  int
 	StartOverrides map[int]int
+	LevelOverrides map[int]*NumLevel
 }
 
 // EmbeddedImage holds binary image data extracted from a document.

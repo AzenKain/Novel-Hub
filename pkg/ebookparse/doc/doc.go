@@ -16,12 +16,11 @@ func NewParser() *Parser {
 	return &Parser{}
 }
 
-func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error) {
-	doc, err := worddoc.OpenDOC(filePath)
+func (p *Parser) metadataFromDoc(filePath string, doc *worddoc.Document) *ebookparse.BookMetadata {
 	meta := &ebookparse.BookMetadata{
 		Title: ebookparse.TitleFromPath(filePath),
 	}
-	if err == nil && doc != nil {
+	if doc != nil {
 		if strings.TrimSpace(doc.Metadata.Title) != "" {
 			meta.Title = strings.TrimSpace(doc.Metadata.Title)
 		}
@@ -36,7 +35,7 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 
 	merged := ebookparse.MergeMetadataSidecar(filePath, meta)
 	if len(merged.CoverData) == 0 {
-		if err == nil && doc != nil {
+		if doc != nil {
 			merged.CoverData = doc.RenderCoverSVGWithMeta("doc", merged.Title, merged.Author)
 		} else {
 			merged.CoverData = worddoc.RenderFallbackCoverSVG("doc", merged.Title, merged.Author)
@@ -44,22 +43,20 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 		merged.IsDefaultCover = true
 		merged.CoverType = "image/svg+xml"
 	}
-	return merged, nil
+	return merged
 }
 
-func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
-	doc, err := worddoc.OpenDOC(filePath)
-	if err != nil {
+func (p *Parser) spineFromDoc(filePath string, doc *worddoc.Document) ([]ebookparse.ChapterData, []worddoc.Section) {
+	title := ebookparse.TitleFromPath(filePath)
+	if doc != nil && strings.TrimSpace(doc.Metadata.Title) != "" {
+		title = strings.TrimSpace(doc.Metadata.Title)
+	}
+	if doc == nil {
 		return []ebookparse.ChapterData{{
-			Title:       ebookparse.TitleFromPath(filePath),
+			Title:       title,
 			ContentPath: "document",
 			Index:       0,
 		}}, nil
-	}
-
-	title := ebookparse.TitleFromPath(filePath)
-	if strings.TrimSpace(doc.Metadata.Title) != "" {
-		title = strings.TrimSpace(doc.Metadata.Title)
 	}
 
 	sections := doc.ExtractSections(worddoc.RenderOptions{
@@ -70,7 +67,7 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 			Title:       title,
 			ContentPath: "document",
 			Index:       0,
-		}}, nil
+		}}, sections
 	}
 
 	chapters := make([]ebookparse.ChapterData, 0, len(sections))
@@ -85,18 +82,63 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 			Index:       i,
 		})
 	}
+	return chapters, sections
+}
+
+func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error) {
+	doc, err := worddoc.OpenDOC(filePath)
+	if err != nil {
+		doc = nil
+	}
+	return p.metadataFromDoc(filePath, doc), nil
+}
+
+func (p *Parser) ParseMetadataAndSpine(filePath string) (*ebookparse.BookMetadata, []ebookparse.ChapterData, error) {
+	doc, err := worddoc.OpenDOC(filePath)
+	if err != nil {
+		doc = nil
+	}
+	chapters, _ := p.spineFromDoc(filePath, doc)
+	return p.metadataFromDoc(filePath, doc), chapters, nil
+}
+
+func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
+	doc, err := worddoc.OpenDOC(filePath)
+	if err != nil {
+		doc = nil
+	}
+	chapters, _ := p.spineFromDoc(filePath, doc)
 	return chapters, nil
 }
 
-func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
-	meta, err := p.ParseMetadata(filePath)
-	if err != nil {
-		return nil, err
-	}
+func (p *Parser) ExtractPlainTextChapters(filePath string) ([]ebookparse.ChapterData, error) {
 	doc, err := worddoc.OpenDOC(filePath)
 	if err != nil {
 		return nil, err
 	}
+	chapters, sections := p.spineFromDoc(filePath, doc)
+	if len(sections) <= 1 {
+		if len(sections) == 1 && strings.TrimSpace(sections[0].PlainText) != "" {
+			chapters[0].Content = sections[0].PlainText
+		} else {
+			chapters[0].Content = doc.PlainText()
+		}
+		return chapters, nil
+	}
+	for i := range chapters {
+		if i < len(sections) {
+			chapters[i].Content = sections[i].PlainText
+		}
+	}
+	return chapters, nil
+}
+
+func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
+	doc, err := worddoc.OpenDOC(filePath)
+	if err != nil {
+		return nil, err
+	}
+	meta := p.metadataFromDoc(filePath, doc)
 
 	sections := doc.ExtractSections(worddoc.RenderOptions{
 		IncludeFootnotes: true,

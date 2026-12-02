@@ -94,7 +94,7 @@ func TestReaderControllerGetGrid(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("status = %d, want 200", resp.StatusCode)
 		}
-		if cc := resp.Header.Get(fiber.HeaderCacheControl); cc != "private, max-age=3600" {
+		if cc := resp.Header.Get(fiber.HeaderCacheControl); cc != "private, no-cache" {
 			t.Fatalf("Cache-Control = %q", cc)
 		}
 		if svc.gotSheet == nil || *svc.gotSheet != 1 || svc.gotStart != 100 || svc.gotLimit != 500 {

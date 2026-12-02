@@ -48,7 +48,7 @@ export interface PdfToolbarProps {
   onJumpToPage: (page: number) => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
-  onToggleFitMode: () => void;
+  onSelectFitMode: (mode: "width" | "page") => void;
   onToggleViewMode: () => void;
   onRotate: () => void;
   onToggleOriginalColors: () => void;
@@ -72,4 +72,7 @@ export interface PdfReaderProps {
     note?: string,
   ) => void;
   onOpenQuoteCard?: (text: string) => void;
+  ttsSupported?: boolean;
+  onReadSelection?: (text: string, range: Range | null) => void;
+  onReadFromHere?: (text: string, range: Range | null) => void;
 }

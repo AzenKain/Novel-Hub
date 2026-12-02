@@ -325,6 +325,16 @@ var zapfDingbatsEncoding = [256]rune{
 	0xB4: 0x2468, 0xB5: 0x2469, 0xD4: 0x2192, 0xD5: 0x2192, 0xD6: 0x2194, 0xD7: 0x2195,
 }
 
+// MacExpertEncoding (ISO 32000-1 Annex D) common punctuation, digits, and small-caps mappings.
+var macExpertEncoding = [256]rune{
+	0x20: ' ', 0x21: 0xF721, 0x24: 0xF724, 0x26: 0xF726, 0x27: 0x2019, 0x2C: ',', 0x2D: '-', 0x2E: '.', 0x2F: 0x2044,
+	0x30: '0', 0x31: '1', 0x32: '2', 0x33: '3', 0x34: '4', 0x35: '5', 0x36: '6', 0x37: '7', 0x38: '8', 0x39: '9',
+	0x3A: ':', 0x3B: ';', 0x3F: 0xF73F, 0x56: 'ﬁ', 0x57: 'ﬂ', 0x58: 'ﬀ', 0x59: 'ﬃ', 0x5A: 'ﬄ',
+	0x61: 'A', 0x62: 'B', 0x63: 'C', 0x64: 'D', 0x65: 'E', 0x66: 'F', 0x67: 'G', 0x68: 'H', 0x69: 'I',
+	0x6A: 'J', 0x6B: 'K', 0x6C: 'L', 0x6D: 'M', 0x6E: 'N', 0x6F: 'O', 0x70: 'P', 0x71: 'Q', 0x72: 'R',
+	0x73: 'S', 0x74: 'T', 0x75: 'U', 0x76: 'V', 0x77: 'W', 0x78: 'X', 0x79: 'Y', 0x7A: 'Z',
+}
+
 var aglMap = map[string]string{
 	// ASCII & punctuation
 	"space": " ", "nbspace": " ", "nonbreakingspace": " ",
@@ -387,4 +397,29 @@ var aglMap = map[string]string{
 	"partialdiff": "∂", "summation": "∑", "product": "∏", "radical": "√", "integral": "∫",
 	"arrowleft": "←", "arrowup": "↑", "arrowright": "→", "arrowdown": "↓", "arrowboth": "↔",
 	"element": "∈", "emptyset": "∅", "intersection": "∩", "union": "∪",
+	// Vietnamese extended double-diacritic glyph names
+	"Abreveacute": "Ắ", "abreveacute": "ắ", "Abrevegrave": "Ằ", "abrevegrave": "ằ",
+	"Abrevehookabove": "Ẳ", "abrevehookabove": "ẳ", "Abrevetilde": "Ẵ", "abrevetilde": "ẵ",
+	"Abrevedotbelow": "Ặ", "abrevedotbelow": "ặ",
+	"Acircumflexacute": "Ấ", "acircumflexacute": "ấ", "Acircumflexgrave": "Ầ", "acircumflexgrave": "ầ",
+	"Acircumflexhookabove": "Ẩ", "acircumflexhookabove": "ẩ", "Acircumflextilde": "Ẫ", "acircumflextilde": "ẫ",
+	"Acircumflexdotbelow": "Ậ", "acircumflexdotbelow": "ậ",
+	"Ahookabove": "Ả", "ahookabove": "ả", "Adotbelow": "Ạ", "adotbelow": "ạ",
+	"Etilde": "Ẽ", "etilde": "ẽ", "Ehookabove": "Ẻ", "ehookabove": "ẻ", "Edotbelow": "Ẹ", "edotbelow": "ẹ",
+	"Ecircumflexacute": "Ế", "ecircumflexacute": "ế", "Ecircumflexgrave": "Ề", "ecircumflexgrave": "ề",
+	"Ecircumflexhookabove": "Ể", "ecircumflexhookabove": "ể", "Ecircumflextilde": "Ễ", "ecircumflextilde": "ễ",
+	"Ecircumflexdotbelow": "Ệ", "ecircumflexdotbelow": "ệ",
+	"Ihookabove": "Ỉ", "ihookabove": "ỉ", "Idotbelow": "Ị", "idotbelow": "ị",
+	"Ohookabove": "Ỏ", "ohookabove": "ỏ", "Odotbelow": "Ọ", "odotbelow": "ọ",
+	"Ocircumflexacute": "Ố", "ocircumflexacute": "ố", "Ocircumflexgrave": "Ồ", "ocircumflexgrave": "ồ",
+	"Ocircumflexhookabove": "Ổ", "ocircumflexhookabove": "ổ", "Ocircumflextilde": "Ỗ", "ocircumflextilde": "ỗ",
+	"Ocircumflexdotbelow": "Ộ", "ocircumflexdotbelow": "ộ",
+	"Ohornacute": "Ớ", "ohornacute": "ớ", "Ohorngrave": "Ờ", "ohorngrave": "ờ",
+	"Ohornhookabove": "Ở", "ohornhookabove": "ở", "Ohorntilde": "Ỡ", "ohorntilde": "ỡ",
+	"Ohorndotbelow": "Ợ", "ohorndotbelow": "ợ",
+	"Uhookabove": "Ủ", "uhookabove": "ủ", "Udotbelow": "Ụ", "udotbelow": "ụ",
+	"Uhornacute": "Ứ", "uhornacute": "ứ", "Uhorngrave": "Ừ", "uhorngrave": "ừ",
+	"Uhornhookabove": "Ử", "uhornhookabove": "ử", "Uhorntilde": "Ữ", "uhorntilde": "ữ",
+	"Uhorndotbelow": "Ự", "uhorndotbelow": "ự",
+	"Yhookabove": "Ỷ", "yhookabove": "ỷ", "Ytilde": "Ỹ", "ytilde": "ỹ", "Ydotbelow": "Ỵ", "ydotbelow": "ỵ",
 }

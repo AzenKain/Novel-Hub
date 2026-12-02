@@ -124,11 +124,22 @@ export interface DeckChartSeries {
 }
 
 export interface DeckChart {
-  chart_type: "col" | "bar" | "line" | "pie" | "doughnut" | "area" | "scatter";
+  chart_type:
+    | "col"
+    | "bar"
+    | "line"
+    | "pie"
+    | "doughnut"
+    | "area"
+    | "scatter"
+    | "radar";
+  grouping?: string;
   title?: string;
   categories?: string[];
   series: DeckChartSeries[];
   show_legend?: boolean;
+  hole_size_pct?: number;
+  first_slice_angle?: number;
 }
 
 export interface DeckElement {

@@ -3,7 +3,10 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { useReaderSelection } from "./useReaderSelection";
 
-function setup(addHighlight: ReturnType<typeof vi.fn>) {
+function setup(
+  addHighlight: ReturnType<typeof vi.fn>,
+  disabled = false,
+) {
   const container = document.createElement("div");
   const content = document.createElement("div");
   content.textContent = "hello world";
@@ -20,12 +23,13 @@ function setup(addHighlight: ReturnType<typeof vi.fn>) {
       addHighlight,
       speak: vi.fn(),
       stop: vi.fn(),
+      disabled,
     });
     return null;
   }
   const root = createRoot(container);
   act(() => root.render(<Harness />));
-  return { root, content, getApi: () => api! };
+  return { root, container, content, getApi: () => api! };
 }
 
 describe("useReaderSelection highlight validation", () => {
@@ -58,5 +62,27 @@ describe("useReaderSelection highlight validation", () => {
       "my note",
     );
     root.unmount();
+  });
+
+  it("ignores mouseup and selectionchange when disabled (e.g. PDF stage)", async () => {
+    const add = vi.fn().mockResolvedValue(undefined);
+    const { root, container, content, getApi } = setup(add, true);
+    const range = document.createRange();
+    range.setStart(content.firstChild!, 0);
+    range.setEnd(content.firstChild!, 5);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+
+    await act(async () => {
+      content.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      document.dispatchEvent(new Event("selectionchange"));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(getApi().selectionRange).toBeNull();
+    sel?.removeAllRanges();
+    root.unmount();
+    container.remove();
   });
 });

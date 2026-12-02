@@ -1310,7 +1310,23 @@
       "cell_empty": "(Trống)",
       "series_fallback": "Chuỗi {{index}}",
       "close_charts": "Đóng bảng",
-      "tables_heading": "Bảng dữ liệu"
+      "tables_heading": "Bảng dữ liệu",
+      "filter_menu": "Lọc {{col}}",
+      "filter_sort_az": "Sắp xếp từ A đến Z",
+      "filter_sort_za": "Sắp xếp từ Z đến A",
+      "filter_clear_col": "Bỏ chọn bộ lọc khỏi \"{{col}}\"",
+      "filter_clear_all": "Xóa tất cả bộ lọc",
+      "filter_search_placeholder": "Tìm kiếm",
+      "filter_select_all": "(Chọn Tất cả)",
+      "filter_select_all_search": "(Chọn tất cả kết quả tìm kiếm)",
+      "filter_blanks": "(Trống)",
+      "filter_apply": "OK",
+      "filter_cancel": "Hủy bỏ",
+      "filter_active_summary": "Đang lọc: {{visible}} / {{total}} dòng",
+      "filter_no_matches": "Không có giá trị phù hợp",
+      "drag_to_move": "Kéo để di chuyển",
+      "resize_object": "Kéo góc để đổi kích thước",
+      "reset_object_position": "Đặt lại vị trí gốc"
     }
   },
   "analytics": {

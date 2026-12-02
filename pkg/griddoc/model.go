@@ -71,19 +71,28 @@ type Comment struct {
 	Text   string `json:"text"`
 }
 
+// CellDataBar stores resolved conditional-formatting data bar metadata for a cell.
+type CellDataBar struct {
+	Ratio     float64 `json:"p"`
+	Color     string  `json:"c"`
+	ShowValue *bool   `json:"v,omitempty"`
+}
+
 // Cell represents a single populated or styled cell inside a sparse Row.
 type Cell struct {
-	Col          int      `json:"c"`
-	Type         CellType `json:"t"`
-	Raw          string   `json:"r,omitempty"`
-	Num          float64  `json:"n,omitempty"`
-	Bool         bool     `json:"b,omitempty"`
-	Display      string   `json:"d"`
-	DisplayColor string   `json:"dc,omitempty"`
-	Formula      string   `json:"f,omitempty"`
-	StyleIdx     int      `json:"s,omitempty"`
-	Comment      *Comment `json:"cm,omitempty"`
-	Hyperlink    string   `json:"hl,omitempty"`
+	Col          int          `json:"c"`
+	Type         CellType     `json:"t"`
+	Raw          string       `json:"r,omitempty"`
+	Num          float64      `json:"n,omitempty"`
+	Bool         bool         `json:"b,omitempty"`
+	Display      string       `json:"d"`
+	DisplayColor string       `json:"dc,omitempty"`
+	CondBg       string       `json:"bg,omitempty"`
+	DataBar      *CellDataBar `json:"db,omitempty"`
+	Formula      string       `json:"f,omitempty"`
+	StyleIdx     int          `json:"s,omitempty"`
+	Comment      *Comment     `json:"cm,omitempty"`
+	Hyperlink    string       `json:"hl,omitempty"`
 }
 
 // Row represents a sparse row containing only non-empty or styled cells.
@@ -127,32 +136,55 @@ type TableDef struct {
 
 // ChartSeries stores a plotted series extracted from chart XML caches.
 type ChartSeries struct {
-	Name   string    `json:"name,omitempty"`
-	Values []float64 `json:"values"`
-	Color  string    `json:"color,omitempty"`
+	Name        string    `json:"name,omitempty"`
+	Values      []float64 `json:"values"`
+	XValues     []float64 `json:"x_values,omitempty"`
+	Color       string    `json:"color,omitempty"`
+	PointColors []string  `json:"point_colors,omitempty"`
+	nameFormula string
+	catFormula  string
+	valFormula  string
+	xValFormula string
 }
 
 // Chart represents an embedded worksheet chart.
 type Chart struct {
-	Title      string        `json:"title,omitempty"`
-	Kind       string        `json:"kind"` // bar, column, line, pie, area, scatter, doughnut
-	Categories []string      `json:"categories,omitempty"`
-	Series     []ChartSeries `json:"series"`
-	AnchorCol  int           `json:"anchor_col,omitempty"`
-	AnchorRow  int           `json:"anchor_row,omitempty"`
-	WidthPx    float64       `json:"width_px,omitempty"`
-	HeightPx   float64       `json:"height_px,omitempty"`
+	Title           string        `json:"title,omitempty"`
+	Kind            string        `json:"kind"` // bar, column, line, pie, area, scatter, doughnut, radar
+	Grouping        string        `json:"grouping,omitempty"`
+	LegendPos       string        `json:"legend_pos,omitempty"`
+	CatAxisTitle    string        `json:"cat_axis_title,omitempty"`
+	ValAxisTitle    string        `json:"val_axis_title,omitempty"`
+	VaryColors      bool          `json:"vary_colors,omitempty"`
+	ShowGridlines   bool          `json:"show_gridlines,omitempty"`
+	FirstSliceAngle int           `json:"first_slice_angle,omitempty"`
+	HoleSizePct     int           `json:"hole_size_pct,omitempty"`
+	Categories      []string      `json:"categories,omitempty"`
+	Series          []ChartSeries `json:"series"`
+	AnchorCol       int           `json:"anchor_col"`
+	AnchorRow       int           `json:"anchor_row"`
+	AnchorDxPx      float64       `json:"anchor_dx_px,omitempty"`
+	AnchorDyPx      float64       `json:"anchor_dy_px,omitempty"`
+	WidthPx         float64       `json:"width_px,omitempty"`
+	HeightPx        float64       `json:"height_px,omitempty"`
 }
 
 // EmbeddedImage represents an image anchored on a worksheet.
 type EmbeddedImage struct {
-	AssetPath string  `json:"asset_path"`
-	AssetURL  string  `json:"asset_url,omitempty"`
-	Alt       string  `json:"alt,omitempty"`
-	AnchorCol int     `json:"anchor_col,omitempty"`
-	AnchorRow int     `json:"anchor_row,omitempty"`
-	WidthPx   float64 `json:"width_px,omitempty"`
-	HeightPx  float64 `json:"height_px,omitempty"`
+	AssetPath  string  `json:"asset_path"`
+	AssetURL   string  `json:"asset_url,omitempty"`
+	Alt        string  `json:"alt,omitempty"`
+	AnchorCol  int     `json:"anchor_col"`
+	AnchorRow  int     `json:"anchor_row"`
+	AnchorDxPx float64 `json:"anchor_dx_px,omitempty"`
+	AnchorDyPx float64 `json:"anchor_dy_px,omitempty"`
+	WidthPx    float64 `json:"width_px,omitempty"`
+	HeightPx   float64 `json:"height_px,omitempty"`
+}
+
+type dxfStyle struct {
+	FillColor string
+	FontColor string
 }
 
 // DefinedName stores workbook named ranges/formulas.
@@ -161,6 +193,31 @@ type DefinedName struct {
 	Formula string `json:"formula"`
 	Scope   *int   `json:"scope,omitempty"`
 	Hidden  bool   `json:"hidden,omitempty"`
+}
+
+type xlsxCFVO struct {
+	Type string
+	Val  string
+}
+
+type xlsxCFRule struct {
+	Sqref      string
+	RuleType   string
+	Priority   int
+	StopIfTrue bool
+	DxfID      *int
+	Operator   string
+	Formulas   []string
+	Text       string
+	Rank       int
+	Bottom     bool
+	Percent    bool
+	AboveAvg   *bool
+	StdDev     int
+	ShowValue  *bool
+	Color      string
+	CFVOs      []xlsxCFVO
+	Colors     []string
 }
 
 // Sheet represents a single worksheet within a Workbook.
@@ -182,22 +239,25 @@ type Sheet struct {
 	Charts             []Chart
 	Images             []EmbeddedImage
 	ShowGridLines      *bool
+	cfRules            []xlsxCFRule
 }
 
 // Workbook is the normalized multi-format spreadsheet document model.
 type Workbook struct {
-	Title        string
-	Author       string
-	Subject      string
-	Description  string
-	Format       string
-	Date1904     bool
-	ActiveSheet  int
-	Styles       []Style
-	Sheets       []Sheet
-	DefinedNames []DefinedName
-	Assets       map[string][]byte
-	Warnings     []string
+	Title          string
+	Author         string
+	Subject        string
+	Description    string
+	Format         string
+	Date1904       bool
+	ActiveSheet    int
+	Styles         []Style
+	Sheets         []Sheet
+	DefinedNames   []DefinedName
+	Assets         map[string][]byte
+	Warnings       []string
+	dxfs           []dxfStyle
+	fullCalcOnLoad bool
 }
 
 // RenderSheetSummaryDTO is lightweight sheet metadata for tab bars & sidebar TOC.

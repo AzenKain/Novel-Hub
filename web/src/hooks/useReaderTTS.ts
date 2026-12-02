@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef } from "react";
 
 import {
+  buildDomTtsTextMap,
   clearHighlight,
   extractTextFromHtml,
   getVisibleTtsStartPoint,
   highlightTextRangeFromNode,
+  highlightTtsTextMapRange,
   type TtsStartPoint,
+  type TtsTextMap,
 } from "@/lib/readerHighlight";
 import type { UseReaderTTSArgs } from "@/types";
 import { useTTS } from "./useTTS";
@@ -26,6 +29,7 @@ export function useReaderTTS({
   onAutoAdvanceChapter,
 }: UseReaderTTSArgs) {
   const ttsStartPointRef = useRef<TtsStartPoint | null>(null);
+  const ttsTextMapRef = useRef<TtsTextMap | null>(null);
   const ttsAutoContinueNextChapterRef = useRef<boolean>(false);
   const onAutoAdvanceRef = useRef<() => void>(onAutoAdvanceChapter);
   const canGoNextRef = useRef<boolean>(canGoNext);
@@ -50,6 +54,7 @@ export function useReaderTTS({
     onEnd: () => {
       clearHighlight();
       ttsStartPointRef.current = null;
+      ttsTextMapRef.current = null;
       if (canGoNextRef.current) {
         ttsAutoContinueNextChapterRef.current = true;
         onAutoAdvanceRef.current();
@@ -61,7 +66,15 @@ export function useReaderTTS({
       }
     },
     onBoundary: (e) => {
-      if (columnsRef.current && (e.name === "word" || !e.name)) {
+      if (e.name !== "word" && e.name) return;
+      if (ttsTextMapRef.current) {
+        highlightTtsTextMapRange(
+          ttsTextMapRef.current,
+          e.charIndex,
+          e.charLength || 1,
+          contentRef.current,
+        );
+      } else if (columnsRef.current) {
         highlightTextRangeFromNode(
           columnsRef.current,
           ttsStartPointRef.current,
@@ -77,6 +90,7 @@ export function useReaderTTS({
     stop();
     clearHighlight();
     ttsStartPointRef.current = null;
+    ttsTextMapRef.current = null;
   }, [stop]);
 
   const stopForChapterLoad = useCallback(() => {
@@ -86,6 +100,7 @@ export function useReaderTTS({
       stop();
       clearHighlight();
       ttsStartPointRef.current = null;
+      ttsTextMapRef.current = null;
     }
   }, [handleTtsStop, stop]);
 
@@ -131,6 +146,7 @@ export function useReaderTTS({
       resume();
     } else if (htmlContent && columnsRef.current) {
       clearHighlight();
+      ttsTextMapRef.current = null;
       const { text, startPoint } = getVisibleTtsStartPoint(
         columnsRef.current,
         contentRef.current,
@@ -139,8 +155,25 @@ export function useReaderTTS({
         ttsStartPointRef.current = startPoint;
         speak(text);
       }
+    } else if (contentRef.current) {
+      clearHighlight();
+      ttsStartPointRef.current = null;
+      const map = buildDomTtsTextMap(contentRef.current, { mode: "visible" });
+      if (map.text.trim()) {
+        ttsTextMapRef.current = map;
+        speak(map.text);
+        return;
+      }
+      ttsTextMapRef.current = null;
+      if (htmlContent) {
+        const text = extractTextFromHtml(htmlContent, null);
+        if (text.trim()) {
+          speak(text);
+        }
+      }
     } else if (htmlContent) {
       ttsStartPointRef.current = null;
+      ttsTextMapRef.current = null;
       clearHighlight();
       const text = extractTextFromHtml(htmlContent, columnsRef.current);
       if (text.trim()) {
@@ -157,6 +190,32 @@ export function useReaderTTS({
     resume,
     speak,
   ]);
+
+  const speakFromRange = useCallback(
+    (
+      range: Range | null,
+      mode: "selection" | "fromRange",
+      fallbackText?: string,
+    ) => {
+      stop();
+      clearHighlight();
+      ttsStartPointRef.current = null;
+      if (contentRef.current) {
+        const map = buildDomTtsTextMap(contentRef.current, { range, mode });
+        if (map.text.trim()) {
+          ttsTextMapRef.current = map;
+          speak(map.text);
+          return;
+        }
+      }
+      ttsTextMapRef.current = null;
+      const trimmed = fallbackText?.trim();
+      if (trimmed) {
+        speak(trimmed);
+      }
+    },
+    [contentRef, stop, speak],
+  );
 
   useEffect(() => {
     if (!isPlaying && !isPaused) {
@@ -192,6 +251,7 @@ export function useReaderTTS({
     isPlaying,
     isPaused,
     speak,
+    speakFromRange,
     stop,
     voices,
     selectedVoice,

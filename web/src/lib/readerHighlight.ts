@@ -1612,3 +1612,312 @@ export const applyUserHighlights = (
     }
   }
 };
+
+export interface TtsTextSegment {
+  node: Text;
+  startOffset: number;
+  endOffset: number;
+  speechStart: number;
+  speechEnd: number;
+}
+
+export interface TtsTextMap {
+  text: string;
+  segments: TtsTextSegment[];
+}
+
+export const buildDomTtsTextMap = (
+  root: HTMLElement | null,
+  options?: {
+    range?: Range | null;
+    mode?: "visible" | "selection" | "fromRange";
+  },
+): TtsTextMap => {
+  if (!root || typeof document === "undefined") {
+    return { text: "", segments: [] };
+  }
+
+  let containers = Array.from(
+    root.querySelectorAll<HTMLElement>("[data-pdf-page] .textLayer"),
+  );
+  if (containers.length === 0) {
+    containers = Array.from(
+      root.querySelectorAll<HTMLElement>(
+        ".deck-slide-frame .deck-slide-surface",
+      ),
+    );
+  }
+  if (containers.length === 0) {
+    containers = Array.from(
+      root.querySelectorAll<HTMLElement>('[role="grid"] [role="gridcell"]'),
+    );
+  }
+  if (containers.length === 0) {
+    return { text: "", segments: [] };
+  }
+
+  const collected: { node: Text; container: HTMLElement }[] = [];
+  for (const container of containers) {
+    const walker = document.createTreeWalker(
+      container,
+      NodeFilter.SHOW_TEXT,
+      null,
+    );
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      const parent = node.parentElement;
+      if (
+        parent?.closest(
+          'script, style, noscript, button, [aria-hidden="true"], .endOfContent',
+        )
+      ) {
+        continue;
+      }
+      if ((node.textContent || "").trim().length === 0) {
+        continue;
+      }
+      collected.push({ node, container });
+    }
+  }
+
+  if (collected.length === 0) {
+    return { text: "", segments: [] };
+  }
+
+  const mode = options?.mode ?? "visible";
+  const range = options?.range ?? null;
+  const slices: {
+    node: Text;
+    startOffset: number;
+    endOffset: number;
+    container: HTMLElement;
+  }[] = [];
+
+  if ((mode === "selection" || mode === "fromRange") && range) {
+    if (mode === "selection") {
+      for (const entry of collected) {
+        let intersects = false;
+        try {
+          intersects = range.intersectsNode(entry.node);
+        } catch {
+          intersects = false;
+        }
+        if (!intersects) continue;
+        const len = entry.node.textContent?.length || 0;
+        const startOffset =
+          entry.node === range.startContainer ? range.startOffset : 0;
+        const endOffset =
+          entry.node === range.endContainer ? range.endOffset : len;
+        slices.push({
+          node: entry.node,
+          startOffset,
+          endOffset,
+          container: entry.container,
+        });
+      }
+    } else {
+      let startIdx = -1;
+      for (let i = 0; i < collected.length; i++) {
+        const entry = collected[i];
+        if (entry.node === range.startContainer) {
+          startIdx = i;
+          break;
+        }
+        let intersects = false;
+        try {
+          intersects = range.intersectsNode(entry.node);
+        } catch {
+          intersects = false;
+        }
+        if (intersects) {
+          startIdx = i;
+          break;
+        }
+      }
+      if (startIdx !== -1) {
+        for (let i = startIdx; i < collected.length; i++) {
+          const entry = collected[i];
+          const len = entry.node.textContent?.length || 0;
+          const startOffset =
+            i === startIdx && entry.node === range.startContainer
+              ? range.startOffset
+              : 0;
+          slices.push({
+            node: entry.node,
+            startOffset,
+            endOffset: len,
+            container: entry.container,
+          });
+        }
+      }
+    }
+  } else {
+    let startIdx = 0;
+    const scrollViewport =
+      root.querySelector<HTMLElement>(".overflow-auto, .overflow-y-auto") ||
+      root;
+    const vp = scrollViewport.getBoundingClientRect();
+    if (vp.width > 0 && vp.height > 0) {
+      for (let i = 0; i < collected.length; i++) {
+        try {
+          const r = document.createRange();
+          r.selectNodeContents(collected[i].node);
+          const rect = r.getBoundingClientRect();
+          if (
+            rect.width > 0 &&
+            rect.height > 0 &&
+            rect.bottom >= vp.top + 4 &&
+            rect.top <= vp.bottom - 4
+          ) {
+            startIdx = i;
+            break;
+          }
+        } catch {}
+      }
+    }
+    for (let i = startIdx; i < collected.length; i++) {
+      const entry = collected[i];
+      slices.push({
+        node: entry.node,
+        startOffset: 0,
+        endOffset: entry.node.textContent?.length || 0,
+        container: entry.container,
+      });
+    }
+  }
+
+  const parts: string[] = [];
+  const segments: TtsTextSegment[] = [];
+  let cursor = 0;
+  let prevEndsWithSpace = true;
+  let prevContainer: HTMLElement | null = null;
+
+  for (const slice of slices) {
+    const raw = slice.node.textContent || "";
+    const lo = Math.max(0, Math.min(slice.startOffset, raw.length));
+    const hi = Math.max(lo, Math.min(slice.endOffset, raw.length));
+    let trimmedStart = lo;
+    while (trimmedStart < hi && /\s/.test(raw[trimmedStart])) {
+      trimmedStart++;
+    }
+    let trimmedEnd = hi;
+    while (trimmedEnd > trimmedStart && /\s/.test(raw[trimmedEnd - 1])) {
+      trimmedEnd--;
+    }
+    if (trimmedStart >= trimmedEnd) continue;
+
+    const piece = raw.slice(trimmedStart, trimmedEnd);
+    if (cursor > 0 && !prevEndsWithSpace && !/^\s/.test(piece)) {
+      const sep = slice.container !== prevContainer ? "\n" : " ";
+      parts.push(sep);
+      cursor += sep.length;
+    }
+
+    segments.push({
+      node: slice.node,
+      startOffset: trimmedStart,
+      endOffset: trimmedEnd,
+      speechStart: cursor,
+      speechEnd: cursor + piece.length,
+    });
+    parts.push(piece);
+    cursor += piece.length;
+    prevEndsWithSpace = /\s$/.test(piece);
+    prevContainer = slice.container;
+  }
+
+  return { text: parts.join(""), segments };
+};
+
+export const highlightTtsTextMapRange = (
+  map: TtsTextMap | null,
+  charIndex: number,
+  length: number,
+  scrollContainer?: HTMLElement | null,
+) => {
+  ensureHighlightStyle();
+  if (!map || map.segments.length === 0 || length <= 0) return;
+
+  const segs = map.segments;
+  let lo = 0;
+  let hi = segs.length - 1;
+  let startIdx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (segs[mid].speechEnd > charIndex) {
+      startIdx = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+
+  const targetEnd = charIndex + length;
+  if (startIdx === -1 || segs[startIdx].speechStart >= targetEnd) return;
+
+  let endIdx = startIdx;
+  while (endIdx + 1 < segs.length && segs[endIdx + 1].speechStart < targetEnd) {
+    endIdx++;
+  }
+
+  const startSeg = segs[startIdx];
+  const endSeg = segs[endIdx];
+  if (!startSeg.node.isConnected || !endSeg.node.isConnected) return;
+
+  const startMax = startSeg.node.textContent?.length || 0;
+  const endMax = endSeg.node.textContent?.length || 0;
+  const startNodeOffset = Math.min(
+    startMax,
+    Math.max(
+      startSeg.startOffset,
+      startSeg.startOffset + Math.max(0, charIndex - startSeg.speechStart),
+    ),
+  );
+  const endNodeOffset = Math.min(
+    endMax,
+    endSeg.endOffset,
+    Math.max(
+      endSeg === startSeg ? startNodeOffset : endSeg.startOffset,
+      endSeg.startOffset + Math.max(0, targetEnd - endSeg.speechStart),
+    ),
+  );
+
+  try {
+    const range = document.createRange();
+    range.setStart(startSeg.node, startNodeOffset);
+    range.setEnd(endSeg.node, endNodeOffset);
+
+    if (
+      typeof CSS !== "undefined" &&
+      "highlights" in CSS &&
+      typeof (window as any).Highlight !== "undefined"
+    ) {
+      const ttsHl = new (window as any).Highlight(range);
+      ttsHl.priority = 3;
+      (CSS as any).highlights.set("tts-active-word", ttsHl);
+    }
+
+    if (typeof requestAnimationFrame !== "undefined") {
+      requestAnimationFrame(() => {
+        try {
+          const rect = range.getBoundingClientRect();
+          if (rect.width === 0 && rect.height === 0) return;
+          const viewportEl =
+            scrollContainer?.querySelector<HTMLElement>(
+              ".overflow-auto, .overflow-y-auto",
+            ) || scrollContainer;
+          const vp = viewportEl
+            ? viewportEl.getBoundingClientRect()
+            : { top: 0, bottom: window.innerHeight };
+          if (rect.top < vp.top + 32 || rect.bottom > vp.bottom - 32) {
+            startSeg.node.parentElement?.scrollIntoView?.({
+              behavior: "smooth",
+              block: "center",
+              inline: "nearest",
+            });
+          }
+        } catch {}
+      });
+    }
+  } catch {}
+};

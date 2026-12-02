@@ -2026,6 +2026,10 @@ dialog[open] .modal-box {
     0 2px 8px -2px rgb(0 0 0 / 0.12);
 }
 
+.deck-slide-surface {
+  contain: layout style paint;
+}
+
 .deck-filmstrip {
   scrollbar-width: thin;
 }
@@ -2126,4 +2130,30 @@ dialog[open] .modal-box {
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+/* PDF Page Surface & PDF.js TextLayer isolation */
+.pdf-page-surface {
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --user-unit: 1;
+  direction: ltr;
+  contain: layout style paint;
+}
+
+.pdf-page-surface .pdf-canvas-wrapper {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  contain: strict;
+  transform: translateZ(0);
+}
+
+.pdf-page-surface .textLayer {
+  text-rendering: auto;
+  font-kerning: normal;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  contain: layout style;
 }

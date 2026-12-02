@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // InlineSpan preserves inline bold/italic runs within a reflowed paragraph or heading block.
@@ -454,7 +455,9 @@ func groupRunsIntoLines(runs []TextRun, pageWidth float64) []Block {
 				}
 				gap := cur.Rect[0] - prev.Rect[2]
 				colThresh := math.Max(1.85*avgSize, 16.0)
-				if gap > colThresh {
+				if startsWithCombiningMark(cur.Text) {
+					shouldSplit = false
+				} else if gap > colThresh {
 					shouldSplit = true
 				} else if i-startIdx == 1 && isStandaloneBulletText(prev.Text) && gap > 0.35*avgSize {
 					shouldSplit = true
@@ -477,10 +480,58 @@ func isStandaloneBulletText(s string) bool {
 	return len(runes) == 1 && bulletRunes[runes[0]]
 }
 
+func startsWithCombiningMark(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	if r == utf8.RuneError {
+		return false
+	}
+	return unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me)
+}
+
+func isRTLText(s string) bool {
+	hasRTL := false
+	for _, r := range s {
+		if unicode.In(r, unicode.Arabic, unicode.Hebrew) {
+			hasRTL = true
+		} else if unicode.In(r, unicode.Latin, unicode.Greek, unicode.Cyrillic) {
+			return false
+		}
+	}
+	return hasRTL
+}
+
+// reorderVisualRTLRuns restores logical reading order for contiguous RTL run segments
+// sorted visually left-to-right by X coordinate.
+func reorderVisualRTLRuns(runs []TextRun) []TextRun {
+	if len(runs) < 2 {
+		return runs
+	}
+	out := append([]TextRun(nil), runs...)
+	i := 0
+	for i < len(out) {
+		if !isRTLText(out[i].Text) {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(out) && isRTLText(out[j].Text) {
+			j++
+		}
+		if j-i >= 2 {
+			for l, r := i, j-1; l < r; l, r = l+1, r-1 {
+				out[l], out[r] = out[r], out[l]
+			}
+		}
+		i = j
+	}
+	return out
+}
+
 func buildBlockFromRuns(runs []TextRun) (Block, bool) {
 	if len(runs) == 0 {
 		return Block{}, false
 	}
+	runs = reorderVisualRTLRuns(runs)
 	var text strings.Builder
 	var spans []InlineSpan
 	var sizeSum float64
@@ -508,8 +559,17 @@ func buildBlockFromRuns(runs []TextRun) (Block, bool) {
 			rect[3] = math.Max(rect[3], r.Rect[3])
 
 			gap := r.Rect[0] - prev.Rect[2]
+			if gap < 0 && isRTLText(prev.Text) && isRTLText(r.Text) {
+				gap = prev.Rect[0] - r.Rect[2]
+			}
 			avgSize := 0.5 * (prev.FontSize + r.FontSize)
-			if gap > 0.22*avgSize && !strings.HasSuffix(text.String(), " ") && !strings.HasPrefix(r.Text, " ") {
+			spaceThresh := 0.22 * avgSize
+			if lastPrev, _ := utf8.DecodeLastRuneInString(strings.TrimRightFunc(prev.Text, unicode.IsSpace)); lastPrev != utf8.RuneError && isCJKLikeRune(lastPrev) {
+				if firstCur, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(r.Text, unicode.IsSpace)); firstCur != utf8.RuneError && isCJKLikeRune(firstCur) {
+					spaceThresh = 0.85 * avgSize
+				}
+			}
+			if !startsWithCombiningMark(r.Text) && gap > spaceThresh && !strings.HasSuffix(text.String(), " ") && !strings.HasPrefix(r.Text, " ") {
 				text.WriteByte(' ')
 				appendSpan(" ", prev.Bold, prev.Italic)
 			}
@@ -689,36 +749,24 @@ func orderByColumns(blocks []Block, pageWidth float64) []Block {
 		}
 
 		sortTopToBottom(spanning)
-		colTopY := math.Inf(-1)
-		colBotY := math.Inf(1)
 		for c := 0; c < kCols; c++ {
 			sortTopToBottom(cols[c])
-			if cols[c][0].Rect[3] > colTopY {
-				colTopY = cols[c][0].Rect[3]
-			}
-			if cols[c][len(cols[c])-1].Rect[1] < colBotY {
-				colBotY = cols[c][len(cols[c])-1].Rect[1]
-			}
 		}
 
-		var topSpan, botSpan []Block
-		for _, s := range spanning {
-			if s.Rect[1] >= colTopY-2.0 {
-				topSpan = append(topSpan, s)
-			} else if s.Rect[3] <= colBotY+2.0 {
-				botSpan = append(botSpan, s)
-			} else {
-				// Place mid-page spanning block at top by default so it isn't orphaned.
-				topSpan = append(topSpan, s)
-			}
-		}
-
+		colNext := make([]int, kCols)
 		out := make([]Block, 0, len(blocks))
-		out = append(out, topSpan...)
-		for c := 0; c < kCols; c++ {
-			out = append(out, cols[c]...)
+		for _, sp := range spanning {
+			for c := 0; c < kCols; c++ {
+				for colNext[c] < len(cols[c]) && cols[c][colNext[c]].Rect[1] >= sp.Rect[3]-2.0 {
+					out = append(out, cols[c][colNext[c]])
+					colNext[c]++
+				}
+			}
+			out = append(out, sp)
 		}
-		out = append(out, botSpan...)
+		for c := 0; c < kCols; c++ {
+			out = append(out, cols[c][colNext[c]:]...)
+		}
 		return out, true
 	}
 

@@ -82,10 +82,13 @@ func TestAudiobookCoverFallback(t *testing.T) {
 		t.Fatalf("fallback cover SVG is invalid XML: %v\n%s", err, string(meta.CoverData))
 	}
 	svg := string(meta.CoverData)
-	for _, want := range []string{"<svg", "FLAC", "ac-center-clip", "NovelHub WaxFlow Engine"} {
+	for _, want := range []string{"<svg", "FLAC", "ac-center-clip", "AUDIOBOOK STUDIO"} {
 		if !strings.Contains(svg, want) {
 			t.Errorf("fallback cover SVG missing %q\n%s", want, svg)
 		}
+	}
+	if strings.Contains(svg, "NovelHub WaxFlow Engine") {
+		t.Errorf("unexpected engine watermark in audio cover:\n%s", svg)
 	}
 }
 
@@ -124,7 +127,7 @@ func TestAudiobookUnreadableFileFallsBack(t *testing.T) {
 		t.Fatalf("unreadable fallback SVG is invalid XML: %v", err)
 	}
 	svg := string(meta.CoverData)
-	if !strings.Contains(svg, "M4A") || !strings.Contains(svg, "NovelHub WaxFlow Engine") {
+	if !strings.Contains(svg, "M4A") || !strings.Contains(svg, "AUDIOBOOK STUDIO") {
 		t.Errorf("expected M4A AudioCard SVG fallback, got:\n%s", svg)
 	}
 }
@@ -199,9 +202,12 @@ func TestAudiobookWAVMetadataProbeViaWaxflow(t *testing.T) {
 		t.Fatalf("WAV fallback SVG is invalid XML: %v\n%s", err, string(meta.CoverData))
 	}
 	svg := string(meta.CoverData)
-	for _, want := range []string{"WAV", "8.0 kHz · Mono", "NovelHub WaxFlow Engine"} {
+	for _, want := range []string{"WAV", "8.0 kHz · Mono", "AUDIO STREAM"} {
 		if !strings.Contains(svg, want) {
 			t.Errorf("expected WAV AudioCard cover to contain %q\n%s", want, svg)
 		}
+	}
+	if strings.Contains(svg, "NovelHub WaxFlow Engine") {
+		t.Errorf("unexpected WaxFlow engine watermark in WAV cover")
 	}
 }

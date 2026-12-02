@@ -323,7 +323,18 @@ func TestDOCXParserUsesWordCraftCoverInsteadOfEmbeddedLogo(t *testing.T) {
 		t.Fatalf("ParseMetadata: %v", err)
 	}
 	s := string(meta.CoverData)
-	if !meta.IsDefaultCover || meta.CoverType != "image/svg+xml" || !strings.Contains(s, "NovelHub WordCraft Engine") {
+	if !meta.IsDefaultCover || meta.CoverType != "image/svg+xml" || !strings.Contains(s, "DOCUMENT PREVIEW") || !strings.Contains(s, "University Thesis Opening") {
 		t.Fatalf("expected WordCraft SVG cover instead of embedded logo, got IsDefault=%v type=%q body=%s", meta.IsDefaultCover, meta.CoverType, s)
+	}
+	if strings.Contains(s, "NovelHub WordCraft Engine") || strings.Contains(s, "<image ") {
+		t.Fatalf("expected no engine watermark or unreferenced standalone logo inside SVG:\n%s", s)
+	}
+	plainCh, err := NewParser().ExtractPlainTextChapters(path)
+	if err != nil || len(plainCh) == 0 || !strings.Contains(plainCh[0].Content, "University Thesis Opening") {
+		t.Fatalf("ExtractPlainTextChapters = %+v, err=%v", plainCh, err)
+	}
+	combMeta, combSpine, err := NewParser().ParseMetadataAndSpine(path)
+	if err != nil || combMeta == nil || len(combSpine) == 0 {
+		t.Fatalf("ParseMetadataAndSpine: err=%v spine=%v", err, combSpine)
 	}
 }

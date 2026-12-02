@@ -549,11 +549,21 @@ func (s *bookService) ExtractMetadata(ctx context.Context, bookID string) error 
 	file := s.preferReadableFile(files)
 	filePath := file.Path
 	meta := &ebookparse.BookMetadata{}
+	var spine []ebookparse.ChapterData
 	parser, parserErr := s.parserForFile(file)
 	if parserErr == nil {
-		parsed, err := parser.ParseMetadata(filePath)
-		if err == nil && parsed != nil {
-			meta = parsed
+		if combined, ok := parser.(ebookparse.SpineMetadataExtractor); ok {
+			if parsedMeta, parsedSpine, err := combined.ParseMetadataAndSpine(filePath); err == nil {
+				if parsedMeta != nil {
+					meta = parsedMeta
+				}
+				spine = parsedSpine
+			}
+		} else {
+			parsed, err := parser.ParseMetadata(filePath)
+			if err == nil && parsed != nil {
+				meta = parsed
+			}
 		}
 		if len(meta.CoverData) == 0 {
 			if coverData, coverType, err := fallbackCoverFromImages(parser, filePath, file.Format); err == nil {
@@ -593,8 +603,7 @@ func (s *bookService) ExtractMetadata(ctx context.Context, bookID string) error 
 		}
 	}
 
-	var spine []ebookparse.ChapterData
-	if parserErr == nil {
+	if parserErr == nil && len(spine) == 0 {
 		if parsed, err := parser.ParseSpine(filePath); err == nil {
 			spine = parsed
 		}

@@ -2,6 +2,10 @@ import { Lock, RefreshCw } from "lucide-react";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  getToolbarPosition,
+  getVisibleSelectionRect,
+} from "@/hooks/useReaderSelection";
+import {
   getPdfPageFilter,
   parsePdfHighlightPage,
 } from "@/lib/pdfTheme";
@@ -27,14 +31,24 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   highlights = [],
   onCreateHighlight,
   onOpenQuoteCard,
+  ttsSupported = false,
+  onReadSelection,
+  onReadFromHere,
 }) => {
   const { t } = useTranslation();
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
   const swipeStartXRef = useRef<number | null>(null);
   const swipeStartYRef = useRef<number | null>(null);
   const pageChangeTimerRef = useRef<number | null>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const pendingScrollPageRef = useRef<number | null>(null);
+  const programmaticScrollUntilRef = useRef<number>(0);
+
+  const setScrollContainerRef = useCallback((node: HTMLDivElement | null) => {
+    containerRef.current = node;
+    setContainerEl(node);
+  }, []);
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [totalPages, setTotalPages] = useState(0);
@@ -50,14 +64,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [reloadToken, setReloadToken] = useState(0);
 
   const [fitMode, setFitMode] = useState<PdfFitMode>("width");
-  const [viewMode, setViewMode] = useState<PdfViewMode>(() =>
-    typeof window !== "undefined" && window.innerWidth < 768
-      ? "scroll"
-      : "single",
-  );
+  const [viewMode, setViewMode] = useState<PdfViewMode>("scroll");
   const [customScale, setCustomScale] = useState(1.0);
   const [rotation, setRotation] = useState(0);
-  const [originalColors, setOriginalColors] = useState(false);
+  const [originalColors, setOriginalColors] = useState(true);
   const [containerSize, setContainerSize] = useState({ width: 800, height: 900 });
   const [baseDims, setBaseDims] = useState({ width: 612, height: 792 });
   const [pageDimsMap, setPageDimsMap] = useState<
@@ -69,6 +79,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     pageNumber: number;
     top: number;
     left: number;
+    placement: "above" | "below";
+    range: Range | null;
   } | null>(null);
 
   const highlightsPerPage = useMemo(() => {
@@ -89,20 +101,44 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   // Track viewport size for responsive fit-width / fit-page scale computation.
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
+    if (!containerEl) return;
     const measure = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setContainerSize({ width: rect.width, height: rect.height });
-      }
+      const rect = containerEl.getBoundingClientRect();
+      const rawW = containerEl.clientWidth > 0 ? containerEl.clientWidth : rect.width;
+      const rawH = containerEl.clientHeight > 0 ? containerEl.clientHeight : rect.height;
+      if (rawW <= 0 || rawH <= 0) return;
+
+      const cs = window.getComputedStyle(containerEl);
+      const computedPadX =
+        (Number.parseFloat(cs.paddingLeft) || 0) +
+        (Number.parseFloat(cs.paddingRight) || 0);
+      const computedPadY =
+        (Number.parseFloat(cs.paddingTop) || 0) +
+        (Number.parseFloat(cs.paddingBottom) || 0);
+      const fallbackPad = rawW < 640 ? 24 : 48;
+      const padX = computedPadX > 0 ? computedPadX : fallbackPad;
+      const padY = computedPadY > 0 ? computedPadY : fallbackPad;
+
+      const innerW = Math.max(160, Math.floor(rawW - padX - 2));
+      const innerH = Math.max(160, Math.floor(rawH - padY - 2));
+      setContainerSize((prev) =>
+        prev.width === innerW && prev.height === innerH
+          ? prev
+          : { width: innerW, height: innerH },
+      );
     };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    window.addEventListener("resize", measure);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(measure);
+      ro.observe(containerEl);
+    }
+    return () => {
+      window.removeEventListener("resize", measure);
+      ro?.disconnect();
+    };
+  }, [containerEl]);
 
   // Load PDF document and outlines.
   useEffect(() => {
@@ -133,9 +169,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         activeDoc = doc;
         setPdfDoc(doc);
         setTotalPages(doc.numPages);
+        setPageDimsMap({});
         const clamped = Math.min(Math.max(1, initialPage), Math.max(1, doc.numPages));
         setCurrentPage(clamped);
         pendingScrollPageRef.current = clamped > 1 ? clamped : null;
+        try {
+          const firstPage = await doc.getPage(clamped);
+          if (!cancelled) {
+            const vp = firstPage.getViewport({ scale: 1 });
+            setBaseDims({ width: vp.width, height: vp.height });
+            setPageDimsMap({ [clamped]: { width: vp.width, height: vp.height } });
+          }
+        } catch {
+          // Non-fatal: page dimensions will still be reported on canvas mount.
+        }
+        if (cancelled) return;
         setPasswordNeeded(false);
         setPasswordWrong(false);
         setLoading(false);
@@ -180,21 +228,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
   }, [currentPage, pageDimsMap]);
 
+  const isQuarterTurn = rotation % 180 !== 0;
+
   const activeScale = useMemo(() => {
     if (fitMode === "custom") {
       return customScale;
     }
-    const padX = containerSize.width < 640 ? 16 : 48;
-    const padY = 32;
-    const availW = Math.max(200, containerSize.width - padX);
-    const availH = Math.max(240, containerSize.height - padY);
-    const wScale = availW / Math.max(1, baseDims.width);
+    const pageW = Math.max(1, isQuarterTurn ? baseDims.height : baseDims.width);
+    const pageH = Math.max(1, isQuarterTurn ? baseDims.width : baseDims.height);
+    const wScale = containerSize.width / pageW;
     if (fitMode === "width") {
-      return Math.min(2.5, Math.max(0.4, wScale));
+      return Math.min(5.0, Math.max(0.1, wScale));
     }
-    const hScale = availH / Math.max(1, baseDims.height);
-    return Math.min(2.5, Math.max(0.4, Math.min(wScale, hScale)));
-  }, [fitMode, customScale, containerSize, baseDims]);
+    const hScale = containerSize.height / pageH;
+    return Math.min(5.0, Math.max(0.1, Math.min(wScale, hScale)));
+  }, [fitMode, customScale, containerSize, baseDims, isQuarterTurn]);
 
   const handlePageDimensions = useCallback(
     (pNum: number, width: number, height: number) => {
@@ -251,6 +299,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       if (viewMode === "scroll") {
         const node = pageRefs.current.get(clamped);
         if (node) {
+          programmaticScrollUntilRef.current = performance.now() + 450;
           node.scrollIntoView?.({ behavior: "smooth", block: "start" });
         } else {
           pendingScrollPageRef.current = clamped;
@@ -272,46 +321,67 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   // Execute pending scroll once page placeholders mount in scroll mode.
   useEffect(() => {
-    if (viewMode !== "scroll" || pendingScrollPageRef.current == null || totalPages <= 0) {
+    if (
+      viewMode !== "scroll" ||
+      !containerEl ||
+      pendingScrollPageRef.current == null ||
+      totalPages <= 0
+    ) {
       return;
     }
     const target = pendingScrollPageRef.current;
     pendingScrollPageRef.current = null;
     requestAnimationFrame(() => {
-      pageRefs.current.get(target)?.scrollIntoView?.({ behavior: "auto", block: "start" });
+      const node = pageRefs.current.get(target);
+      if (node) {
+        programmaticScrollUntilRef.current = performance.now() + 450;
+        node.scrollIntoView?.({ behavior: "auto", block: "start" });
+      }
     });
-  }, [viewMode, totalPages, pdfDoc]);
+  }, [viewMode, containerEl, totalPages, pdfDoc]);
 
-  // Update active page during continuous scroll using IntersectionObserver.
+  // Update active page during continuous scroll based on visible viewport overlap.
   useEffect(() => {
-    if (viewMode !== "scroll" || !containerRef.current || totalPages <= 0) return;
-    if (typeof IntersectionObserver === "undefined") return;
+    if (viewMode !== "scroll" || !containerEl || totalPages <= 0) return;
 
-    const root = containerRef.current;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        let bestPage: number | null = null;
-        let bestRatio = 0;
-        for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio > bestRatio) {
-            const pAttr = (entry.target as HTMLElement).dataset.pageNum;
-            const p = pAttr ? Number.parseInt(pAttr, 10) : NaN;
-            if (Number.isFinite(p)) {
-              bestPage = p;
-              bestRatio = entry.intersectionRatio;
-            }
-          }
+    let rafId = 0;
+    const updateActivePage = () => {
+      if (performance.now() < programmaticScrollUntilRef.current) return;
+      const rootRect = containerEl.getBoundingClientRect();
+      if (rootRect.height <= 0 || rootRect.width <= 0) return;
+      let bestPage: number | null = null;
+      let bestOverlap = 0;
+      pageRefs.current.forEach((node, pNum) => {
+        const rect = node.getBoundingClientRect();
+        const overlap =
+          Math.min(rect.bottom, rootRect.bottom) -
+          Math.max(rect.top, rootRect.top);
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          bestPage = pNum;
         }
-        if (bestPage != null) {
-          setCurrentPage(bestPage);
-        }
-      },
-      { root, threshold: [0.25, 0.55, 0.85] },
-    );
+      });
+      if (bestPage != null && bestOverlap > 0) {
+        setCurrentPage(bestPage);
+      }
+    };
 
-    pageRefs.current.forEach((node) => observer.observe(node));
-    return () => observer.disconnect();
-  }, [viewMode, totalPages, pdfDoc]);
+    const onScroll = () => {
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        updateActivePage();
+      });
+    };
+
+    containerEl.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      containerEl.removeEventListener("scroll", onScroll);
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [viewMode, containerEl, totalPages, pdfDoc]);
 
   // Keyboard navigation in single-page mode.
   useEffect(() => {
@@ -351,14 +421,38 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       : currentPage;
 
     const range = sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
-    const rect = range?.getBoundingClientRect();
+    const pos = range
+      ? getToolbarPosition(
+          getVisibleSelectionRect(range),
+          window.innerWidth,
+          window.innerHeight,
+        )
+      : {
+          top: 120,
+          left: Math.max(8, containerSize.width / 2 - 180),
+          placement: "below" as const,
+        };
     setSelectionState({
       text,
       pageNumber: Number.isFinite(pageNum) ? pageNum : currentPage,
-      top: rect ? Math.max(64, rect.top - 10) : 120,
-      left: rect ? rect.left + rect.width / 2 : containerSize.width / 2,
+      top: pos.top,
+      left: pos.left,
+      placement: pos.placement,
+      range: range ? range.cloneRange() : null,
     });
   };
+
+  useEffect(() => {
+    if (!selectionState) return;
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        window.getSelection()?.removeAllRanges();
+        setSelectionState(null);
+      }
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [selectionState]);
 
   if (passwordNeeded) {
     return (
@@ -445,15 +539,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         onJumpToPage={goToPage}
         onZoomIn={() => {
           setFitMode("custom");
-          setCustomScale(Math.min(2.5, Number((activeScale + 0.15).toFixed(2))));
+          setCustomScale(Math.min(4.0, Number((activeScale + 0.15).toFixed(2))));
         }}
         onZoomOut={() => {
           setFitMode("custom");
-          setCustomScale(Math.max(0.4, Number((activeScale - 0.15).toFixed(2))));
+          setCustomScale(Math.max(0.25, Number((activeScale - 0.15).toFixed(2))));
         }}
-        onToggleFitMode={() =>
-          setFitMode((m) => (m === "width" ? "page" : "width"))
-        }
+        onSelectFitMode={(mode) => setFitMode(mode)}
         onToggleViewMode={() => {
           const next: PdfViewMode = viewMode === "single" ? "scroll" : "single";
           pendingScrollPageRef.current = next === "scroll" ? currentPage : null;
@@ -464,8 +556,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       />
 
       <div
-        ref={containerRef}
-        className="flex-1 min-h-0 overflow-auto p-3 sm:p-6 flex flex-col items-center gap-4"
+        ref={setScrollContainerRef}
+        className="flex-1 min-h-0 overflow-auto p-3 sm:p-6 flex flex-col gap-4"
+        onMouseDown={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (!target?.closest?.('[data-reader-toolbar="true"]')) {
+            setSelectionState((prev) => (prev !== null ? null : prev));
+          }
+        }}
         onMouseUp={handleTextSelectionCheck}
         onTouchStart={(e) => {
           if (viewMode !== "single" || e.touches.length !== 1) return;
@@ -492,21 +590,25 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         }}
       >
         {viewMode === "single" ? (
-          <PdfPageCanvas
-            pdfDoc={pdfDoc}
-            pageNumber={currentPage}
-            scale={activeScale}
-            rotation={rotation}
-            filterStyle={filterStyle}
-            highlightCount={highlightsPerPage.get(currentPage) || 0}
-            onPageDimensions={handlePageDimensions}
-          />
+          <div className="shrink-0 mx-auto my-auto">
+            <PdfPageCanvas
+              pdfDoc={pdfDoc}
+              pageNumber={currentPage}
+              scale={activeScale}
+              rotation={rotation}
+              filterStyle={filterStyle}
+              highlightCount={highlightsPerPage.get(currentPage) || 0}
+              onPageDimensions={handlePageDimensions}
+            />
+          </div>
         ) : (
           pagesArray.map((pNum) => {
             const shouldMountCanvas = Math.abs(pNum - currentPage) <= 2;
             const dims = pageDimsMap[pNum] || baseDims;
-            const estW = Math.floor(dims.width * activeScale);
-            const estH = Math.floor(dims.height * activeScale);
+            const effW = isQuarterTurn ? dims.height : dims.width;
+            const effH = isQuarterTurn ? dims.width : dims.height;
+            const estW = Math.floor(effW * activeScale);
+            const estH = Math.floor(effH * activeScale);
             return (
               <div
                 key={pNum}
@@ -516,7 +618,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   else pageRefs.current.delete(pNum);
                 }}
                 style={{ minHeight: `${estH}px`, minWidth: `${estW}px` }}
-                className="flex justify-center shrink-0"
+                className="flex justify-center shrink-0 mx-auto"
               >
                 {shouldMountCanvas ? (
                   <PdfPageCanvas
@@ -548,12 +650,22 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           toolbarPos={{
             top: selectionState.top,
             left: selectionState.left,
-            placement: "above",
+            placement: selectionState.placement,
           }}
-          isSupported={false}
+          isSupported={Boolean(
+            ttsSupported && (onReadSelection || onReadFromHere),
+          )}
           selectedText={selectionState.text}
-          onReadSelection={() => {}}
-          onReadFromHere={() => {}}
+          onReadSelection={() => {
+            onReadSelection?.(selectionState.text, selectionState.range);
+            window.getSelection()?.removeAllRanges();
+            setSelectionState(null);
+          }}
+          onReadFromHere={() => {
+            onReadFromHere?.(selectionState.text, selectionState.range);
+            window.getSelection()?.removeAllRanges();
+            setSelectionState(null);
+          }}
           onCopyText={() => {
             if (navigator.clipboard?.writeText) {
               void navigator.clipboard.writeText(selectionState.text);

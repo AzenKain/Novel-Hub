@@ -1310,7 +1310,23 @@
       "cell_empty": "(Vuoto)",
       "series_fallback": "Serie {{index}}",
       "close_charts": "Chiudi pannello",
-      "tables_heading": "Tabelle"
+      "tables_heading": "Tabelle",
+      "filter_menu": "Filtra {{col}}",
+      "filter_sort_az": "Ordina dalla A alla Z",
+      "filter_sort_za": "Ordina dalla Z alla A",
+      "filter_clear_col": "Cancella filtro da \"{{col}}\"",
+      "filter_clear_all": "Cancella filtri",
+      "filter_search_placeholder": "Cerca",
+      "filter_select_all": "(Seleziona tutto)",
+      "filter_select_all_search": "(Seleziona tutti i risultati)",
+      "filter_blanks": "(Vuote)",
+      "filter_apply": "OK",
+      "filter_cancel": "Annulla",
+      "filter_active_summary": "Filtro attivo: {{visible}} di {{total}} righe",
+      "filter_no_matches": "Nessun valore corrispondente",
+      "drag_to_move": "Trascina per spostare",
+      "resize_object": "Trascina l'angolo per ridimensionare",
+      "reset_object_position": "Ripristina posizione"
     }
   },
   "analytics": {

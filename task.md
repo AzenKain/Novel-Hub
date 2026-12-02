@@ -35,7 +35,7 @@ Danh sách các hạng mục cải thiện và tính năng mới cho dự án No
   - Tách các sub-view theo định dạng đọc để giảm rủi ro regression khi bảo trì và tuân thủ quy chuẩn modular trong `AGENTS.md`.
   - Đảm bảo `bun run typecheck`, `bun run build` và tests frontend pass sạch.
 
-- [ ] **6. Đồng bộ README, Docs & bổ sung Client Setup Guides**
+- [x] **6. Đồng bộ README, Docs & bổ sung Client Setup Guides**
   - Cập nhật `README.md` và `docs/` (đồng bộ các ngôn ngữ) bổ sung các tính năng hiện có nhưng chưa được liệt kê đầy đủ: Ambient Soundscapes, Inline Translation, Custom Themes, Webhooks, Audit Logs, KOReader Sync.
   - Rà soát và sửa các sai lệch nhỏ trong tài liệu (ví dụ thông tin về PDF cover, yêu cầu phiên bản Go trong `deployment.md`).
   - Bổ sung mục **Client Setup Guides** hướng dẫn từng bước kết nối Kobo, KOReader, Mihon/Tachiyomi, WebDAV, Calibre Companion, VBook.

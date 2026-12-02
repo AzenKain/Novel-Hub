@@ -170,9 +170,15 @@ type UseReaderSelectionArgs = {
     note?: string,
   ) => Promise<unknown>;
   speak: (text: string) => void;
+  speakFromRange?: (
+    range: Range | null,
+    mode: "selection" | "fromRange",
+    fallbackText?: string,
+  ) => void;
   stop: () => void;
   chapterIndex?: number;
   chapterId?: string;
+  disabled?: boolean;
 };
 
 /** Tracks text selection and toolbar positioning. */
@@ -183,9 +189,11 @@ export function useReaderSelection({
   ttsStartPointRef,
   addHighlight,
   speak,
+  speakFromRange,
   stop,
   chapterIndex,
   chapterId,
+  disabled = false,
 }: UseReaderSelectionArgs) {
   const [selectionRange, setSelectionRange] = useState<Range | null>(null);
   const selectionRangeRef = useRef<Range | null>(null);
@@ -202,6 +210,10 @@ export function useReaderSelection({
   });
 
   useEffect(() => {
+    if (disabled) {
+      clearActiveSelectionHighlight();
+      return;
+    }
     const container = columnsRef.current || contentRef.current;
     if (selectionRange) {
       setActiveSelectionHighlight(
@@ -215,9 +227,17 @@ export function useReaderSelection({
     return () => {
       clearActiveSelectionHighlight();
     };
-  }, [selectionRange]);
+  }, [selectionRange, disabled]);
 
   useEffect(() => {
+    if (disabled) {
+      savedSelectionRef.current = null;
+      selectionRangeRef.current = null;
+      setSelectionRange((prev) => (prev !== null ? null : prev));
+      clearActiveSelectionHighlight();
+      return;
+    }
+
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     let isMouseDown = false;
     let isTouchActive = false;
@@ -374,7 +394,7 @@ export function useReaderSelection({
       window.removeEventListener("resize", onReposition);
       window.removeEventListener("scroll", onReposition);
     };
-  }, [columnsRef, contentRef, savedSelectionRef]);
+  }, [columnsRef, contentRef, savedSelectionRef, disabled]);
 
   const handleHighlight = async (color: string, note?: string) => {
     const saved = savedSelectionRef.current;
@@ -450,6 +470,17 @@ export function useReaderSelection({
 
   const handleReadSelection = () => {
     const container = columnsRef.current || contentRef.current;
+    if (!columnsRef.current && speakFromRange && selectionRange) {
+      const textToRead =
+        savedSelectionRef.current?.selectedText || selectionRange.toString();
+      if (textToRead && textToRead.trim()) {
+        speakFromRange(selectionRange, "selection", textToRead.trim());
+        clearActiveSelectionHighlight();
+        savedSelectionRef.current = null;
+        setSelectionRange(null);
+      }
+      return;
+    }
     if (!savedSelectionRef.current && container && selectionRange) {
       savedSelectionRef.current = saveSelection(container, selectionRange);
     }
@@ -472,6 +503,17 @@ export function useReaderSelection({
 
   const handleReadFromHere = () => {
     const container = columnsRef.current || contentRef.current;
+    if (!columnsRef.current && speakFromRange && selectionRange) {
+      const textToRead =
+        savedSelectionRef.current?.selectedText || selectionRange.toString();
+      if (textToRead && textToRead.trim()) {
+        speakFromRange(selectionRange, "fromRange", textToRead.trim());
+        clearActiveSelectionHighlight();
+        savedSelectionRef.current = null;
+        setSelectionRange(null);
+      }
+      return;
+    }
     if (!savedSelectionRef.current && container && selectionRange) {
       savedSelectionRef.current = saveSelection(container, selectionRange);
     }

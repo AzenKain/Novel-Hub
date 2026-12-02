@@ -129,7 +129,7 @@ func (h *ReaderController) GetGrid(c fiber.Ctx) error {
 		return apperrors.HandleError(c, err)
 	}
 
-	c.Set(fiber.HeaderCacheControl, "private, max-age=3600")
+	c.Set(fiber.HeaderCacheControl, "private, no-cache")
 	return c.JSON(response.CommonResponse{Status: true, Data: grid})
 }
 

@@ -311,3 +311,53 @@ func resolveHTMLAssetSrc(ap string, opts RenderOptions) string {
 	}
 	return clean
 }
+
+// RenderSlidePlainText extracts clean plain text from a slide for search indexing without HTML overhead.
+func (d *Deck) RenderSlidePlainText(slideIdx int, includeNotes bool) string {
+	if d == nil || slideIdx < 0 || slideIdx >= len(d.Slides) {
+		return ""
+	}
+	sl := d.Slides[slideIdx]
+	var out strings.Builder
+	writePart := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		out.WriteString(s)
+	}
+	for _, el := range sl.Elements {
+		if el.Text != nil {
+			writePart(textBodyPlainText(el.Text))
+		}
+		if el.Table != nil {
+			for _, row := range el.Table.Rows {
+				var cells []string
+				for _, cell := range row.Cells {
+					if cell.Merged || cell.Text == nil {
+						continue
+					}
+					if t := strings.TrimSpace(textBodyPlainText(cell.Text)); t != "" {
+						cells = append(cells, t)
+					}
+				}
+				if len(cells) > 0 {
+					writePart(strings.Join(cells, " "))
+				}
+			}
+		}
+		if el.Chart != nil {
+			writePart(el.Chart.Title)
+			if len(el.Chart.Categories) > 0 {
+				writePart(strings.Join(el.Chart.Categories, " "))
+			}
+		}
+	}
+	if includeNotes && strings.TrimSpace(sl.Notes) != "" {
+		writePart(sl.Notes)
+	}
+	return out.String()
+}

@@ -50,6 +50,9 @@ export const ReaderDocumentStage: React.FC<ReaderDocumentStageProps> = ({
   highlights,
   onCreatePdfHighlight,
   onOpenQuoteCard,
+  ttsSupported,
+  onPdfReadSelection,
+  onPdfReadFromHere,
   deckInitialSlide,
   deckJumpSlide,
   onDeckJumpHandled,
@@ -83,6 +86,9 @@ export const ReaderDocumentStage: React.FC<ReaderDocumentStageProps> = ({
           highlights={highlights}
           onCreateHighlight={onCreatePdfHighlight}
           onOpenQuoteCard={onOpenQuoteCard}
+          ttsSupported={ttsSupported}
+          onReadSelection={onPdfReadSelection}
+          onReadFromHere={onPdfReadFromHere}
         />
       </React.Suspense>
     );

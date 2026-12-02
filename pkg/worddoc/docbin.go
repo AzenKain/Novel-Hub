@@ -326,6 +326,13 @@ func buildDocBlocks(
 			if istdChar != 0xFFFF && istdChar != 10 && istdChar != 0x0FFF {
 				runProps.StyleID = fmt.Sprintf("istd:%d", istdChar)
 			}
+			if rCh >= 0xD800 && rCh <= 0xDBFF && j+1 < idx {
+				next := runes[j+1]
+				if next >= 0xDC00 && next <= 0xDFFF {
+					rCh = rune(0x10000) + ((rCh - 0xD800) << 10) + (next - 0xDC00)
+					j++
+				}
+			}
 
 			switch rCh {
 			case '\x01': // Inline picture / embedded object
@@ -463,6 +470,61 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 		case sprmTTableHeader:
 			if len(prl.operand) >= 1 && prl.operand[0] != 0 {
 				rm.isHeader = true
+			}
+		case sprmTDefTbl:
+			// [MS-DOC] TDefTableOperand: cb(2B), itcMac(1B), rgdxaCenter((itcMac+1)*2B), rgtc(itcMac*20B)
+			if len(prl.operand) >= 3 {
+				itcMac := int(prl.operand[2])
+				if itcMac > 0 && itcMac <= MaxTableCols {
+					rgtcOff := 3 + (itcMac+1)*2
+					inMerge := false
+					mergeStart := uint8(0)
+					for c := 0; c < itcMac && rgtcOff+c*20+20 <= len(prl.operand); c++ {
+						tc := prl.operand[rgtcOff+c*20 : rgtcOff+c*20+20]
+						grf := binary.LittleEndian.Uint16(tc[0:2])
+						fFirstMerged := grf&0x0001 != 0
+						fMerged := grf&0x0002 != 0
+						fVertMerge := grf&0x0020 != 0
+						fVertRestart := grf&0x0040 != 0
+						va := (grf >> 7) & 0x03
+						col := uint8(c)
+						if _, exists := rm.valign[col]; !exists {
+							switch va {
+							case 1:
+								rm.valign[col] = "center"
+							case 2:
+								rm.valign[col] = "bottom"
+							}
+						}
+						if _, exists := rm.vmerge[col]; !exists {
+							if fVertRestart {
+								rm.vmerge[col] = "restart"
+							} else if fVertMerge {
+								rm.vmerge[col] = "continue"
+							}
+						}
+						if fFirstMerged {
+							if inMerge && col > mergeStart+1 {
+								rm.merges = append(rm.merges, [2]uint8{mergeStart, col})
+							}
+							mergeStart = col
+							inMerge = true
+						} else if fMerged {
+							if !inMerge {
+								mergeStart = col
+								inMerge = true
+							}
+						} else if inMerge {
+							if col > mergeStart+1 {
+								rm.merges = append(rm.merges, [2]uint8{mergeStart, col})
+							}
+							inMerge = false
+						}
+					}
+					if inMerge && uint8(itcMac) > mergeStart+1 {
+						rm.merges = append(rm.merges, [2]uint8{mergeStart, uint8(itcMac)})
+					}
+				}
 			}
 		case sprmTMerge:
 			if len(prl.operand) >= 2 {

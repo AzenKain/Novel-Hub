@@ -141,6 +141,31 @@ func resolvePPTColor(raw uint32, scheme [8]string) (string, bool) {
 	}
 }
 
+// resolveODrawColor converts an OfficeArtCOLORREF from ODRAW OPT records (0x0181, 0x0183, 0x01C0).
+// Unlike PPT COLORREF, explicit RGB (idx == 0x00) includes #000000 black verbatim.
+func resolveODrawColor(raw uint32, scheme [8]string) (string, bool) {
+	r := uint8(raw & 0xFF)
+	g := uint8((raw >> 8) & 0xFF)
+	b := uint8((raw >> 16) & 0xFF)
+	idx := uint8((raw >> 24) & 0xFF)
+	switch {
+	case idx == 0xFF:
+		return "", false
+	case idx == 0x08:
+		slot := int(r)
+		if slot >= 0 && slot < len(scheme) && scheme[slot] != "" {
+			return scheme[slot], true
+		}
+		return "", false
+	case idx == 0x00 || idx == 0xFE:
+		return fmt.Sprintf("#%02X%02X%02X", r, g, b), true
+	case idx < 8 && scheme[idx] != "":
+		return scheme[idx], true
+	default:
+		return fmt.Sprintf("#%02X%02X%02X", r, g, b), true
+	}
+}
+
 func parseODrawOptProps(payload []byte, recInst uint16) map[uint16]uint32 {
 	out := make(map[uint16]uint32)
 	n := int(recInst)
@@ -489,24 +514,28 @@ func parseODrawChildAnchor(payload []byte) (x, y, w, h float64, ok bool) {
 }
 
 type pptParaStyle struct {
-	count        int
-	level        int
-	align        string
-	hasBullet    bool
-	hasBulSet    bool
-	bulletChar   string
-	marginLeftPt float64
-	indentPt     float64
-	spaceBefPt   float64
-	spaceAftPt   float64
-	lineMult     float64
+	count          int
+	level          int
+	align          string
+	hasBullet      bool
+	hasBulSet      bool
+	bulletChar     string
+	bulletColorRaw uint32
+	hasBulletColor bool
+	marginLeftPt   float64
+	indentPt       float64
+	spaceBefPt     float64
+	spaceAftPt     float64
+	lineMult       float64
 }
 
 type pptCharStyle struct {
 	count      int
 	bold       bool
+	boldSet    bool
 	italic     bool
 	underline  bool
+	vertAlign  string
 	fontFamily string
 	fontSizePt float64
 	color      string
@@ -542,6 +571,8 @@ func readPPTPFProps(data []byte, off int, indentLvl int, cnt int) (pptParaStyle,
 		off += 2
 	}
 	if masks&0x0020 != 0 && off+4 <= len(data) { // bulletColor
+		ps.bulletColorRaw = binary.LittleEndian.Uint32(data[off : off+4])
+		ps.hasBulletColor = true
 		off += 4
 	}
 	if masks&0x0800 != 0 && off+2 <= len(data) { // alignment
@@ -618,6 +649,7 @@ func readPPTCFProps(data []byte, off int, cnt int, fonts []string, scheme [8]str
 	if masks&0x0000FFFF != 0 && off+2 <= len(data) {
 		cf := binary.LittleEndian.Uint16(data[off : off+2])
 		off += 2
+		cs.boldSet = masks&0x0001 != 0
 		cs.bold = cf&0x0001 != 0
 		cs.italic = cf&0x0002 != 0
 		cs.underline = cf&0x0004 != 0
@@ -653,6 +685,12 @@ func readPPTCFProps(data []byte, off int, cnt int, fonts []string, scheme [8]str
 		off += 4
 	}
 	if masks&0x00080000 != 0 && off+2 <= len(data) { // bit 19: position
+		pos := int16(binary.LittleEndian.Uint16(data[off : off+2]))
+		if pos > 0 {
+			cs.vertAlign = "superscript"
+		} else if pos < 0 {
+			cs.vertAlign = "subscript"
+		}
 		off += 2
 	}
 	// PPT 2002+ extended TextCFException fields in bit order:
@@ -672,6 +710,10 @@ func readPPTCFProps(data []byte, off int, cnt int, fonts []string, scheme [8]str
 }
 
 func parseTxMasterStyleAtom(payload []byte, fonts []string, scheme [8]string) *TextLevelProps {
+	return parseTxMasterStyleAtomInst(payload, 0, fonts, scheme)
+}
+
+func parseTxMasterStyleAtomInst(payload []byte, recInst uint16, fonts []string, scheme [8]string) *TextLevelProps {
 	if len(payload) < 10 {
 		return nil
 	}
@@ -679,27 +721,55 @@ func parseTxMasterStyleAtom(payload []byte, fonts []string, scheme [8]string) *T
 	if cLevels <= 0 {
 		return nil
 	}
+	if cLevels > 9 {
+		cLevels = 9
+	}
 	off := 2
-	// Level 0 TextPFException (masks + props) followed immediately by Level 0 TextCFException (masks + props)
-	_, nextOff, ok := readPPTPFProps(payload, off, 0, 0)
-	if !ok {
-		return nil
+	var root *TextLevelProps
+	var levels [9]*TextLevelProps
+
+	for i := 0; i < cLevels && off < len(payload); i++ {
+		lvlIdx := i
+		if recInst >= 5 {
+			if off+2 > len(payload) {
+				break
+			}
+			lvlIdx = int(binary.LittleEndian.Uint16(payload[off : off+2]))
+			off += 2
+		}
+		_, nextOff, ok := readPPTPFProps(payload, off, 0, 0)
+		if !ok {
+			break
+		}
+		off = nextOff
+		cs, nextCF, ok := readPPTCFProps(payload, off, 0, fonts, scheme)
+		if !ok {
+			break
+		}
+		off = nextCF
+		lvl := &TextLevelProps{Color: cs.color, FontFamily: cs.fontFamily}
+		if cs.fontSizePt > 0 {
+			sz := cs.fontSizePt
+			lvl.FontSizePt = &sz
+		}
+		if cs.boldSet {
+			b := cs.bold
+			lvl.Bold = &b
+		} else if cs.bold {
+			b := true
+			lvl.Bold = &b
+		}
+		if lvlIdx >= 0 && lvlIdx < 9 && levels[lvlIdx] == nil {
+			levels[lvlIdx] = lvl
+		}
+		if root == nil {
+			root = lvl
+		}
 	}
-	off = nextOff
-	cs, _, ok := readPPTCFProps(payload, off, 0, fonts, scheme)
-	if !ok {
-		return nil
+	if root != nil {
+		root.subLevels = levels
 	}
-	lvl := &TextLevelProps{Color: cs.color, FontFamily: cs.fontFamily}
-	if cs.fontSizePt > 0 {
-		sz := cs.fontSizePt
-		lvl.FontSizePt = &sz
-	}
-	if cs.bold {
-		b := true
-		lvl.Bold = &b
-	}
-	return lvl
+	return root
 }
 
 // parsePPTClientTextbox extracts paragraphs from ClientTextbox atoms: TextHeaderAtom, OutlineTextRefAtom, TextCharsAtom/TextBytesAtom, StyleTextPropAtom.
@@ -851,6 +921,25 @@ func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txM
 		lineRunes := allRunes[start:end]
 		if len(lineRunes) > 0 || start < len(allRunes) {
 			ps := paraAt(start)
+			lvlDefSz, lvlDefBold, lvlDefColor, lvlDefFont := defSz, defBold, defColor, ""
+			if ps.level >= 0 && ps.level < 9 {
+				if tm := txMasters[uint16(textType)]; tm != nil {
+					if lt := tm.subLevels[ps.level]; lt != nil {
+						if lt.FontSizePt != nil && *lt.FontSizePt > 0 {
+							lvlDefSz = *lt.FontSizePt
+						}
+						if lt.Bold != nil {
+							lvlDefBold = *lt.Bold
+						}
+						if lt.Color != "" {
+							lvlDefColor = lt.Color
+						}
+						if lt.FontFamily != "" {
+							lvlDefFont = lt.FontFamily
+						}
+					}
+				}
+			}
 			tp := TextParagraph{
 				Align:           ps.align,
 				Level:           ps.level,
@@ -867,6 +956,11 @@ func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txM
 						tp.BulletChar = ps.bulletChar
 					} else {
 						tp.BulletChar = "•"
+					}
+					if ps.hasBulletColor {
+						if bc, ok := resolvePPTColor(ps.bulletColorRaw, scheme); ok {
+							tp.BulletColor = bc
+						}
 					}
 				} else {
 					tp.BulletType = "none"
@@ -888,17 +982,23 @@ func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txM
 				}
 				sz := cs.fontSizePt
 				if sz == 0 {
-					sz = defSz
+					sz = lvlDefSz
 				}
 				col := cs.color
 				if col == "" {
-					col = defColor
+					col = lvlDefColor
 				}
 				ff := cs.fontFamily
+				if ff == "" {
+					ff = lvlDefFont
+				}
 				if ff == "" && len(fonts) > 0 {
 					ff = fonts[0]
 				}
-				b := cs.bold || defBold
+				b := cs.bold || lvlDefBold
+				if cs.boldSet {
+					b = cs.bold
+				}
 				tp.Runs = append(tp.Runs, TextRun{
 					Text:       string(lineRunes[i:j]),
 					FontFamily: ff,
@@ -906,6 +1006,7 @@ func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txM
 					Bold:       b,
 					Italic:     cs.italic,
 					Underline:  cs.underline,
+					VertAlign:  cs.vertAlign,
 					Color:      col,
 				})
 				i = j
@@ -1219,6 +1320,16 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 
 	if rotRaw, ok := props[0x0004]; ok && rotRaw != 0 {
 		el.RotationDeg = float64(int32(rotRaw)) / 65536.0
+		if el.Width > 0 && el.Height > 0 {
+			rotMod := math.Mod(math.Abs(el.RotationDeg), 360.0)
+			if (rotMod >= 45.0 && rotMod <= 135.0) || (rotMod >= 225.0 && rotMod <= 315.0) {
+				cx := el.X + el.Width/2.0
+				cy := el.Y + el.Height/2.0
+				el.Width, el.Height = el.Height, el.Width
+				el.X = cx - el.Width/2.0
+				el.Y = cy - el.Height/2.0
+			}
+		}
 	}
 
 	// Fill resolution
@@ -1235,7 +1346,11 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 	}
 	if hasFill {
 		fillType := props[0x0180]
-		c1, ok1 := resolvePPTColor(props[0x0181], scheme)
+		var c1 string
+		var ok1 bool
+		if fcRaw, hasFc := props[0x0181]; hasFc {
+			c1, ok1 = resolveODrawColor(fcRaw, scheme)
+		}
 		if !ok1 && !isBg {
 			if fBit, ok := props[0x01BF]; ok && (fBit&0x00100000) == 0 {
 				hasFill = false
@@ -1248,12 +1363,12 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 			}
 			switch fillType {
 			case 3: // Blip / picture fill
-				if blipID, ok := props[0x0186]; ok && blipID >= 1 && int(blipID) <= len(assets) {
+				if blipID, ok := props[0x0186]; ok && blipID >= 1 && int(blipID) <= len(assets) && assets[blipID-1].Path != "" {
 					ap := assets[blipID-1].Path
 					fill = &Fill{Kind: "picture", AssetPath: ap, Opacity: op}
 				}
 			case 4, 5, 6, 7: // Gradient / Shade
-				c2, ok2 := resolvePPTColor(props[0x0183], scheme)
+				c2, ok2 := resolveODrawColor(props[0x0183], scheme)
 				if !ok2 || c2 == "" {
 					c2 = "#FFFFFF"
 				}
@@ -1292,13 +1407,18 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 	// Stroke resolution
 	lineFlags := props[0x01FF]
 	hasLine := (lineFlags&0x00080000 != 0 && lineFlags&0x00000008 != 0)
-	if !hasLine && (props[0x01C0] != 0 || spType == 20 || spType == 32 || spType == 33 || spType == 34) {
+	lcRaw, hasLineColorProp := props[0x01C0]
+	if !hasLine && (hasLineColorProp || spType == 20 || spType == 32 || spType == 33 || spType == 34) {
 		if lineFlags&0x00080000 == 0 {
 			hasLine = true
 		}
 	}
 	if hasLine {
-		lc, lok := resolvePPTColor(props[0x01C0], scheme)
+		var lc string
+		var lok bool
+		if hasLineColorProp {
+			lc, lok = resolveODrawColor(lcRaw, scheme)
+		}
 		if !lok || lc == "" {
 			lc = scheme[1]
 			if lc == "" {
@@ -1322,7 +1442,7 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 	}
 
 	el.Fill = fill
-	if pib, ok := props[0x0104]; ok && pib >= 1 && int(pib) <= len(assets) {
+	if pib, ok := props[0x0104]; ok && pib >= 1 && int(pib) <= len(assets) && assets[pib-1].Path != "" {
 		el.Kind = ElementPicture
 		el.AssetPath = assets[pib-1].Path
 		el.MediaKind = ClassifyMediaExt(el.AssetPath)
@@ -1342,7 +1462,11 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 	}
 	el.PresetGeom = msosptToPreset(spType)
 	if el.Kind == ElementShape || el.Kind == ElementConnector {
-		el.SVGPath = PresetGeomSVGPath(el.PresetGeom, el.Width, el.Height, nil)
+		geomName := el.PresetGeom
+		if spType == 8 {
+			geomName = "officeTrapezoid"
+		}
+		el.SVGPath = PresetGeomSVGPath(geomName, el.Width, el.Height, nil)
 		el.ViewBoxW = el.Width
 		el.ViewBoxH = el.Height
 	}

@@ -19,18 +19,26 @@ func TestDeckDocRenderCoverSVG(t *testing.T) {
 			Elements: []Element{
 				{
 					Kind:     ElementShape,
-					X:        40,
-					Y:        40,
-					Width:    300,
-					Height:   120,
-					ViewBoxW: 300,
-					ViewBoxH: 120,
-					SVGPath:  "M0,0 L300,0 L300,120 L0,120 Z",
-					Fill:     &Fill{Kind: "solid", Color: "#EA580C", Opacity: 1},
+					X:        60,
+					Y:        80,
+					Width:    840,
+					Height:   140,
+					ViewBoxW: 840,
+					ViewBoxH: 140,
+					SVGPath:  "M0,0 L840,0 L840,140 L0,140 Z",
+					Fill: &Fill{
+						Kind:     "linear",
+						AngleDeg: 0,
+						Stops: []GradientStop{
+							{Position: 0, Color: "#EE9E13", Opacity: 1},
+							{Position: 1, Color: "#19A695", Opacity: 1},
+						},
+					},
 					Text: &TextBody{
+						VertAlign: "middle",
 						Paragraphs: []TextParagraph{
-							{Runs: []TextRun{{Text: "System Overview"}}},
-							{BulletType: "auto", Runs: []TextRun{{Text: "Zero-dependency Go parsers"}}},
+							{Align: "center", Runs: []TextRun{{Text: "System Overview", FontSizePt: 44, Bold: true, Color: "#FFFFFF"}}},
+							{Align: "center", BulletType: "auto", Runs: []TextRun{{Text: "Zero-dependency Go parsers", FontSizePt: 20}}},
 						},
 					},
 				},
@@ -57,16 +65,22 @@ func TestDeckDocRenderCoverSVG(t *testing.T) {
 		"Quarterly Architecture",
 		"5 slides",
 		"SLIDE DECK PREVIEW",
-		"SLIDE 1",
+		"linearGradient",
+		"#EE9E13",
+		"#19A695",
+		`text-anchor="middle"`,
 		"System Overview",
 		"Zero-dependency Go parsers",
 		"SLIDE 2",
 		"+2 MORE",
-		"NovelHub DeckCraft Engine",
+		"16:9",
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("expected %q in deckdoc SVG cover:\n%s", want, s)
 		}
+	}
+	if strings.Contains(s, "NovelHub DeckCraft Engine") {
+		t.Fatalf("unexpected engine watermark in deckdoc cover:\n%s", s)
 	}
 
 	fb := RenderFallbackCoverSVG("odp", "Corrupt Deck", "")
@@ -75,5 +89,33 @@ func TestDeckDocRenderCoverSVG(t *testing.T) {
 	}
 	if !strings.Contains(string(fb), "ODP") || !strings.Contains(string(fb), "Corrupt Deck") {
 		t.Fatalf("unexpected fallback cover: %s", string(fb))
+	}
+}
+
+func TestExtractSlideTitlePrefersDisplayHeadingOverURLFooter(t *testing.T) {
+	elems := []Element{
+		{
+			Kind: ElementShape,
+			Y:    510,
+			Text: &TextBody{
+				Paragraphs: []TextParagraph{{
+					Align: "center",
+					Runs:  []TextRun{{Text: "http://www.free-powerpoint-templates-design.com", FontSizePt: 10}},
+				}},
+			},
+		},
+		{
+			Kind: ElementShape,
+			Y:    340,
+			Text: &TextBody{
+				Paragraphs: []TextParagraph{{
+					Align: "center",
+					Runs:  []TextRun{{Text: "Industry 4.0 Overview", FontSizePt: 48, Bold: true}},
+				}},
+			},
+		},
+	}
+	if got := extractSlideTitle(elems); got != "Industry 4.0 Overview" {
+		t.Fatalf("extractSlideTitle = %q, want %q", got, "Industry 4.0 Overview")
 	}
 }

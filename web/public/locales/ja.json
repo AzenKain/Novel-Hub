@@ -1310,7 +1310,23 @@
       "cell_empty": "(空)",
       "series_fallback": "系列 {{index}}",
       "close_charts": "パネルを閉じる",
-      "tables_heading": "テーブル"
+      "tables_heading": "テーブル",
+      "filter_menu": "{{col}} をフィルター",
+      "filter_sort_az": "昇順 (A→Z)",
+      "filter_sort_za": "降順 (Z→A)",
+      "filter_clear_col": "「{{col}}」からフィルターをクリア",
+      "filter_clear_all": "フィルターをすべて解除",
+      "filter_search_placeholder": "検索",
+      "filter_select_all": "(すべて選択)",
+      "filter_select_all_search": "(検索結果をすべて選択)",
+      "filter_blanks": "(空白セル)",
+      "filter_apply": "OK",
+      "filter_cancel": "キャンセル",
+      "filter_active_summary": "フィルター適用中: {{visible}} / {{total}} 行",
+      "filter_no_matches": "一致する値がありません",
+      "drag_to_move": "ドラッグして移動",
+      "resize_object": "角をドラッグしてサイズ変更",
+      "reset_object_position": "位置をリセット"
     }
   },
   "analytics": {

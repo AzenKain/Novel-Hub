@@ -775,3 +775,128 @@ func TestRenderCoverSVG_TitleFallbackAndEmptySheet(t *testing.T) {
 		t.Fatalf("expected meaningful sheet name preserved in GridCraft SVG:\n%s", svgNamed)
 	}
 }
+
+func TestWorkbookCoverMerges4ColsAndUncachedFormulas(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	addZipFile := func(name, content string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(content))
+	}
+	addZipFile("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>`)
+	addZipFile("_rels/.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+	addZipFile("xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Tổng Hợp" sheetId="1" r:id="rId1"/><sheet name="Tờ 1" sheetId="2" r:id="rId2"/></sheets></workbook>`)
+	addZipFile("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`)
+	addZipFile("xl/worksheets/sheet1.xml", `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><mergeCells count="1"><mergeCell ref="A1:D1"/></mergeCells><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>BẢNG TỔNG HỢP CHI PHÍ THÁNG</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Nguồn</t></is></c><c r="B2" t="inlineStr"><is><t>Số khoản</t></is></c><c r="C2" t="inlineStr"><is><t>Trống</t></is></c><c r="D2" t="inlineStr"><is><t>Tổng tiền</t></is></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>Tờ 1</t></is></c><c r="B3"><f>COUNT('Tờ 1'!B2:B4)</f></c><c r="C3"><f>COUNTBLANK('Tờ 1'!B2:B4)</f></c><c r="D3"><f>'Tờ 1'!B5</f></c></row></sheetData></worksheet>`)
+	addZipFile("xl/worksheets/sheet2.xml", `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="2"><c r="B2"><v>150</v></c></row><row r="3"><c r="B3"><v>250</v></c></row><row r="5"><c r="B5"><f>SUM(B2:B4)</f></c></row></sheetData></worksheet>`)
+	_ = zw.Close()
+
+	wb, err := ParseBytes(buf.Bytes(), "summary.xlsx")
+	if err != nil {
+		t.Fatalf("ParseBytes: %v", err)
+	}
+	svg := string(wb.RenderCoverSVGWithTitle("Summary"))
+	for _, want := range []string{"BẢNG TỔNG HỢP CHI PHÍ THÁNG", "Tổng tiền", "Tờ 1", "400"} {
+		if !strings.Contains(svg, want) {
+			t.Fatalf("expected %q in GridCraft SVG:\n%s", want, svg)
+		}
+	}
+	if strings.Contains(svg, "NovelHub GridCraft Engine") {
+		t.Fatalf("unexpected engine watermark in griddoc cover:\n%s", svg)
+	}
+}
+
+func TestFrozenBannerMergesAndUncachedFormulasWithMissingV(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	addZipFile := func(name, content string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(content))
+	}
+	addZipFile("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>`)
+	addZipFile("_rels/.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`)
+	addZipFile("xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Tờ 2" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+	addZipFile("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`)
+	addZipFile("xl/worksheets/sheet1.xml", `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+		<sheetViews><sheetView workbookViewId="0"><pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+		<mergeCells count="2"><mergeCell ref="A1:E1"/><mergeCell ref="A2:E2"/></mergeCells>
+		<sheetData>
+			<row r="1"><c r="A1" t="inlineStr"><is><t>CHI TIẾT CHI PHÍ — TỜ 2</t></is></c></row>
+			<row r="2"><c r="A2" t="inlineStr"><is><t>Đơn vị: nghìn VNĐ</t></is></c></row>
+			<row r="3"><c r="A3" t="inlineStr"><is><t>STT</t></is></c><c r="B3" t="inlineStr"><is><t>Hạng mục</t></is></c><c r="C3" t="inlineStr"><is><t>Số tiền</t></is></c><c r="D3" t="inlineStr"><is><t>Thành tiền</t></is></c><c r="E3" t="inlineStr"><is><t>Ghi chú</t></is></c></row>
+			<row r="4"><c r="A4"><v>1</v></c><c r="B4" t="inlineStr"><is><t>Food</t></is></c><c r="C4"><v>350</v></c><c r="D4" t="str"><f>C4*1000</f></c><c r="E4" t="str"><f>"Total: "&amp;D4</f></c></row>
+			<row r="5"><c r="A5"><v>2</v></c><c r="B5" t="inlineStr"><is><t>Food</t></is></c><c r="C5"><v>590</v></c><c r="D5" t="str"><f>IF(ISNUMBER(C5),C5*1000,"")</f></c><c r="E5" t="str"><f>IFERROR(C5*1000,"")</f></c></row>
+			<row r="6"><c r="A6"><v>3</v></c><c r="B6" t="inlineStr"><is><t>Zero</t></is></c><c r="C6"><v>0</v></c><c r="D6" t="str"><f>IF(C6=0,0,100/C6)</f></c><c r="E6" t="str"><f>IF(ISBLANK(C7),"",C7*1000)</f></c></row>
+			<row r="7"><c r="A7" t="str"><f>SUMIF(B4:B5,"Food",C4:C5)</f></c><c r="B7" t="str"><f>COUNTIF(C4:C5,"&gt;400")</f></c><c r="D7" t="str"><f>10^3</f></c><c r="E7" t="str"><f>C4*2</f><v></v></c></row>
+		</sheetData>
+	</worksheet>`)
+	_ = zw.Close()
+
+	wb, err := ParseBytes(buf.Bytes(), "chi-phi.xlsx")
+	if err != nil {
+		t.Fatalf("ParseBytes: %v", err)
+	}
+	sh := wb.Sheets[0]
+	if sh.Freeze == nil || sh.Freeze.Rows != 3 {
+		t.Fatalf("expected freeze.rows=3, got %+v", sh.Freeze)
+	}
+	if len(sh.Merges) != 2 || sh.Merges[0].EndCol != 4 || sh.Merges[1].EndCol != 4 {
+		t.Fatalf("expected A1:E1 and A2:E2 merges, got %+v", sh.Merges)
+	}
+
+	dto := wb.ToRenderDTO("/api/v1/reader/b1/asset", "f1", 0, 0, 100)
+	if len(dto.Sheet.Merges) != 2 || dto.Sheet.Freeze == nil || dto.Sheet.Freeze.Rows != 3 {
+		t.Fatalf("expected merges and freeze preserved in DTO, got merges=%+v freeze=%+v", dto.Sheet.Merges, dto.Sheet.Freeze)
+	}
+
+	cellVal := func(rowIdx, colIdx int) (string, CellType) {
+		for _, r := range sh.Rows {
+			if r.Index == rowIdx {
+				for _, c := range r.Cells {
+					if c.Col == colIdx {
+						return c.Display, c.Type
+					}
+				}
+			}
+		}
+		t.Fatalf("missing cell r=%d c=%d", rowIdx, colIdx)
+		return "", CellEmpty
+	}
+
+	if d4, typ := cellVal(3, 3); d4 != "350000" || typ != CellNumber {
+		t.Fatalf("D4 expected 350000 (CellNumber), got %q (%v)", d4, typ)
+	}
+	if e4, typ := cellVal(3, 4); e4 != "Total: 350000" || typ != CellString {
+		t.Fatalf("E4 expected 'Total: 350000', got %q (%v)", e4, typ)
+	}
+	if d5, _ := cellVal(4, 3); d5 != "590000" {
+		t.Fatalf("D5 expected 590000, got %q", d5)
+	}
+	if e5, _ := cellVal(4, 4); e5 != "590000" {
+		t.Fatalf("E5 expected 590000, got %q", e5)
+	}
+	if d6, _ := cellVal(5, 3); d6 != "0" {
+		t.Fatalf("D6 expected 0 (lazy IF), got %q", d6)
+	}
+	if e6, typ := cellVal(5, 4); e6 != "" || typ != CellString {
+		t.Fatalf("E6 expected blank string from ISBLANK, got %q (%v)", e6, typ)
+	}
+	if a7, _ := cellVal(6, 0); a7 != "940" {
+		t.Fatalf("A7 SUMIF expected 940, got %q", a7)
+	}
+	if b7, _ := cellVal(6, 1); b7 != "1" {
+		t.Fatalf("B7 COUNTIF expected 1, got %q", b7)
+	}
+	if d7, _ := cellVal(6, 3); d7 != "1000" {
+		t.Fatalf("D7 10^3 expected 1000, got %q", d7)
+	}
+	if e7, typ := cellVal(6, 4); e7 != "" || typ != CellString {
+		t.Fatalf("E7 explicit empty <v></v> should stay empty string, got %q (%v)", e7, typ)
+	}
+}

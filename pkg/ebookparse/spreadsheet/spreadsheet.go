@@ -19,13 +19,19 @@ func NewParser() *Parser {
 }
 
 func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error) {
+	meta, _, err := p.ParseMetadataAndSpine(filePath)
+	return meta, err
+}
+
+func (p *Parser) ParseMetadataAndSpine(filePath string) (*ebookparse.BookMetadata, []ebookparse.ChapterData, error) {
 	wb, err := griddoc.Open(filePath)
 	if err != nil {
-		return p.finalizeMeta(filePath, nil, &ebookparse.BookMetadata{
+		fallback := p.finalizeMeta(filePath, nil, &ebookparse.BookMetadata{
 			Title: ebookparse.TitleFromPath(filePath),
-		}), nil
+		})
+		return fallback, p.spineFromWorkbook(filePath, nil), nil
 	}
-	return p.metadataFromWorkbook(filePath, wb), nil
+	return p.metadataFromWorkbook(filePath, wb), p.spineFromWorkbook(filePath, wb), nil
 }
 
 func (p *Parser) metadataFromWorkbook(filePath string, wb *griddoc.Workbook) *ebookparse.BookMetadata {
@@ -63,12 +69,19 @@ func (p *Parser) finalizeMeta(filePath string, wb *griddoc.Workbook, meta *ebook
 
 func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 	wb, err := griddoc.Open(filePath)
-	if err != nil || len(wb.Sheets) == 0 {
+	if err != nil {
+		return p.spineFromWorkbook(filePath, nil), nil
+	}
+	return p.spineFromWorkbook(filePath, wb), nil
+}
+
+func (p *Parser) spineFromWorkbook(filePath string, wb *griddoc.Workbook) []ebookparse.ChapterData {
+	if wb == nil || len(wb.Sheets) == 0 {
 		return []ebookparse.ChapterData{{
 			Title:       ebookparse.TitleFromPath(filePath),
 			ContentPath: "sheet:0",
 			Index:       0,
-		}}, nil
+		}}
 	}
 
 	chapters := make([]ebookparse.ChapterData, 0, len(wb.Sheets))
@@ -82,6 +95,20 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 			ContentPath: fmt.Sprintf("sheet:%d", i),
 			Index:       i,
 		})
+	}
+	return chapters
+}
+
+func (p *Parser) ExtractPlainTextChapters(filePath string) ([]ebookparse.ChapterData, error) {
+	wb, err := griddoc.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	chapters := p.spineFromWorkbook(filePath, wb)
+	for i := range chapters {
+		if i < len(wb.Sheets) {
+			chapters[i].Content = wb.RenderSheetPlainText(i, 500)
+		}
 	}
 	return chapters, nil
 }

@@ -19,6 +19,7 @@ export function useReaderHighlights({
   contentRef,
   pendingTextOffsetRef,
   isPdf,
+  isCustomStage = false,
   setPdfJumpPage,
   loadChapter,
   onCloseSidebarAndRestoreFocus,
@@ -46,7 +47,10 @@ export function useReaderHighlights({
   const { highlights, addHighlight, updateHighlight, removeHighlight } =
     useHighlights(bookId, currentChapter?.id, allowHighlights && currentChapterExists);
 
+  const skipDomHighlights = isPdf || isCustomStage;
+
   useEffect(() => {
+    if (skipDomHighlights) return;
     const container = columnsRef.current || contentRef.current;
     if (!container || !highlights) return;
 
@@ -99,11 +103,13 @@ export function useReaderHighlights({
     sidebarOpen,
     settingsOpen,
     pageIndex,
+    skipDomHighlights,
     columnsRef,
     contentRef,
   ]);
 
   useEffect(() => {
+    if (skipDomHighlights) return;
     const container = columnsRef.current || contentRef.current;
     if (container && highlights && highlights.length > 0) {
       const currentChapterHighlights = highlights.filter(
@@ -120,6 +126,7 @@ export function useReaderHighlights({
     scrollLayout,
     autoScrollActive,
     pageIndex,
+    skipDomHighlights,
     columnsRef,
     contentRef,
   ]);

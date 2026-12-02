@@ -379,9 +379,11 @@ const ReaderWorkspaceInner = () => {
     ttsStartPointRef: tts.ttsStartPointRef,
     addHighlight: (...args) => addHighlightRef.current(...args),
     speak: tts.speak,
+    speakFromRange: tts.speakFromRange,
     stop: tts.stop,
     chapterIndex: currentChapterIndex >= 0 ? currentChapterIndex : 0,
     chapterId: reader.currentChapter?.id,
+    disabled: isPdf,
   });
 
   const highlightsState = useReaderHighlights({
@@ -394,6 +396,7 @@ const ReaderWorkspaceInner = () => {
     contentRef,
     pendingTextOffsetRef,
     isPdf,
+    isCustomStage,
     setPdfJumpPage: session.setPdfJumpPage,
     loadChapter: session.loadChapter,
     onCloseSidebarAndRestoreFocus: closeSidebarAndRestoreFocus,
@@ -470,6 +473,23 @@ const ReaderWorkspaceInner = () => {
   const handleReaderBack = () => {
     window.history.length > 1 ? navigate(-1) : navigate("/");
   };
+
+  const handleDocumentImageClick = useCallback(
+    (target: { image_url: string; x?: number; y?: number }) => {
+      bookmarks.setActiveImageTarget({
+        image_url: target.image_url,
+        chapter_id: reader.currentChapter?.id,
+        chapter_title: reader.currentChapter?.title,
+        x: target.x,
+        y: target.y,
+      });
+    },
+    [
+      bookmarks.setActiveImageTarget,
+      reader.currentChapter?.id,
+      reader.currentChapter?.title,
+    ],
+  );
 
   const handleOpenQuoteCard = (text?: string, imageUrl?: string) => {
     setQuoteModalText(text || "");
@@ -621,6 +641,7 @@ const ReaderWorkspaceInner = () => {
           isAudio={isAudio}
           nextTooltip={nextTooltip}
           isComic={isComicFormat}
+          isCustomStage={isCustomStage}
           comicCurrentPage={pagination.comicPage}
           comicTotalPages={pagination.comicTotalPages}
           onComicPageJump={pagination.setComicPage}
@@ -703,6 +724,11 @@ const ReaderWorkspaceInner = () => {
                 note,
               ),
             onOpenQuoteCard: (text) => handleOpenQuoteCard(text),
+            ttsSupported: tts.isSupported && allowTTS,
+            onPdfReadSelection: (text, range) =>
+              tts.speakFromRange(range, "selection", text),
+            onPdfReadFromHere: (text, range) =>
+              tts.speakFromRange(range, "fromRange", text),
             deckInitialSlide: session.deckInitialSlide,
             deckJumpSlide: session.deckJumpSlide,
             onDeckJumpHandled: () => session.setDeckJumpSlide(null),
@@ -711,15 +737,7 @@ const ReaderWorkspaceInner = () => {
             gridJumpSheet: session.gridJumpSheet,
             onGridJumpHandled: () => session.setGridJumpSheet(null),
             onGridSheetChange: sync.handleGridSheetChange,
-            onDocumentImageClick: (target) => {
-              bookmarks.setActiveImageTarget({
-                image_url: target.image_url,
-                chapter_id: reader.currentChapter?.id,
-                chapter_title: reader.currentChapter?.title,
-                x: target.x,
-                y: target.y,
-              });
-            },
+            onDocumentImageClick: handleDocumentImageClick,
             audiobookChapters: audiobookChapters ?? undefined,
             audioInitialTime,
             audioSeekTime: bookmarks.audioSeekTime,

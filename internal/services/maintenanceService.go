@@ -164,25 +164,67 @@ func (s *maintenanceService) IndexBook(ctx context.Context, bookID string) error
 	}
 	texts := make([]chapterText, 0, len(chapters))
 
+	hasNonRaw := false
 	for _, ch := range chapters {
-		if ch.ContentPath == nil {
-			continue
+		if ch.ContentPath != nil && *ch.ContentPath != ebookparse.RawFileContentPath {
+			hasNonRaw = true
+			break
 		}
-		if *ch.ContentPath == ebookparse.RawFileContentPath {
-			continue
-		}
+	}
 
-		html, err := parser.GetChapterContent(filePath, *ch.ContentPath)
-		if err != nil {
-			log.Warn().Err(err).Str("book", bookID).Str("ch", ch.Title).Msg("Failed to read chapter for index")
-			continue
+	// Single-pass plain-text extraction avoids re-opening large archives N times (e.g. 48-slide PPTX).
+	if hasNonRaw {
+		if extractor, ok := parser.(ebookparse.PlainTextExtractor); ok {
+			if extracted, exErr := extractor.ExtractPlainTextChapters(filePath); exErr == nil && len(extracted) > 0 {
+				byPath := make(map[string]string, len(extracted))
+				for _, sec := range extracted {
+					byPath[sec.ContentPath] = sec.Content
+				}
+				matchedAll := true
+				candidate := make([]chapterText, 0, len(chapters))
+				for _, ch := range chapters {
+					if ch.ContentPath == nil || *ch.ContentPath == ebookparse.RawFileContentPath {
+						continue
+					}
+					content, exists := byPath[*ch.ContentPath]
+					if !exists {
+						matchedAll = false
+						break
+					}
+					candidate = append(candidate, chapterText{
+						id:    ch.ID,
+						title: ch.Title,
+						text:  content,
+					})
+				}
+				if matchedAll && len(candidate) > 0 {
+					texts = candidate
+				}
+			}
 		}
+	}
 
-		texts = append(texts, chapterText{
-			id:    ch.ID,
-			title: ch.Title,
-			text:  removeHTMLTags(html),
-		})
+	if len(texts) == 0 {
+		for _, ch := range chapters {
+			if ch.ContentPath == nil {
+				continue
+			}
+			if *ch.ContentPath == ebookparse.RawFileContentPath {
+				continue
+			}
+
+			html, err := parser.GetChapterContent(filePath, *ch.ContentPath)
+			if err != nil {
+				log.Warn().Err(err).Str("book", bookID).Str("ch", ch.Title).Msg("Failed to read chapter for index")
+				continue
+			}
+
+			texts = append(texts, chapterText{
+				id:    ch.ID,
+				title: ch.Title,
+				text:  removeHTMLTags(html),
+			})
+		}
 	}
 
 	if len(texts) == 0 && len(chapters) > 0 {

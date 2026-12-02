@@ -126,6 +126,7 @@ export interface UseReaderHighlightsArgs {
   contentRef: React.RefObject<HTMLDivElement | null>;
   pendingTextOffsetRef: React.RefObject<number | null>;
   isPdf: boolean;
+  isCustomStage?: boolean;
   setPdfJumpPage: (page: number | null) => void;
   loadChapter: (chapter: Chapter) => void | Promise<void>;
   onCloseSidebarAndRestoreFocus: () => void;
@@ -209,6 +210,9 @@ export interface ReaderDocumentStageProps {
     note?: string,
   ) => void;
   onOpenQuoteCard: (text: string) => void;
+  ttsSupported?: boolean;
+  onPdfReadSelection?: (text: string, range: Range | null) => void;
+  onPdfReadFromHere?: (text: string, range: Range | null) => void;
   deckInitialSlide: number;
   deckJumpSlide: number | null;
   onDeckJumpHandled: () => void;

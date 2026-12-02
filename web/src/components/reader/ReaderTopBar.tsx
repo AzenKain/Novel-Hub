@@ -89,6 +89,7 @@ type ReaderTopBarProps = {
   nextTooltip?: string;
   isAudio?: boolean;
   isComic?: boolean;
+  isCustomStage?: boolean;
   comicCurrentPage?: number;
   comicTotalPages?: number;
   onComicPageJump?: (page: number) => void;
@@ -150,6 +151,7 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = ({
   onOpenSearch,
   isAudio = false,
   isComic = false,
+  isCustomStage = false,
   comicCurrentPage = 0,
   comicTotalPages = 0,
   onComicPageJump,
@@ -902,6 +904,7 @@ export const ReaderTopBar: React.FC<ReaderTopBarProps> = ({
             effectiveReadingMode={effectiveReadingMode}
             canUseDoubleMode={canUseDoubleMode}
             isVisualContent={isVisualContent}
+            isCustomStage={isCustomStage}
             readingDirection={readingDirection}
             pageFit={pageFit}
             pageAnimation={pageAnimation}

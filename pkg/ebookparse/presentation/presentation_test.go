@@ -21,8 +21,11 @@ func TestPresentationParserWithRealFiles(t *testing.T) {
 		if meta.Title == "" {
 			t.Errorf("expected PPTX title")
 		}
-		if meta.CoverType != "image/svg+xml" || !strings.Contains(string(meta.CoverData), "NovelHub DeckCraft Engine") {
-			t.Errorf("expected DeckCraft SVG cover for sample-5.pptx, got type=%q", meta.CoverType)
+		if meta.CoverType != "image/svg+xml" || !strings.Contains(string(meta.CoverData), "SLIDE DECK PREVIEW") || strings.Contains(string(meta.CoverData), "NovelHub DeckCraft Engine") {
+			t.Errorf("expected DeckCraft SVG cover without watermark for sample-5.pptx, got type=%q", meta.CoverType)
+		}
+		if plain, err := parser.ExtractPlainTextChapters(pptxPath); err != nil || len(plain) == 0 {
+			t.Errorf("ExtractPlainTextChapters: err=%v len=%d", err, len(plain))
 		}
 
 		spine, err := parser.ParseSpine(pptxPath)

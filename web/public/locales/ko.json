@@ -1310,7 +1310,23 @@
       "cell_empty": "(비어 있음)",
       "series_fallback": "계열 {{index}}",
       "close_charts": "패널 닫기",
-      "tables_heading": "표"
+      "tables_heading": "표",
+      "filter_menu": "{{col}} 필터",
+      "filter_sort_az": "오름차순 정렬 (A→Z)",
+      "filter_sort_za": "내림차순 정렬 (Z→A)",
+      "filter_clear_col": "\"{{col}}\"에서 필터 해제",
+      "filter_clear_all": "필터 모두 지우기",
+      "filter_search_placeholder": "검색",
+      "filter_select_all": "(모두 선택)",
+      "filter_select_all_search": "(검색 결과 모두 선택)",
+      "filter_blanks": "(빈 셀)",
+      "filter_apply": "확인",
+      "filter_cancel": "취소",
+      "filter_active_summary": "필터 적용됨: {{visible}} / {{total}}행",
+      "filter_no_matches": "일치하는 값 없음",
+      "drag_to_move": "드래그하여 이동",
+      "resize_object": "모서리를 드래그하여 크기 조정",
+      "reset_object_position": "위치 재설정"
     }
   },
   "analytics": {

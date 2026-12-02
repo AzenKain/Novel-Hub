@@ -664,6 +664,12 @@ func (sp *docxStoryParser) readBlocks(endLocal string, tableDepth int) []Block {
 	defer func() { sp.xmlDepth-- }()
 
 	var blocks []Block
+	var pendingBookmarks []string
+	type altBlockState struct {
+		beforeCount int
+		choiceDone  bool
+	}
+	var altStack []altBlockState
 	for len(blocks) < MaxBlocks {
 		tok, err := sp.nextToken()
 		if err != nil {
@@ -672,9 +678,17 @@ func (sp *docxStoryParser) readBlocks(endLocal string, tableDepth int) []Block {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "bookmarkStart":
+				if nm := attrVal(t.Attr, "name"); nm != "" && nm != "_GoBack" {
+					pendingBookmarks = append(pendingBookmarks, nm)
+				}
 			case "p":
 				p := sp.readParagraph()
 				if p != nil {
+					if len(pendingBookmarks) > 0 {
+						p.Bookmarks = append(pendingBookmarks, p.Bookmarks...)
+						pendingBookmarks = nil
+					}
 					blocks = append(blocks, NewParaBlock(p))
 				}
 			case "tbl":
@@ -692,11 +706,29 @@ func (sp *docxStoryParser) readBlocks(endLocal string, tableDepth int) []Block {
 				blocks = append(blocks, sdtBlocks...)
 			case "del", "moveFrom":
 				skipElementBounded(sp.dec, sp.ctr)
+			case "AlternateContent":
+				altStack = append(altStack, altBlockState{beforeCount: len(blocks)})
+			case "Choice":
+				if len(altStack) > 0 {
+					altStack[len(altStack)-1].beforeCount = len(blocks)
+				}
 			case "Fallback":
-				// Inside <mc:AlternateContent>, skip Fallback if Choice was already visited.
-				skipElementBounded(sp.dec, sp.ctr)
+				if len(altStack) > 0 && altStack[len(altStack)-1].choiceDone {
+					skipElementBounded(sp.dec, sp.ctr)
+				}
 			}
 		case xml.EndElement:
+			switch t.Name.Local {
+			case "Choice":
+				if len(altStack) > 0 {
+					top := &altStack[len(altStack)-1]
+					top.choiceDone = len(blocks) > top.beforeCount
+				}
+			case "AlternateContent":
+				if len(altStack) > 0 {
+					altStack = altStack[:len(altStack)-1]
+				}
+			}
 			if t.Name.Local == endLocal {
 				return blocks
 			}
@@ -805,8 +837,12 @@ func (sp *docxStoryParser) readParagraph() *Paragraph {
 			switch t.Name.Local {
 			case "pPr":
 				parseDocxPPrInto(sp.dec, sp.theme, &p.Props)
-			case "del", "moveFrom", "delText":
+			case "del", "moveFrom", "delText", "sdtPr", "sdtEndPr", "pPrChange", "rPrChange", "permStart", "permEnd", "proofErr":
 				skipElement(sp.dec)
+			case "bookmarkStart":
+				if nm := attrVal(t.Attr, "name"); nm != "" && nm != "_GoBack" {
+					p.Bookmarks = append(p.Bookmarks, nm)
+				}
 			case "ins", "moveTo", "smartTag", "customXml", "sdt", "sdtContent":
 				// Descend transparently into wrapper elements.
 			case "hyperlink":
@@ -892,8 +928,12 @@ func (sp *docxStoryParser) readRun(inheritedLink string) []Run {
 	var curFieldInstr strings.Builder
 	inT := false
 	inInstrText := false
-	altDepth := 0
-	altChoiceDone := false
+	type altRunState struct {
+		beforeRuns int
+		beforeText int
+		choiceDone bool
+	}
+	var altStack []altRunState
 
 	flushText := func() {
 		if curText.Len() == 0 {
@@ -920,13 +960,17 @@ func (sp *docxStoryParser) readRun(inheritedLink string) []Run {
 			switch t.Name.Local {
 			case "rPr":
 				parseDocxRPrInto(sp.dec, sp.theme, &rPr)
+			case "rPrChange":
+				skipElement(sp.dec)
 			case "AlternateContent":
-				altDepth++
-				altChoiceDone = false
+				altStack = append(altStack, altRunState{beforeRuns: len(runs), beforeText: curText.Len()})
 			case "Choice":
-				// Let Choice run; mark done so Fallback is skipped.
+				if len(altStack) > 0 {
+					altStack[len(altStack)-1].beforeRuns = len(runs)
+					altStack[len(altStack)-1].beforeText = curText.Len()
+				}
 			case "Fallback":
-				if altDepth > 0 && altChoiceDone {
+				if len(altStack) > 0 && altStack[len(altStack)-1].choiceDone {
 					skipElement(sp.dec)
 				}
 			case "fldChar":
@@ -978,6 +1022,9 @@ func (sp *docxStoryParser) readRun(inheritedLink string) []Run {
 						runs = append(runs, Run{Props: rPr, IsLineBreak: true})
 					}
 				}
+			case "lastRenderedPageBreak":
+				flushText()
+				runs = append(runs, Run{Props: rPr, IsSoftPageBreak: true})
 			case "cr":
 				flushText()
 				inInstr, _, _ := sp.currentFieldState()
@@ -1030,12 +1077,13 @@ func (sp *docxStoryParser) readRun(inheritedLink string) []Run {
 				}
 				curFieldInstr.Reset()
 			case "Choice":
-				if altDepth > 0 {
-					altChoiceDone = true
+				if len(altStack) > 0 {
+					top := &altStack[len(altStack)-1]
+					top.choiceDone = len(runs) > top.beforeRuns || curText.Len() > top.beforeText
 				}
 			case "AlternateContent":
-				if altDepth > 0 {
-					altDepth--
+				if len(altStack) > 0 {
+					altStack = altStack[:len(altStack)-1]
 				}
 			case "r":
 				flushText()
@@ -1052,6 +1100,8 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 	var altText string
 	var rIDs []string
 	seen := make(map[string]bool)
+	isLineGeom := false
+	var lineCX, lineCY int64 = 0, -1
 
 	altChoiceSeen := false
 	txbxChoiceDone := false
@@ -1075,6 +1125,21 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 					if altText == "" {
 						altText = attrVal(t.Attr, "title")
 					}
+				}
+			case "extent", "ext":
+				if cxStr := attrVal(t.Attr, "cx"); cxStr != "" {
+					if cx, ok := strconv.ParseInt(cxStr, 10, 64); ok == nil && cx > 0 {
+						lineCX = cx
+						if cy, okY := strconv.ParseInt(attrVal(t.Attr, "cy"), 10, 64); okY == nil {
+							lineCY = cy
+						} else {
+							lineCY = 0
+						}
+					}
+				}
+			case "prstGeom":
+				if strings.EqualFold(attrVal(t.Attr, "prst"), "line") {
+					isLineGeom = true
 				}
 			case "blip":
 				if rID := attrVal(t.Attr, "embed"); rID != "" && !seen[rID] {
@@ -1103,13 +1168,26 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 								runs = append(runs, Run{Props: rPr, IsLineBreak: true})
 							}
 							runs = append(runs, bb.Paragraph.Runs...)
+						} else if bb.Kind == BlockTable && bb.Table != nil {
+							for _, row := range bb.Table.Rows {
+								for _, cell := range row.Cells {
+									for _, cb := range cell.Blocks {
+										if cb.Kind == BlockParagraph && cb.Paragraph != nil {
+											if len(runs) > 0 {
+												runs = append(runs, Run{Props: rPr, IsLineBreak: true})
+											}
+											runs = append(runs, cb.Paragraph.Runs...)
+										}
+									}
+								}
+							}
 						}
 					}
 				} else {
 					skipElement(sp.dec)
 				}
 			case "Fallback":
-				if len(rIDs) > 0 || txbxChoiceDone {
+				if len(rIDs) > 0 || txbxChoiceDone || isLineGeom {
 					skipElement(sp.dec)
 				}
 			}
@@ -1124,6 +1202,9 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 							Hyperlink: inheritedLink,
 						})
 					}
+				}
+				if len(rIDs) == 0 && len(runs) == 0 && isLineGeom && lineCX > 0 && lineCY >= 0 && lineCY <= 25400 {
+					runs = append(runs, Run{Props: rPr, IsRule: true})
 				}
 				return runs
 			}
@@ -1161,6 +1242,7 @@ func (sp *docxStoryParser) readTable(tableDepth int) *Table {
 
 func (sp *docxStoryParser) readTableProps(tbl *Table) {
 	depth := 1
+	inTblBorders := false
 	for depth > 0 {
 		tok, err := sp.nextToken()
 		if err != nil {
@@ -1170,8 +1252,49 @@ func (sp *docxStoryParser) readTableProps(tbl *Table) {
 		case xml.StartElement:
 			depth++
 			switch t.Name.Local {
+			case "tblPrChange":
+				skipElement(sp.dec)
+				depth--
 			case "tblStyle":
 				tbl.StyleID = attrVal(t.Attr, "val")
+			case "tblBorders":
+				inTblBorders = true
+			case "shd":
+				if !inTblBorders {
+					if hex := resolveDocxShdHex(t.Attr, sp.theme); hex != "" {
+						tbl.ShadingHex = hex
+					}
+				}
+			case "tblLook":
+				tbl.Look.HasLook = true
+				if vStr := attrVal(t.Attr, "val"); vStr != "" {
+					if bits, err := strconv.ParseUint(vStr, 16, 32); err == nil {
+						tbl.Look.FirstRow = bits&0x0020 != 0
+						tbl.Look.LastRow = bits&0x0040 != 0
+						tbl.Look.FirstCol = bits&0x0080 != 0
+						tbl.Look.LastCol = bits&0x0100 != 0
+						tbl.Look.NoHBand = bits&0x0200 != 0
+						tbl.Look.NoVBand = bits&0x0400 != 0
+					}
+				}
+				if v := attrVal(t.Attr, "firstRow"); v != "" {
+					tbl.Look.FirstRow = v == "1" || strings.EqualFold(v, "true")
+				}
+				if v := attrVal(t.Attr, "lastRow"); v != "" {
+					tbl.Look.LastRow = v == "1" || strings.EqualFold(v, "true")
+				}
+				if v := attrVal(t.Attr, "firstColumn"); v != "" {
+					tbl.Look.FirstCol = v == "1" || strings.EqualFold(v, "true")
+				}
+				if v := attrVal(t.Attr, "lastColumn"); v != "" {
+					tbl.Look.LastCol = v == "1" || strings.EqualFold(v, "true")
+				}
+				if v := attrVal(t.Attr, "noHBand"); v != "" {
+					tbl.Look.NoHBand = v == "1" || strings.EqualFold(v, "true")
+				}
+				if v := attrVal(t.Attr, "noVBand"); v != "" {
+					tbl.Look.NoVBand = v == "1" || strings.EqualFold(v, "true")
+				}
 			case "jc":
 				switch strings.ToLower(attrVal(t.Attr, "val")) {
 				case "center":
@@ -1183,6 +1306,9 @@ func (sp *docxStoryParser) readTableProps(tbl *Table) {
 				}
 			}
 		case xml.EndElement:
+			if t.Name.Local == "tblBorders" {
+				inTblBorders = false
+			}
 			depth--
 		}
 	}
@@ -1208,10 +1334,16 @@ func (sp *docxStoryParser) readTableRow(tableDepth int) TableRow {
 					switch t2 := tok2.(type) {
 					case xml.StartElement:
 						depth++
-						if t2.Name.Local == "tblHeader" {
+						switch t2.Name.Local {
+						case "trPrChange":
+							skipElement(sp.dec)
+							depth--
+						case "tblHeader":
 							if parseOOXMLBool(t2.Attr) != TriFalse {
 								row.IsHeader = true
 							}
+						case "cnfStyle":
+							row.CnfStyle = attrVal(t2.Attr, "val")
 						}
 					case xml.EndElement:
 						depth--
@@ -1283,6 +1415,11 @@ func (sp *docxStoryParser) readTableCellProps(cell *TableCell) {
 		case xml.StartElement:
 			depth++
 			switch t.Name.Local {
+			case "tcPrChange":
+				skipElement(sp.dec)
+				depth--
+			case "cnfStyle":
+				cell.CnfStyle = attrVal(t.Attr, "val")
 			case "gridSpan":
 				if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil && v >= 1 && v <= MaxTableCols {
 					cell.ColSpan = v
@@ -1300,14 +1437,8 @@ func (sp *docxStoryParser) readTableCellProps(cell *TableCell) {
 				inTcBorders = true
 			case "shd":
 				if !inTcBorders {
-					fill := attrVal(t.Attr, "fill")
-					if tc := attrVal(t.Attr, "themeFill"); tc != "" {
-						if resolved := sp.theme.resolveThemeColor(tc, attrVal(t.Attr, "themeFillTint"), attrVal(t.Attr, "themeFillShade")); resolved != "" {
-							fill = resolved
-						}
-					}
-					if norm := normalizeHexColor(fill); norm != "" && !strings.EqualFold(norm, "auto") {
-						cell.ShadingHex = norm
+					if hex := resolveDocxShdHex(t.Attr, sp.theme); hex != "" {
+						cell.ShadingHex = hex
 					}
 				}
 			}
@@ -1321,19 +1452,51 @@ func (sp *docxStoryParser) readTableCellProps(cell *TableCell) {
 }
 
 func readMathText(dec *xml.Decoder, endLocal string) string {
+	return readMathNode(dec, endLocal, nil, 0)
+}
+
+func readMathNode(dec *xml.Decoder, endLocal string, attrs []xml.Attr, nest int) string {
+	if nest > 32 {
+		skipElement(dec)
+		return ""
+	}
 	var b strings.Builder
+	var numStr, denStr, baseStr, supStr, subStr, degStr string
+	begChr, endChr := "(", ")"
+	naryChr := ""
 	inMT := false
-	depth := 1
-	for depth > 0 {
+	for {
 		tok, err := dec.Token()
 		if err != nil {
 			break
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			depth++
-			if t.Name.Local == "t" {
+			ln := t.Name.Local
+			switch ln {
+			case "t":
 				inMT = true
+			case "fPr", "sSupPr", "sSubPr", "sSubSupPr", "radPr", "dPr", "naryPr", "rPr", "ctrlPr":
+				readMathProps(dec, ln, &begChr, &endChr, &naryChr)
+			case "f", "sSup", "sSub", "sSubSup", "rad", "d", "nary":
+				b.WriteString(readMathNode(dec, ln, t.Attr, nest+1))
+			case "num":
+				numStr = readMathNode(dec, "num", t.Attr, nest+1)
+			case "den":
+				denStr = readMathNode(dec, "den", t.Attr, nest+1)
+			case "e":
+				child := readMathNode(dec, "e", t.Attr, nest+1)
+				if endLocal == "sSup" || endLocal == "sSub" || endLocal == "sSubSup" || endLocal == "rad" || endLocal == "nary" {
+					baseStr += child
+				} else {
+					b.WriteString(child)
+				}
+			case "sup":
+				supStr = readMathNode(dec, "sup", t.Attr, nest+1)
+			case "sub":
+				subStr = readMathNode(dec, "sub", t.Attr, nest+1)
+			case "deg":
+				degStr = readMathNode(dec, "deg", t.Attr, nest+1)
 			}
 		case xml.CharData:
 			if inMT {
@@ -1343,13 +1506,83 @@ func readMathText(dec *xml.Decoder, endLocal string) string {
 			if t.Name.Local == "t" {
 				inMT = false
 			}
-			depth--
-			if depth == 0 && t.Name.Local == endLocal {
+			if t.Name.Local == endLocal {
+				switch endLocal {
+				case "f":
+					if numStr != "" || denStr != "" {
+						return numStr + "/" + denStr
+					}
+				case "sSup":
+					if supStr != "" {
+						return baseStr + "^" + supStr
+					}
+					return baseStr
+				case "sSub":
+					if subStr != "" {
+						return baseStr + "_" + subStr
+					}
+					return baseStr
+				case "sSubSup":
+					out := baseStr
+					if subStr != "" {
+						out += "_" + subStr
+					}
+					if supStr != "" {
+						out += "^" + supStr
+					}
+					return out
+				case "rad":
+					if degStr != "" {
+						return degStr + "√(" + baseStr + ")"
+					}
+					return "√(" + baseStr + ")"
+				case "d":
+					return begChr + b.String() + endChr
+				case "nary":
+					out := naryChr
+					if subStr != "" {
+						out += "_" + subStr
+					}
+					if supStr != "" {
+						out += "^" + supStr
+					}
+					return out + baseStr
+				}
 				return b.String()
 			}
 		}
 	}
 	return b.String()
+}
+
+func readMathProps(dec *xml.Decoder, endLocal string, begChr, endChr, naryChr *string) {
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			switch t.Name.Local {
+			case "begChr":
+				if v := attrVal(t.Attr, "val"); v != "" {
+					*begChr = v
+				}
+			case "endChr":
+				if v := attrVal(t.Attr, "val"); v != "" {
+					*endChr = v
+				}
+			case "chr":
+				if v := attrVal(t.Attr, "val"); v != "" {
+					*naryChr = v
+				}
+			}
+		case xml.EndElement:
+			depth--
+		}
+	}
 }
 
 func skipElement(dec *xml.Decoder) {
@@ -1363,19 +1596,62 @@ func parseFieldHyperlinkTarget(instr string) string {
 		return ""
 	}
 	rest := strings.TrimSpace(trimmed[len("HYPERLINK"):])
-	isAnchor := false
-	if strings.HasPrefix(strings.ToLower(rest), `\l`) {
-		isAnchor = true
-		rest = strings.TrimSpace(rest[2:])
+	var urlTarget, anchor string
+	for rest != "" {
+		rest = strings.TrimSpace(rest)
+		if rest == "" {
+			break
+		}
+		if strings.HasPrefix(strings.ToLower(rest), `\l`) && (len(rest) == 2 || rest[2] == ' ' || rest[2] == '\t' || rest[2] == '"') {
+			rest = strings.TrimSpace(rest[2:])
+			anchor = extractFirstQuotedOrWord(rest)
+			rest = advanceAfterFieldArg(rest)
+			continue
+		}
+		if strings.HasPrefix(rest, `\`) {
+			// Skip other switches like \o "tooltip" or \t "_blank"
+			rest = advanceAfterFieldArg(rest)
+			if len(rest) > 0 && !strings.HasPrefix(rest, `\`) {
+				rest = advanceAfterFieldArg(rest)
+			}
+			continue
+		}
+		tok := extractFirstQuotedOrWord(rest)
+		if urlTarget == "" && tok != "" {
+			urlTarget = tok
+		}
+		rest = advanceAfterFieldArg(rest)
 	}
-	target := extractFirstQuotedOrWord(rest)
-	if target == "" {
+	if anchor != "" {
+		anchor = strings.TrimPrefix(anchor, "#")
+		if urlTarget != "" {
+			if strings.Contains(urlTarget, "#") {
+				return urlTarget
+			}
+			return urlTarget + "#" + anchor
+		}
+		return "#" + anchor
+	}
+	return urlTarget
+}
+
+func advanceAfterFieldArg(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
 		return ""
 	}
-	if isAnchor && !strings.HasPrefix(target, "#") {
-		return "#" + target
+	if s[0] == '"' {
+		if idx := strings.IndexByte(s[1:], '"'); idx >= 0 {
+			return strings.TrimSpace(s[idx+2:])
+		}
+		return ""
 	}
-	return target
+	for i := 0; i < len(s); i++ {
+		if s[i] == ' ' || s[i] == '\t' {
+			return strings.TrimSpace(s[i:])
+		}
+	}
+	return ""
 }
 
 func extractFirstQuotedOrWord(s string) string {

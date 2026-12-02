@@ -84,6 +84,22 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 	return finalizeMetadata(filePath, doc, metadataFromDoc(filePath, doc)), nil
 }
 
+func (p *Parser) ParseMetadataAndSpine(filePath string) (*ebookparse.BookMetadata, []ebookparse.ChapterData, error) {
+	doc, _ := pdfdoc.OpenFile(filePath)
+	meta := finalizeMetadata(filePath, doc, metadataFromDoc(filePath, doc))
+	title := ebookparse.TitleFromPath(filePath)
+	if doc != nil {
+		if m := doc.Metadata(); m.Title != "" {
+			title = m.Title
+		}
+	}
+	return meta, []ebookparse.ChapterData{{
+		Title:       title,
+		ContentPath: ebookparse.RawFileContentPath,
+		Index:       0,
+	}}, nil
+}
+
 func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 	title := ebookparse.TitleFromPath(filePath)
 	if doc, err := pdfdoc.OpenFile(filePath); err == nil {

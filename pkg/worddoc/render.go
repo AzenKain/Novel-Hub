@@ -3,6 +3,7 @@ package worddoc
 import (
 	"fmt"
 	"html"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -288,10 +289,12 @@ type renderContext struct {
 	opts         RenderOptions
 	bodySizePt   float64
 	bodyFamily   string
+	tracker      *listTracker
 	footnoteRefs []string
 	endnoteRefs  []string
 	seenFN       map[string]bool
 	seenEN       map[string]bool
+	seenIDs      map[string]bool
 }
 
 func renderResolvedBlocksHTML(doc *Document, blocks []resolvedBlock, opts RenderOptions) string {
@@ -300,8 +303,10 @@ func renderResolvedBlocksHTML(doc *Document, blocks []resolvedBlock, opts Render
 		opts:       opts,
 		bodySizePt: EffectiveBodyFontSize(doc),
 		bodyFamily: EffectiveBodyFontFamily(doc),
+		tracker:    newListTracker(doc),
 		seenFN:     make(map[string]bool),
 		seenEN:     make(map[string]bool),
+		seenIDs:    make(map[string]bool),
 	}
 
 	var out strings.Builder
@@ -408,9 +413,18 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 				listStack[len(listStack)-1].hasOpenLI = false
 			}
 
+			trimmedMarker := strings.TrimSuffix(rp.ListMarker, ".")
+			customMarker := rp.ListMarker != "" && strings.Count(trimmedMarker, ".") >= 1 && (rp.ListFormat == "decimal" || strings.Contains(trimmedMarker, "-")) && rp.ListLevel > 0
 			out.WriteString(`<li`)
-			rc.writeParaAttrs(out, rp, true, inTableCell)
+			rc.writeParaBookmarksAttr(out, p)
+			rc.writeParaAttrs(out, rp, true, inTableCell, customMarker)
 			out.WriteByte('>')
+			rc.writeExtraBookmarkAnchors(out, p)
+			if customMarker {
+				out.WriteString(`<span class="worddoc-list-marker">`)
+				out.WriteString(html.EscapeString(rp.ListMarker))
+				out.WriteString(`</span> `)
+			}
 			out.WriteString(innerHTML)
 			listStack[len(listStack)-1].hasOpenLI = true
 			continue
@@ -430,11 +444,13 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 			tag := fmt.Sprintf("h%d", rp.HeadingLevel)
 			out.WriteByte('<')
 			out.WriteString(tag)
+			rc.writeParaBookmarksAttr(out, p)
 			if rp.IsTitle {
 				out.WriteString(` class="worddoc-title"`)
 			}
-			rc.writeParaAttrs(out, rp, false, inTableCell)
+			rc.writeParaAttrs(out, rp, false, inTableCell, false)
 			out.WriteByte('>')
+			rc.writeExtraBookmarkAnchors(out, p)
 			if rp.ListMarker != "" && rp.ListFormat != "bullet" && rp.ListFormat != "none" {
 				out.WriteString(html.EscapeString(rp.ListMarker))
 				out.WriteByte(' ')
@@ -460,13 +476,15 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 
 		out.WriteByte('<')
 		out.WriteString(tag)
+		rc.writeParaBookmarksAttr(out, p)
 		if classAttr != "" {
 			out.WriteString(` class="`)
 			out.WriteString(classAttr)
 			out.WriteString(`"`)
 		}
-		rc.writeParaAttrs(out, rp, false, inTableCell)
+		rc.writeParaAttrs(out, rp, false, inTableCell, false)
 		out.WriteByte('>')
+		rc.writeExtraBookmarkAnchors(out, p)
 		out.WriteString(innerHTML)
 		out.WriteString("</")
 		out.WriteString(tag)
@@ -505,7 +523,7 @@ func listTagAttrs(doc *Document, numID int, lvlIdx int, listFormat string) (tag 
 	}
 }
 
-func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagraph, isListItem bool, inTableCell bool) {
+func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagraph, isListItem bool, inTableCell bool, customListMarker bool) {
 	if alignStr := rp.Para.Align.String(); alignStr != "" && alignStr != "left" {
 		out.WriteString(` align="`)
 		out.WriteString(alignStr)
@@ -513,6 +531,9 @@ func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagra
 	}
 
 	var styles []string
+	if customListMarker {
+		styles = append(styles, "list-style-type: none")
+	}
 	bodySz := rc.bodySizePt
 	if bodySz <= 0 {
 		bodySz = 11.0
@@ -576,6 +597,11 @@ func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagra
 	if shd := normalizeHexColor(rp.Para.ShadingHex); shd != "" && !strings.EqualFold(shd, "auto") && !strings.EqualFold(shd, "FFFFFF") {
 		styles = append(styles, "background-color: #"+shd)
 	}
+	if rp.Para.LineSpacingPt != nil && *rp.Para.LineSpacingPt > 0 {
+		styles = append(styles, fmt.Sprintf("line-height: %.1fpt", clampFloat(*rp.Para.LineSpacingPt, 6, 120)))
+	} else if rp.Para.LineSpacingMult != nil && *rp.Para.LineSpacingMult > 0 && math.Abs(*rp.Para.LineSpacingMult-1.0) > 0.05 {
+		styles = append(styles, fmt.Sprintf("line-height: %.2f", clampFloat(*rp.Para.LineSpacingMult, 0.8, 3.0)))
+	}
 
 	if len(styles) > 0 {
 		out.WriteString(` style="`)
@@ -592,6 +618,10 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 	}
 
 	for _, r := range p.Runs {
+		res := ResolveRun(rc.doc, rp.BaseChar, &r)
+		if res.Hidden {
+			continue
+		}
 		if r.FootnoteID != "" {
 			rc.seenNoteRef(r.FootnoteID, false)
 			escID := html.EscapeString(r.FootnoteID)
@@ -623,6 +653,10 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 			}
 			continue
 		}
+		if r.IsRule {
+			out.WriteString("<hr />")
+			continue
+		}
 		if r.IsLineBreak {
 			out.WriteString("<br />")
 			continue
@@ -631,16 +665,11 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 			if p.InTOC || rp.Para.HeadingRole == "toc" {
 				out.WriteString(" — ")
 			} else {
-				out.WriteByte('\t')
+				out.WriteString(`<span style="white-space:pre">&#9;</span>`)
 			}
 			continue
 		}
 		if r.Text == "" {
-			continue
-		}
-
-		res := ResolveRun(rc.doc, rp.BaseChar, &r)
-		if res.Hidden {
 			continue
 		}
 
@@ -741,7 +770,7 @@ func (rc *renderContext) writeNotesSection(out *strings.Builder) {
 			out.WriteString(`<li id="fn-`)
 			out.WriteString(escID)
 			out.WriteString(`">`)
-			rc.writeResolvedBlocks(out, rc.resolveSlice(blks), true)
+			rc.writeResolvedBlocks(out, rc.resolveSlice(blks, CharProps{}), true)
 			out.WriteString(`</li>`)
 		}
 	}
@@ -755,23 +784,222 @@ func (rc *renderContext) writeNotesSection(out *strings.Builder) {
 			out.WriteString(`<li id="en-`)
 			out.WriteString(escID)
 			out.WriteString(`">`)
-			rc.writeResolvedBlocks(out, rc.resolveSlice(blks), true)
+			rc.writeResolvedBlocks(out, rc.resolveSlice(blks, CharProps{}), true)
 			out.WriteString(`</li>`)
 		}
 	}
 	out.WriteString(`</ol></section>`)
 }
 
-func (rc *renderContext) resolveSlice(blocks []Block) []resolvedBlock {
+func sanitizeBookmarkID(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == ':' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+func (rc *renderContext) writeParaBookmarksAttr(out *strings.Builder, p *Paragraph) {
+	if p == nil || len(p.Bookmarks) == 0 {
+		return
+	}
+	for _, bm := range p.Bookmarks {
+		id := sanitizeBookmarkID(bm)
+		if id != "" && !rc.seenIDs[id] {
+			rc.seenIDs[id] = true
+			out.WriteString(` id="`)
+			out.WriteString(html.EscapeString(id))
+			out.WriteByte('"')
+			return
+		}
+	}
+}
+
+func (rc *renderContext) writeExtraBookmarkAnchors(out *strings.Builder, p *Paragraph) {
+	if p == nil || len(p.Bookmarks) <= 1 {
+		return
+	}
+	for _, bm := range p.Bookmarks[1:] {
+		id := sanitizeBookmarkID(bm)
+		if id != "" && !rc.seenIDs[id] {
+			rc.seenIDs[id] = true
+			out.WriteString(`<a id="`)
+			out.WriteString(html.EscapeString(id))
+			out.WriteString(`"></a>`)
+		}
+	}
+}
+
+func (rc *renderContext) resolveSlice(blocks []Block, cellChar CharProps) []resolvedBlock {
 	out := make([]resolvedBlock, 0, len(blocks))
 	for _, b := range blocks {
 		if b.Kind == BlockParagraph && b.Paragraph != nil {
-			out = append(out, resolvedBlock{block: b, para: ResolveParagraph(rc.doc, b.Paragraph)})
+			rp := ResolveParagraph(rc.doc, b.Paragraph)
+			rp.BaseChar = mergeCharProps(cellChar, rp.BaseChar)
+			if rp.ListNumID != nil && *rp.ListNumID > 0 && rc.tracker != nil {
+				rp.ListMarker, rp.ListCounter = rc.tracker.nextMarkerWithCount(*rp.ListNumID, rp.ListLevel)
+			}
+			cleanParagraphArtifactRuns(b.Paragraph)
+			out = append(out, resolvedBlock{block: b, para: rp})
 		} else {
 			out = append(out, resolvedBlock{block: b})
 		}
 	}
 	return out
+}
+
+func collectTableStyleChain(doc *Document, styleID string) []*Style {
+	if doc == nil || styleID == "" {
+		return nil
+	}
+	var chain []*Style
+	visited := make(map[string]bool)
+	cur := styleID
+	for cur != "" && len(chain) < MaxStyleChainDepth {
+		low := strings.ToLower(strings.TrimSpace(cur))
+		if visited[low] {
+			break
+		}
+		visited[low] = true
+		st := findStyle(doc, cur)
+		if st == nil {
+			break
+		}
+		chain = append(chain, st)
+		cur = st.BasedOn
+	}
+	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
+		chain[i], chain[j] = chain[j], chain[i]
+	}
+	return chain
+}
+
+func cnfBit(cnf string, idx int) (val bool, set bool) {
+	if len(cnf) > idx && (cnf[idx] == '0' || cnf[idx] == '1') {
+		return cnf[idx] == '1', true
+	}
+	return false, false
+}
+
+func resolveCellTableStyle(chain []*Style, tbl *Table, row TableRow, cell TableCell, rIdx, totalRows, colIdx, totalCols int) (shading, valign string, align Align, charP CharProps, paraP ParaProps) {
+	if len(chain) == 0 {
+		return tbl.ShadingHex, "", 0, CharProps{}, ParaProps{}
+	}
+	var baseChar CharProps
+	var basePara ParaProps
+	for _, st := range chain {
+		baseChar = mergeCharProps(baseChar, st.Char)
+		basePara = mergeParaProps(basePara, st.Para)
+		if st.TableCellShading != "" {
+			shading = st.TableCellShading
+		}
+		if st.TableCellVAlign != "" {
+			valign = st.TableCellVAlign
+		}
+		if st.Para.Align != 0 {
+			align = st.Para.Align
+		}
+		if whole := st.TableStyleParts["wholeTable"]; whole != nil {
+			baseChar = mergeCharProps(baseChar, whole.Char)
+			if whole.CellShading != "" {
+				shading = whole.CellShading
+			}
+			if whole.CellVAlign != "" {
+				valign = whole.CellVAlign
+			}
+			if whole.Align != 0 {
+				align = whole.Align
+			}
+		}
+	}
+	if align != 0 && basePara.Align == AlignUnset {
+		basePara.Align = align
+	}
+	if tbl.ShadingHex != "" {
+		shading = tbl.ShadingHex
+	}
+
+	cnf := cell.CnfStyle
+	if cnf == "" {
+		cnf = row.CnfStyle
+	}
+	checkCond := func(bitIdx int, fallback bool) bool {
+		if b, ok := cnfBit(cnf, bitIdx); ok {
+			return b
+		}
+		return fallback
+	}
+	isFirstRow := checkCond(0, (tbl.Look.FirstRow || !tbl.Look.HasLook) && (row.IsHeader || rIdx == 0))
+	isLastRow := checkCond(1, tbl.Look.LastRow && rIdx == totalRows-1)
+	isFirstCol := checkCond(2, tbl.Look.FirstCol && colIdx == 0)
+	isLastCol := checkCond(3, tbl.Look.LastCol && totalCols > 0 && colIdx == totalCols-1)
+	isBand1V := checkCond(4, tbl.Look.HasLook && !tbl.Look.NoVBand && !isFirstCol && !isLastCol && colIdx%2 == 1)
+	isBand2V := checkCond(5, tbl.Look.HasLook && !tbl.Look.NoVBand && !isFirstCol && !isLastCol && colIdx%2 == 0)
+	isBand1H := checkCond(6, tbl.Look.HasLook && !tbl.Look.NoHBand && !isFirstRow && !isLastRow && rIdx%2 == 1)
+	isBand2H := checkCond(7, tbl.Look.HasLook && !tbl.Look.NoHBand && !isFirstRow && !isLastRow && rIdx%2 == 0)
+	isNE := checkCond(8, isFirstRow && isLastCol)
+	isNW := checkCond(9, isFirstRow && isFirstCol)
+	isSE := checkCond(10, isLastRow && isLastCol)
+	isSW := checkCond(11, isLastRow && isFirstCol)
+
+	applyPart := func(partName string) {
+		for _, st := range chain {
+			if p := st.TableStyleParts[partName]; p != nil {
+				baseChar = mergeCharProps(baseChar, p.Char)
+				if p.CellShading != "" {
+					shading = p.CellShading
+				}
+				if p.CellVAlign != "" {
+					valign = p.CellVAlign
+				}
+				if p.Align != 0 {
+					align = p.Align
+					basePara.Align = p.Align
+				}
+			}
+		}
+	}
+	if isBand2V {
+		applyPart("band2Vert")
+	}
+	if isBand1V {
+		applyPart("band1Vert")
+	}
+	if isBand2H {
+		applyPart("band2Horz")
+	}
+	if isBand1H {
+		applyPart("band1Horz")
+	}
+	if isLastCol {
+		applyPart("lastCol")
+	}
+	if isFirstCol {
+		applyPart("firstCol")
+	}
+	if isLastRow {
+		applyPart("lastRow")
+	}
+	if isFirstRow {
+		applyPart("firstRow")
+	}
+	if isNW {
+		applyPart("nwCell")
+	}
+	if isNE {
+		applyPart("neCell")
+	}
+	if isSW {
+		applyPart("swCell")
+	}
+	if isSE {
+		applyPart("seCell")
+	}
+	return shading, valign, align, baseChar, basePara
 }
 
 func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
@@ -780,6 +1008,22 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 	}
 	// Resolve vMerge spans per grid column.
 	rowSpans := computeTableRowSpans(tbl)
+	styleChain := collectTableStyleChain(rc.doc, tbl.StyleID)
+	totalRows := len(tbl.Rows)
+	totalCols := 0
+	for _, r := range tbl.Rows {
+		cols := 0
+		for _, c := range r.Cells {
+			cs := c.ColSpan
+			if cs < 1 {
+				cs = 1
+			}
+			cols += cs
+		}
+		if cols > totalCols {
+			totalCols = cols
+		}
+	}
 
 	out.WriteString(`<div class="novelhub-table-wrapper"><table class="novelhub-table">`)
 	inHead := false
@@ -830,14 +1074,28 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 				out.WriteString(fmt.Sprintf(` rowspan="%d"`, rowSpan))
 			}
 
+			stShading, stVAlign, stAlign, stChar, stPara := resolveCellTableStyle(styleChain, tbl, row, cell, rIdx, totalRows, colIdx, totalCols)
+			shdHex := cell.ShadingHex
+			if shdHex == "" {
+				shdHex = stShading
+			}
+			vAlign := cell.VAlign
+			if vAlign == "" {
+				vAlign = stVAlign
+			}
+			cAlign := cell.Align
+			if cAlign == 0 {
+				cAlign = stAlign
+			}
+
 			var cellStyles []string
-			if shd := normalizeHexColor(cell.ShadingHex); shd != "" && !strings.EqualFold(shd, "auto") && !strings.EqualFold(shd, "FFFFFF") {
+			if shd := normalizeHexColor(shdHex); shd != "" && !strings.EqualFold(shd, "auto") {
 				cellStyles = append(cellStyles, "background-color: #"+shd)
 			}
-			if va := renderVAlignCSS(cell.VAlign); va != "" {
+			if va := renderVAlignCSS(vAlign); va != "" {
 				cellStyles = append(cellStyles, "vertical-align: "+va)
 			}
-			if a := cell.Align.String(); a != "" {
+			if a := cAlign.String(); a != "" {
 				cellStyles = append(cellStyles, "text-align: "+a)
 			}
 			if len(cellStyles) > 0 {
@@ -847,7 +1105,26 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 			}
 			out.WriteByte('>')
 
-			rc.writeResolvedBlocks(out, rc.resolveSlice(cell.Blocks), true)
+			cellBlks := rc.resolveSlice(cell.Blocks, stChar)
+			for ci := range cellBlks {
+				if cellBlks[ci].block.Kind == BlockParagraph && cellBlks[ci].block.Paragraph != nil {
+					bp := cellBlks[ci].block.Paragraph
+					if bp.Props.StyleID == "" || bp.Props.StyleID == "Normal" {
+						cellBlks[ci].para.Para = mergeParaProps(stPara, bp.Props)
+					} else {
+						if cellBlks[ci].para.Para.Align == AlignUnset && stPara.Align != AlignUnset {
+							cellBlks[ci].para.Para.Align = stPara.Align
+						}
+						if cellBlks[ci].para.Para.SpaceAfterPt == nil && stPara.SpaceAfterPt != nil {
+							cellBlks[ci].para.Para.SpaceAfterPt = stPara.SpaceAfterPt
+						}
+						if cellBlks[ci].para.Para.LineSpacingMult == nil && stPara.LineSpacingMult != nil {
+							cellBlks[ci].para.Para.LineSpacingMult = stPara.LineSpacingMult
+						}
+					}
+				}
+			}
+			rc.writeResolvedBlocks(out, cellBlks, true)
 			out.WriteString("</")
 			out.WriteString(cellTag)
 			out.WriteString(">")

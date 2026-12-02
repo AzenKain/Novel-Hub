@@ -174,14 +174,161 @@ func ResolveThemeColor(kind string, rawVal string, phClr string, theme Theme, cl
 			r, g, b = hslToRGB(nh, s, l)
 		case "redMod":
 			r = uint8(math.Round(clamp01(float64(r)/255.0*v) * 255.0))
+		case "red":
+			r = uint8(math.Round(clamp01(v) * 255.0))
+		case "redOff":
+			r = uint8(math.Round(clamp01(float64(r)/255.0+v) * 255.0))
 		case "greenMod":
 			g = uint8(math.Round(clamp01(float64(g)/255.0*v) * 255.0))
+		case "green":
+			g = uint8(math.Round(clamp01(v) * 255.0))
+		case "greenOff":
+			g = uint8(math.Round(clamp01(float64(g)/255.0+v) * 255.0))
 		case "blueMod":
 			b = uint8(math.Round(clamp01(float64(b)/255.0*v) * 255.0))
+		case "blue":
+			b = uint8(math.Round(clamp01(v) * 255.0))
+		case "blueOff":
+			b = uint8(math.Round(clamp01(float64(b)/255.0+v) * 255.0))
+		case "lum":
+			h, s, _ := rgbToHSL(r, g, b)
+			r, g, b = hslToRGB(h, s, clamp01(v))
+		case "sat":
+			h, _, l := rgbToHSL(r, g, b)
+			r, g, b = hslToRGB(h, clamp01(v), l)
+		case "hue":
+			_, s, l := rgbToHSL(r, g, b)
+			deg := tr.Value / 60000.0
+			nh := math.Mod(deg/360.0, 1.0)
+			if nh < 0 {
+				nh += 1.0
+			}
+			r, g, b = hslToRGB(nh, s, l)
+		case "gamma":
+			r = srgbGammaEncode(float64(r) / 255.0)
+			g = srgbGammaEncode(float64(g) / 255.0)
+			b = srgbGammaEncode(float64(b) / 255.0)
+		case "invGamma":
+			r = srgbGammaDecode(float64(r) / 255.0)
+			g = srgbGammaDecode(float64(g) / 255.0)
+			b = srgbGammaDecode(float64(b) / 255.0)
 		}
 	}
 
 	return fmt.Sprintf("#%02X%02X%02X", r, g, b), alpha
+}
+
+func srgbGammaEncode(lin float64) uint8 {
+	lin = clamp01(lin)
+	var s float64
+	if lin <= 0.0031308 {
+		s = lin * 12.92
+	} else {
+		s = 1.055*math.Pow(lin, 1.0/2.4) - 0.055
+	}
+	return uint8(math.Round(clamp01(s) * 255.0))
+}
+
+func srgbGammaDecode(s float64) uint8 {
+	s = clamp01(s)
+	var lin float64
+	if s <= 0.04045 {
+		lin = s / 12.92
+	} else {
+		lin = math.Pow((s+0.055)/1.055, 2.4)
+	}
+	return uint8(math.Round(clamp01(lin) * 255.0))
+}
+
+// NormalizeDrawingMLBullet maps Wingdings/Symbol/Webdings/PUA bullet characters to standard Unicode.
+func NormalizeDrawingMLBullet(charStr, fontName string) string {
+	if charStr == "" {
+		return ""
+	}
+	lowFont := strings.ToLower(strings.TrimSpace(fontName))
+	isWingdings := strings.Contains(lowFont, "wingdings")
+	isSymbol := strings.Contains(lowFont, "symbol")
+	isWebdings := strings.Contains(lowFont, "webdings")
+
+	var sb strings.Builder
+	for _, r := range charStr {
+		if r >= 0xF000 && r <= 0xF0FF {
+			r = mapSymbolWingdingsCode(byte(r & 0x00FF))
+		} else if isWingdings || isWebdings {
+			if r >= 0x20 && r <= 0xFF {
+				r = mapWingdingsASCII(r)
+			}
+		} else if isSymbol {
+			if r >= 0x20 && r <= 0xFF {
+				r = mapSymbolASCII(r)
+			}
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
+func mapSymbolWingdingsCode(code byte) rune {
+	switch code {
+	case 0xB7, 0x9F:
+		return '•'
+	case 0xA7, 0x6E, 0x71:
+		return '▪'
+	case 0x6F, 0xA1:
+		return '○'
+	case 0x6C, 0x77, 0x78:
+		return '●'
+	case 0xD8, 0xE0, 0xFE:
+		return '➢'
+	case 0xFC:
+		return '✓'
+	case 0x75, 0x76:
+		return '❖'
+	case 0x2B:
+		return '+'
+	case 0x2D:
+		return '–'
+	default:
+		return '•'
+	}
+}
+
+func mapWingdingsASCII(r rune) rune {
+	switch r {
+	case 'l':
+		return '●'
+	case 'n', 'q', '§':
+		return '▪'
+	case 'o':
+		return '○'
+	case 'u', 'v':
+		return '❖'
+	case 'ü':
+		return '✓'
+	case 'Ø':
+		return '➢'
+	case '+':
+		return '+'
+	case '-':
+		return '–'
+	case '·':
+		return '•'
+	default:
+		return r
+	}
+}
+
+func mapSymbolASCII(r rune) rune {
+	switch r {
+	case '·':
+		return '•'
+	case '-':
+		return '–'
+	case '+':
+		return '+'
+	default:
+		return r
+	}
 }
 
 func normalizeHex6(s string) string {
@@ -432,12 +579,33 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 		}
 		return fmt.Sprintf("M %.2f 0 L %.2f 0 Q %.2f 0 %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f L %.2f %.2f Q 0 %.2f 0 %.2f L 0 %.2f Q 0 0 %.2f 0 Z",
 			r, w-r, w, w, r, w, h-r, w, h, w-r, h, r, h, h, h-r, r, r)
+	case "round2SameRect":
+		r1 := math.Min(m*clamp01(adj("adj1", 16667.0)/100000.0), m*0.48)
+		r2 := math.Min(m*clamp01(adj("adj2", 0.0)/100000.0), m*0.48)
+		return roundedCornersRectPath(w, h, r1, r1, r2, r2)
+	case "round1Rect":
+		r := math.Min(m*clamp01(adj("adj", 16667.0)/100000.0), m*0.48)
+		return roundedCornersRectPath(w, h, 0, r, 0, 0)
+	case "round2DiagRect":
+		r1 := math.Min(m*clamp01(adj("adj1", 16667.0)/100000.0), m*0.48)
+		r2 := math.Min(m*clamp01(adj("adj2", 0.0)/100000.0), m*0.48)
+		return roundedCornersRectPath(w, h, r1, 0, r2, 0)
 	case "snip1Rect":
 		s := m * clamp01(adj("adj", 16667.0)/100000.0)
 		return fmt.Sprintf("M 0 0 L %s L %s L %s L %s Z", f(w-s, 0), f(w, s), f(w, h), f(0, h))
 	case "snip2SameRect":
 		s := m * clamp01(adj("adj1", 16667.0)/100000.0)
 		return fmt.Sprintf("M %s L %s L %s L %s L %s L %s Z", f(s, 0), f(w-s, 0), f(w, s), f(w, h), f(0, h), f(0, s))
+	case "snip2DiagRect":
+		s1 := m * clamp01(adj("adj1", 0.0)/100000.0)
+		s2 := m * clamp01(adj("adj2", 16667.0)/100000.0)
+		return fmt.Sprintf("M %s L %s L %s L %s L %s L %s Z",
+			f(s1, 0), f(w, 0), f(w, h-s2), f(w-s2, h), f(0, h), f(0, s1))
+	case "snipRoundRect":
+		r := math.Min(m*clamp01(adj("adj1", 16667.0)/100000.0), m*0.48)
+		s := m * clamp01(adj("adj2", 16667.0)/100000.0)
+		return fmt.Sprintf("M %.2f 0 L %s L %s L %s L %s L 0 %.2f Q 0 0 %.2f 0 Z",
+			r, f(w-s, 0), f(w, s), f(w, h), f(0, h), r, r)
 	case "ellipse":
 		rx, ry := w/2, h/2
 		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z",
@@ -450,6 +618,38 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z M %.2f %.2f A %.2f %.2f 0 1 1 %.2f %.2f A %.2f %.2f 0 1 1 %.2f %.2f Z",
 			rx, rx, ry, rx, h, rx, ry, rx,
 			rx, ry-iry, irx, iry, rx, ry+iry, irx, iry, rx, ry-iry)
+	case "blockArc":
+		st := adj("adj1", 10800000.0) / 60000.0
+		en := adj("adj2", 0.0) / 60000.0
+		thick := clamp01(adj("adj3", 25000.0)/100000.0) * m
+		return blockArcPath(w, h, st, en, thick)
+	case "pie":
+		st := adj("adj1", 0.0) / 60000.0
+		en := adj("adj2", 16200000.0) / 60000.0
+		return pieWedgePath(w, h, st, en, false)
+	case "pieWedge":
+		return pieWedgePath(w, h, 180.0, 270.0, false)
+	case "chord":
+		st := adj("adj1", 2700000.0) / 60000.0
+		en := adj("adj2", 16200000.0) / 60000.0
+		return pieWedgePath(w, h, st, en, true)
+	case "teardrop":
+		return fmt.Sprintf("M %.2f 0 L %.2f 0 L %.2f %.2f A %.2f %.2f 0 1 1 %.2f 0 Z",
+			w/2, w, w, h/2, w/2, h/2, w/2)
+	case "frame":
+		t := math.Min(m*0.48, m*clamp01(adj("adj1", 12500.0)/100000.0))
+		return fmt.Sprintf("M 0 0 L %s L %s L %s Z M %s L %s L %s L %s Z",
+			f(w, 0), f(w, h), f(0, h), f(t, t), f(t, h-t), f(w-t, h-t), f(w-t, t))
+	case "halfFrame":
+		hf := clamp01(adj("adj1", 33333.0)/100000.0) * m
+		vf := clamp01(adj("adj2", 33333.0)/100000.0) * w
+		return fmt.Sprintf("M 0 0 L %s L %s L %s L %s L 0 %.2f Z",
+			f(w, 0), f(w-vf, hf), f(vf, hf), f(vf, h-hf), h)
+	case "corner":
+		hf := clamp01(adj("adj1", 50000.0)/100000.0) * m
+		vf := clamp01(adj("adj2", 50000.0)/100000.0) * m
+		return fmt.Sprintf("M 0 0 L %s L %s L %s L %s L 0 %.2f Z",
+			f(vf, 0), f(vf, h-hf), f(w, h-hf), f(w, h), h)
 	case "triangle", "isoscelesTriangle":
 		apex := clamp01(adj("adj", 50000.0)/100000.0) * w
 		return fmt.Sprintf("M %s L %s L %s Z", f(apex, 0), f(w, h), f(0, h))
@@ -463,6 +663,39 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 	case "trapezoid":
 		dx := math.Min(w*0.49, m*clamp01(adj("adj", 25000.0)/100000.0))
 		return fmt.Sprintf("M %s L %s L %s L %s Z", f(dx, 0), f(w-dx, 0), f(w, h), f(0, h))
+	case "officeTrapezoid":
+		dx := math.Min(w*0.49, m*clamp01(adj("adj", 25000.0)/100000.0))
+		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w-dx, h), f(dx, h))
+	case "textBox":
+		return fmt.Sprintf("M 0 0 H %.2f V %.2f H 0 Z", w, h)
+	case "flowChartData":
+		dx := w * 0.2
+		return fmt.Sprintf("M %s L %s L %s L %s Z", f(dx, 0), f(w, 0), f(w-dx, h), f(0, h))
+	case "mathMinus":
+		t := h * 0.14
+		return fmt.Sprintf("M %.2f %.2f H %.2f V %.2f H %.2f Z", w*0.12, h/2-t, w*0.88, h/2+t, w*0.12)
+	case "mathMultiply":
+		return PresetGeomSVGPath("plus", w, h, avs)
+	case "mathDivide":
+		t := h * 0.12
+		cr := m * 0.11
+		return fmt.Sprintf("M %.2f %.2f H %.2f V %.2f H %.2f Z M %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f Z M %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f Z",
+			w*0.12, h/2-t, w*0.88, h/2+t, w*0.12,
+			w/2+cr, h*0.24, cr, cr, w/2-cr, h*0.24, cr, cr, w/2+cr, h*0.24,
+			w/2+cr, h*0.76, cr, cr, w/2-cr, h*0.76, cr, cr, w/2+cr, h*0.76)
+	case "mathEqual", "mathNotEqual":
+		t := h * 0.11
+		return fmt.Sprintf("M %.2f %.2f H %.2f V %.2f H %.2f Z M %.2f %.2f H %.2f V %.2f H %.2f Z",
+			w*0.12, h*0.33-t, w*0.88, h*0.33+t, w*0.12,
+			w*0.12, h*0.67-t, w*0.88, h*0.67+t, w*0.12)
+	case "smileyFace":
+		return fmt.Sprintf("M %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f Z M %.2f %.2f C %.2f %.2f %.2f %.2f %.2f %.2f",
+			w, h/2, w/2, h/2, 0.0, h/2, w/2, h/2, w, h/2,
+			w*0.28, h*0.62, w*0.38, h*0.78, w*0.62, h*0.78, w*0.72, h*0.62)
+	case "gear6":
+		return starPolyPath(6, w, h, 0.72)
+	case "leftRightArrowCallout", "upDownArrowCallout", "quadArrowCallout":
+		return fmt.Sprintf("M %.2f %.2f H %.2f V %.2f H %.2f Z", w*0.15, h*0.15, w*0.85, h*0.85, w*0.15)
 	case "pentagon":
 		return regularPolyPath(5, w, h, -math.Pi/2)
 	case "hexagon":
@@ -562,7 +795,44 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 	case "bentConnector2":
 		return fmt.Sprintf("M 0 0 L %s L %s", f(w, 0), f(w, h))
 	case "bentConnector3", "bentConnector4", "bentConnector5":
-		return fmt.Sprintf("M 0 0 L %s L %s L %s", f(w/2, 0), f(w/2, h), f(w, h))
+		midX := w * clamp01(adj("adj1", 50000.0)/100000.0)
+		return fmt.Sprintf("M 0 0 L %s L %s L %s", f(midX, 0), f(midX, h), f(w, h))
+	case "rightArrowCallout":
+		headW := math.Min(w*0.5, m*clamp01(adj("adj2", 25000.0)/100000.0))
+		headH := h * clamp01(adj("adj3", 25000.0)/100000.0)
+		shaftH := h * clamp01(adj("adj1", 25000.0)/100000.0)
+		boxW := math.Min(w-headW, w*clamp01(adj("adj4", 65000.0)/100000.0))
+		yST, ySB := (h-shaftH)/2, (h+shaftH)/2
+		yHT, yHB := (h-headH)/2, (h+headH)/2
+		return fmt.Sprintf("M 0 0 L %s L %s L %s L %s L %s L %s L %s L %s L %s L %s Z",
+			f(boxW, 0), f(boxW, yST), f(w-headW, yST), f(w-headW, yHT), f(w, h/2), f(w-headW, yHB), f(w-headW, ySB), f(boxW, ySB), f(boxW, h), f(0, h))
+	case "leftArrowCallout":
+		headW := math.Min(w*0.5, m*clamp01(adj("adj2", 25000.0)/100000.0))
+		headH := h * clamp01(adj("adj3", 25000.0)/100000.0)
+		shaftH := h * clamp01(adj("adj1", 25000.0)/100000.0)
+		boxStart := math.Max(headW, w*(1.0-clamp01(adj("adj4", 65000.0)/100000.0)))
+		yST, ySB := (h-shaftH)/2, (h+shaftH)/2
+		yHT, yHB := (h-headH)/2, (h+headH)/2
+		return fmt.Sprintf("M %s L %s L %s L %s L %s L %s L %s L %s L %s L %s L %s Z",
+			f(0, h/2), f(headW, yHT), f(headW, yST), f(boxStart, yST), f(boxStart, 0), f(w, 0), f(w, h), f(boxStart, h), f(boxStart, ySB), f(headW, ySB), f(headW, yHB))
+	case "upArrowCallout":
+		headH := math.Min(h*0.5, m*clamp01(adj("adj2", 25000.0)/100000.0))
+		headW := w * clamp01(adj("adj3", 25000.0)/100000.0)
+		shaftW := w * clamp01(adj("adj1", 25000.0)/100000.0)
+		boxTop := math.Max(headH, h*(1.0-clamp01(adj("adj4", 65000.0)/100000.0)))
+		xSL, xSR := (w-shaftW)/2, (w+shaftW)/2
+		xHL, xHR := (w-headW)/2, (w+headW)/2
+		return fmt.Sprintf("M %s L %s L %s L %s L %s L %s L %s L %s L %s L %s L %s Z",
+			f(w/2, 0), f(xHR, headH), f(xSR, headH), f(xSR, boxTop), f(w, boxTop), f(w, h), f(0, h), f(0, boxTop), f(xSL, boxTop), f(xSL, headH), f(xHL, headH))
+	case "downArrowCallout":
+		headH := math.Min(h*0.5, m*clamp01(adj("adj2", 25000.0)/100000.0))
+		headW := w * clamp01(adj("adj3", 25000.0)/100000.0)
+		shaftW := w * clamp01(adj("adj1", 25000.0)/100000.0)
+		boxBot := math.Min(h-headH, h*clamp01(adj("adj4", 65000.0)/100000.0))
+		xSL, xSR := (w-shaftW)/2, (w+shaftW)/2
+		xHL, xHR := (w-headW)/2, (w+headW)/2
+		return fmt.Sprintf("M 0 0 L %s L %s L %s L %s L %s L %s L %s L %s L %s L %s Z",
+			f(w, 0), f(w, boxBot), f(xSR, boxBot), f(xSR, h-headH), f(xHR, h-headH), f(w/2, h), f(xHL, h-headH), f(xSL, h-headH), f(xSL, boxBot), f(0, boxBot))
 	case "curvedConnector2", "curvedConnector3", "curvedConnector4", "curvedConnector5":
 		return fmt.Sprintf("M 0 0 C %.2f 0 %.2f %.2f %.2f %.2f", w*0.5, w*0.5, h, w, h)
 	case "bracePair":
@@ -622,7 +892,26 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 1 %.2f 0 Z",
 			w*0.65, w*0.5, h*0.5, w*0.65, h, w*0.35, h*0.5, w*0.65)
 	case "arc":
-		return fmt.Sprintf("M %.2f %.2f A %.2f %.2f 0 0 1 %.2f %.2f", w*0.5, 0.0, w*0.5, h*0.5, w, h*0.5)
+		st := adj("adj1", 16200000.0) / 60000.0
+		en := adj("adj2", 0.0) / 60000.0
+		rx, ry := w/2, h/2
+		cx, cy := w/2, h/2
+		a0 := st * math.Pi / 180.0
+		a1 := en * math.Pi / 180.0
+		sweep := a1 - a0
+		for sweep <= 0 {
+			sweep += 2 * math.Pi
+		}
+		if sweep > 2*math.Pi {
+			sweep = math.Mod(sweep, 2*math.Pi)
+		}
+		large := 0
+		if sweep > math.Pi {
+			large = 1
+		}
+		x0, y0 := cx+rx*math.Cos(a0), cy+ry*math.Sin(a0)
+		x1, y1 := cx+rx*math.Cos(a0+sweep), cy+ry*math.Sin(a0+sweep)
+		return fmt.Sprintf("M %.2f %.2f A %.2f %.2f 0 %d 1 %.2f %.2f", x0, y0, rx, ry, large, x1, y1)
 	case "lightningBolt":
 		return fmt.Sprintf("M %.2f 0 L %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
 			w*0.42, w*0.78, w*0.5, h*0.42, w*0.85, h*0.42, w*0.2, h, h*0.56)
@@ -675,6 +964,80 @@ func regularPolyPath(sides int, w, h, startAngle float64) string {
 	}
 	sb.WriteString(" Z")
 	return sb.String()
+}
+
+func roundedCornersRectPath(w, h, rtl, rtr, rbr, rbl float64) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("M %.2f 0 ", rtl))
+	if rtr > 0 {
+		sb.WriteString(fmt.Sprintf("L %.2f 0 Q %.2f 0 %.2f %.2f ", w-rtr, w, w, rtr))
+	} else {
+		sb.WriteString(fmt.Sprintf("L %.2f 0 ", w))
+	}
+	if rbr > 0 {
+		sb.WriteString(fmt.Sprintf("L %.2f %.2f Q %.2f %.2f %.2f %.2f ", w, h-rbr, w, h, w-rbr, h))
+	} else {
+		sb.WriteString(fmt.Sprintf("L %.2f %.2f ", w, h))
+	}
+	if rbl > 0 {
+		sb.WriteString(fmt.Sprintf("L %.2f %.2f Q 0 %.2f 0 %.2f ", rbl, h, h, h-rbl))
+	} else {
+		sb.WriteString(fmt.Sprintf("L 0 %.2f ", h))
+	}
+	if rtl > 0 {
+		sb.WriteString(fmt.Sprintf("L 0 %.2f Q 0 0 %.2f 0 Z", rtl, rtl))
+	} else {
+		sb.WriteString("L 0 0 Z")
+	}
+	return sb.String()
+}
+
+func blockArcPath(w, h, stDeg, enDeg, thick float64) string {
+	rx, ry := w/2, h/2
+	irx, iry := math.Max(0, rx-thick), math.Max(0, ry-thick)
+	a0 := stDeg * math.Pi / 180.0
+	a1 := enDeg * math.Pi / 180.0
+	sweep := a1 - a0
+	for sweep <= 0 {
+		sweep += 2 * math.Pi
+	}
+	if sweep >= 2*math.Pi-1e-4 {
+		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z M %.2f %.2f A %.2f %.2f 0 1 1 %.2f %.2f A %.2f %.2f 0 1 1 %.2f %.2f Z",
+			rx, rx, ry, rx, h, rx, ry, rx,
+			rx, ry-iry, irx, iry, rx, ry+iry, irx, iry, rx, ry-iry)
+	}
+	cx, cy := rx, ry
+	x0, y0 := cx+rx*math.Cos(a0), cy+ry*math.Sin(a0)
+	x1, y1 := cx+rx*math.Cos(a0+sweep), cy+ry*math.Sin(a0+sweep)
+	ix1, iy1 := cx+irx*math.Cos(a0+sweep), cy+iry*math.Sin(a0+sweep)
+	ix0, iy0 := cx+irx*math.Cos(a0), cy+iry*math.Sin(a0)
+	large := 0
+	if sweep > math.Pi {
+		large = 1
+	}
+	return fmt.Sprintf("M %.2f %.2f A %.2f %.2f 0 %d 1 %.2f %.2f L %.2f %.2f A %.2f %.2f 0 %d 0 %.2f %.2f Z",
+		x0, y0, rx, ry, large, x1, y1, ix1, iy1, irx, iry, large, ix0, iy0)
+}
+
+func pieWedgePath(w, h, stDeg, enDeg float64, chordOnly bool) string {
+	rx, ry := w/2, h/2
+	cx, cy := rx, ry
+	a0 := stDeg * math.Pi / 180.0
+	a1 := enDeg * math.Pi / 180.0
+	sweep := a1 - a0
+	for sweep <= 0 {
+		sweep += 2 * math.Pi
+	}
+	x0, y0 := cx+rx*math.Cos(a0), cy+ry*math.Sin(a0)
+	x1, y1 := cx+rx*math.Cos(a0+sweep), cy+ry*math.Sin(a0+sweep)
+	large := 0
+	if sweep > math.Pi {
+		large = 1
+	}
+	if chordOnly {
+		return fmt.Sprintf("M %.2f %.2f A %.2f %.2f 0 %d 1 %.2f %.2f Z", x0, y0, rx, ry, large, x1, y1)
+	}
+	return fmt.Sprintf("M %.2f %.2f L %.2f %.2f A %.2f %.2f 0 %d 1 %.2f %.2f Z", cx, cy, x0, y0, rx, ry, large, x1, y1)
 }
 
 func starPolyPath(points int, w, h, innerRatio float64) string {

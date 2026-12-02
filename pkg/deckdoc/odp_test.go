@@ -175,8 +175,8 @@ func TestFODPTablesDiagonalLineGradientAndInlineImage(t *testing.T) {
 		t.Fatalf("expected scoped meta title, got %q", deck.Metadata.Title)
 	}
 	sl := deck.Slides[0]
-	if sl.Background == nil || sl.Background.Kind != "linear" || sl.Background.AngleDeg != 225 {
-		t.Fatalf("expected linear gradient deg=225, got %+v", sl.Background)
+	if sl.Background == nil || sl.Background.Kind != "linear" || sl.Background.AngleDeg != 45 {
+		t.Fatalf("expected linear gradient deg=45, got %+v", sl.Background)
 	}
 	var sawLine, sawTable, sawInlinePic bool
 	for _, el := range sl.Elements {

@@ -28,7 +28,7 @@ data/
 # OS files
 .DS_Store
 Thumbs.db
-
+task.md
 # IDE
 .idea/
 .vscode/
@@ -39,6 +39,7 @@ Thumbs.db
 *.tmp
 *.log
 cookie.txt
+.craft-ref/
 
 # Go
 *.exe

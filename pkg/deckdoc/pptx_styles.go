@@ -13,19 +13,29 @@ import (
 )
 
 type pptxPlaceholderTpl struct {
-	Type     string
-	Idx      int
-	HasIdx   bool
-	X        float64
-	Y        float64
-	Width    float64
-	Height   float64
-	HasXfrm  bool
-	PrstGeom string
-	Fill     *Fill
-	Stroke   *Stroke
-	BodyPr   pptxBodyProps
-	LstStyle *TextListStyle
+	Type        string
+	Idx         int
+	HasIdx      bool
+	X           float64
+	Y           float64
+	Width       float64
+	Height      float64
+	HasXfrm     bool
+	RotationDeg float64
+	HasRot      bool
+	FlipH       bool
+	HasFlipH    bool
+	FlipV       bool
+	HasFlipV    bool
+	PrstGeom    string
+	CustGeomRaw []byte
+	Avs         map[string]float64
+	Fill        *Fill
+	Stroke      *Stroke
+	Shadow      *Shadow
+	FontRef     *TextLevelProps
+	BodyPr      pptxBodyProps
+	LstStyle    *TextListStyle
 }
 
 type pptxBodyProps struct {
@@ -37,7 +47,9 @@ type pptxBodyProps struct {
 	MarginTopPt    *float64
 	MarginBottomPt *float64
 	FontScale      float64
+	LnSpcReduction float64
 	NormAutofit    bool
+	HasAutofit     bool
 }
 
 type pptxMaster struct {
@@ -206,6 +218,38 @@ func skipXMLElement(dec *xml.Decoder) {
 	}
 }
 
+func parseColorAttr100k(raw string) (float64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	if strings.HasSuffix(s, "%") {
+		num := strings.TrimSpace(strings.TrimSuffix(s, "%"))
+		v, err := strconv.ParseFloat(num, 64)
+		if err != nil {
+			return 0, false
+		}
+		return v * 1000.0, true
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func resolveHSLClrAttrs(attrs []xml.Attr) string {
+	hueRaw, _ := parseColorAttr100k(xAttr(attrs, "hue"))
+	satRaw, _ := parseColorAttr100k(xAttr(attrs, "sat"))
+	lumRaw, _ := parseColorAttr100k(xAttr(attrs, "lum"))
+	h := math.Mod(hueRaw/60000.0/360.0, 1.0)
+	if h < 0 {
+		h += 1.0
+	}
+	r, g, b := hslToRGB(h, clamp01(satRaw/100000.0), clamp01(lumRaw/100000.0))
+	return fmt.Sprintf("%02X%02X%02X", r, g, b)
+}
+
 // parseDrawingMLColor reads one DrawingML color element (<a:srgbClr>, <a:schemeClr>, etc.) until its EndElement.
 func parseDrawingMLColor(dec *xml.Decoder, start xml.StartElement, phClr string, theme Theme, clrMap map[string]string) (string, float64) {
 	var kind, val string
@@ -225,11 +269,14 @@ func parseDrawingMLColor(dec *xml.Decoder, start xml.StartElement, phClr string,
 	case "prstClr":
 		kind = "prstClr"
 		val = xAttr(start.Attr, "val")
+	case "hslClr":
+		kind = "srgbClr"
+		val = resolveHSLClrAttrs(start.Attr)
 	case "scrgbClr":
 		kind = "srgbClr"
-		r, _ := strconv.ParseFloat(xAttr(start.Attr, "r"), 64)
-		g, _ := strconv.ParseFloat(xAttr(start.Attr, "g"), 64)
-		b, _ := strconv.ParseFloat(xAttr(start.Attr, "b"), 64)
+		r, _ := parseColorAttr100k(xAttr(start.Attr, "r"))
+		g, _ := parseColorAttr100k(xAttr(start.Attr, "g"))
+		b, _ := parseColorAttr100k(xAttr(start.Attr, "b"))
 		val = fmt.Sprintf("%02X%02X%02X",
 			uint8(clamp01(r/100000.0)*255),
 			uint8(clamp01(g/100000.0)*255),
@@ -246,10 +293,10 @@ func parseDrawingMLColor(dec *xml.Decoder, start xml.StartElement, phClr string,
 		switch t := tok.(type) {
 		case xml.StartElement:
 			depth++
-			v, ok := xAttrInt(t.Attr, "val")
+			v, ok := parseColorAttr100k(xAttr(t.Attr, "val"))
 			if ok {
-				transforms = append(transforms, ColorTransform{Name: t.Name.Local, Value: float64(v)})
-			} else if t.Name.Local == "comp" || t.Name.Local == "inv" || t.Name.Local == "gray" {
+				transforms = append(transforms, ColorTransform{Name: t.Name.Local, Value: v})
+			} else if t.Name.Local == "comp" || t.Name.Local == "inv" || t.Name.Local == "gray" || t.Name.Local == "gamma" || t.Name.Local == "invGamma" {
 				transforms = append(transforms, ColorTransform{Name: t.Name.Local})
 			}
 		case xml.EndElement:
@@ -261,7 +308,7 @@ func parseDrawingMLColor(dec *xml.Decoder, start xml.StartElement, phClr string,
 
 func isColorNodeName(name string) bool {
 	switch name {
-	case "srgbClr", "schemeClr", "sysClr", "prstClr", "scrgbClr":
+	case "srgbClr", "schemeClr", "sysClr", "prstClr", "scrgbClr", "hslClr":
 		return true
 	default:
 		return false
@@ -420,10 +467,48 @@ func parseTableBorderLine(dec *xml.Decoder, start xml.StartElement, phClr string
 	return parseLineElementOpt(dec, start, phClr, theme, clrMap, true)
 }
 
+func mergeStroke(base, over *Stroke) *Stroke {
+	if over == nil {
+		if base == nil {
+			return nil
+		}
+		cp := *base
+		return &cp
+	}
+	if over.Color == "none" {
+		cp := *over
+		return &cp
+	}
+	if base == nil || base.Color == "none" {
+		cp := *over
+		return &cp
+	}
+	out := *base
+	if over.Color != "" {
+		out.Color = over.Color
+		out.Opacity = over.Opacity
+	}
+	if over.WidthPt > 0 {
+		out.WidthPt = over.WidthPt
+	}
+	if over.Dash != "" {
+		out.Dash = over.Dash
+	}
+	if over.HeadArrow != "" {
+		out.HeadArrow = over.HeadArrow
+	}
+	if over.TailArrow != "" {
+		out.TailArrow = over.TailArrow
+	}
+	return &out
+}
+
 func parseLineElementOpt(dec *xml.Decoder, start xml.StartElement, phClr string, theme Theme, clrMap map[string]string, preserveNoFill bool) *Stroke {
-	st := &Stroke{Opacity: 1, Dash: "solid"}
+	st := &Stroke{Opacity: 1}
+	hasW := false
 	if w, ok := xAttrInt(start.Attr, "w"); ok && w > 0 {
 		st.WidthPt = emuToPt(w)
+		hasW = true
 	}
 	var noFill bool
 	depth := 1
@@ -478,16 +563,20 @@ func parseLineElementOpt(dec *xml.Decoder, start xml.StartElement, phClr string,
 		}
 		return nil
 	}
+	hasPartial := hasW || st.Dash != "" || st.HeadArrow != "" || st.TailArrow != ""
 	if st.Color == "" {
 		if phClr != "" {
 			st.Color = phClr
-		} else if st.WidthPt == 0 {
+		} else if !hasPartial {
 			return nil
-		} else {
+		} else if !preserveNoFill {
 			st.Color = "#000000"
 		}
 	}
-	if st.WidthPt <= 0 {
+	if st.Dash == "" && !preserveNoFill {
+		st.Dash = "solid"
+	}
+	if st.WidthPt <= 0 && (!preserveNoFill || st.Color != "") {
 		st.WidthPt = 1.0
 	}
 	return st
@@ -568,6 +657,10 @@ func parsePPTXThemeXML(data []byte) Theme {
 				if curSlot != "" {
 					if hex := normalizeHex6(xAttr(t.Attr, "lastClr")); hex != "" {
 						th.Colors[curSlot] = "#" + hex
+					} else if strings.EqualFold(xAttr(t.Attr, "val"), "windowText") {
+						th.Colors[curSlot] = "#000000"
+					} else if strings.EqualFold(xAttr(t.Attr, "val"), "window") {
+						th.Colors[curSlot] = "#FFFFFF"
 					}
 				}
 			case "latin":
@@ -587,6 +680,9 @@ func parsePPTXThemeXML(data []byte) Theme {
 				stack = stack[:len(stack)-1]
 			case "lnStyleLst":
 				th.lineTemplates = parseThemeLineStyleList(dec)
+				stack = stack[:len(stack)-1]
+			case "effectStyleLst":
+				th.effectTemplates = parseThemeEffectStyleList(dec, th)
 				stack = stack[:len(stack)-1]
 			}
 		case xml.EndElement:
@@ -620,11 +716,14 @@ func parseColorToken(dec *xml.Decoder, start xml.StartElement) themeColorSpec {
 	case "prstClr":
 		spec.kind = "prstClr"
 		spec.val = xAttr(start.Attr, "val")
+	case "hslClr":
+		spec.kind = "srgbClr"
+		spec.val = resolveHSLClrAttrs(start.Attr)
 	case "scrgbClr":
 		spec.kind = "srgbClr"
-		r, _ := strconv.ParseFloat(xAttr(start.Attr, "r"), 64)
-		g, _ := strconv.ParseFloat(xAttr(start.Attr, "g"), 64)
-		b, _ := strconv.ParseFloat(xAttr(start.Attr, "b"), 64)
+		r, _ := parseColorAttr100k(xAttr(start.Attr, "r"))
+		g, _ := parseColorAttr100k(xAttr(start.Attr, "g"))
+		b, _ := parseColorAttr100k(xAttr(start.Attr, "b"))
 		spec.val = fmt.Sprintf("%02X%02X%02X",
 			uint8(clamp01(r/100000.0)*255),
 			uint8(clamp01(g/100000.0)*255),
@@ -640,10 +739,10 @@ func parseColorToken(dec *xml.Decoder, start xml.StartElement) themeColorSpec {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			depth++
-			v, ok := xAttrInt(t.Attr, "val")
+			v, ok := parseColorAttr100k(xAttr(t.Attr, "val"))
 			if ok {
-				spec.transforms = append(spec.transforms, ColorTransform{Name: t.Name.Local, Value: float64(v)})
-			} else if t.Name.Local == "comp" || t.Name.Local == "inv" || t.Name.Local == "gray" {
+				spec.transforms = append(spec.transforms, ColorTransform{Name: t.Name.Local, Value: v})
+			} else if t.Name.Local == "comp" || t.Name.Local == "inv" || t.Name.Local == "gray" || t.Name.Local == "gamma" || t.Name.Local == "invGamma" {
 				spec.transforms = append(spec.transforms, ColorTransform{Name: t.Name.Local})
 			}
 		case xml.EndElement:
@@ -766,6 +865,52 @@ func parseThemeFillStyleList(dec *xml.Decoder, endTag string) []themeFillTemplat
 			}
 		case xml.EndElement:
 			if t.Name.Local == endTag || depth == 1 {
+				return out
+			}
+			depth--
+		}
+	}
+	return out
+}
+
+func parseThemeEffectStyleList(dec *xml.Decoder, theme Theme) []*Shadow {
+	var out []*Shadow
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "effectStyle":
+				var sh *Shadow
+				eDepth := 1
+				for eDepth > 0 {
+					ek, eErr := dec.Token()
+					if eErr != nil {
+						break
+					}
+					switch es := ek.(type) {
+					case xml.StartElement:
+						if es.Name.Local == "effectLst" {
+							if s := parseEffectLstShadow(dec, theme, nil); s != nil {
+								sh = s
+							}
+						} else {
+							eDepth++
+						}
+					case xml.EndElement:
+						eDepth--
+					}
+				}
+				out = append(out, sh)
+			default:
+				depth++
+			}
+		case xml.EndElement:
+			if t.Name.Local == "effectStyleLst" || depth == 1 {
 				return out
 			}
 			depth--
@@ -941,6 +1086,9 @@ func parseTextLevelProps(dec *xml.Decoder, start xml.StartElement, theme Theme, 
 			case "buNone":
 				lvl.BulletType = "none"
 				skipXMLElement(dec)
+			case "buFont":
+				lvl.BulletFont = xAttr(t.Attr, "typeface")
+				skipXMLElement(dec)
 			case "buChar":
 				lvl.BulletType = "char"
 				lvl.BulletChar = xAttr(t.Attr, "char")
@@ -1007,6 +1155,9 @@ func parseTextLevelProps(dec *xml.Decoder, start xml.StartElement, theme Theme, 
 	if lnSpcPts > 0 && lvl.LineSpacingMult == nil {
 		mult := clampRange(lnSpcPts/baseFont, 0.5, 4.0)
 		lvl.LineSpacingMult = &mult
+	}
+	if lvl.BulletType == "char" && lvl.BulletChar != "" {
+		lvl.BulletChar = NormalizeDrawingMLBullet(lvl.BulletChar, lvl.BulletFont)
 	}
 	return lvl
 }
@@ -1174,11 +1325,20 @@ func mergeTextLevelProps(base, over *TextLevelProps) *TextLevelProps {
 	if over.Align != "" {
 		out.Align = over.Align
 	}
+	if over.BulletFont != "" {
+		out.BulletFont = over.BulletFont
+		if out.BulletType == "char" && out.BulletChar != "" && over.BulletType == "" {
+			out.BulletChar = NormalizeDrawingMLBullet(out.BulletChar, out.BulletFont)
+		}
+	}
 	if over.BulletType != "" {
 		out.BulletType = over.BulletType
 		out.BulletChar = over.BulletChar
 		out.AutoNumType = over.AutoNumType
 		out.AutoNumStart = over.AutoNumStart
+		if out.BulletType == "char" && out.BulletChar != "" {
+			out.BulletChar = NormalizeDrawingMLBullet(out.BulletChar, out.BulletFont)
+		}
 	}
 	if over.BulletColor != "" {
 		out.BulletColor = over.BulletColor
@@ -1293,8 +1453,9 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 			"l": 0, "t": 0, "r": gw, "b": gh,
 			"hc": gw / 2, "vc": gh / 2,
 			"ss": ss, "ls": ls,
-			"ssd2": ss / 2, "ssd4": ss / 4, "ssd6": ss / 6, "ssd8": ss / 8,
-			"cd2": 10800000, "cd4": 5400000, "cd8": 2700000, "3cd4": 16200000, "3cd8": 8100000, "5cd8": 13500000, "7cd8": 18900000,
+			"wd32": gw / 32, "hd32": gh / 32,
+			"ssd2": ss / 2, "ssd4": ss / 4, "ssd6": ss / 6, "ssd8": ss / 8, "ssd16": ss / 16, "ssd32": ss / 32,
+			"cd": 21600000, "cd2": 10800000, "cd4": 5400000, "cd8": 2700000, "3cd4": 16200000, "3cd8": 8100000, "5cd8": 13500000, "7cd8": 18900000,
 		}
 		resolveLocal := func(s string) float64 {
 			s = strings.TrimSpace(s)
@@ -1587,18 +1748,31 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 					}
 					cx := curX - rx*math.Cos(t0)
 					cy := curY - ry*math.Sin(t0)
-					endX := cx + rx*math.Cos(t1)
-					endY := cy + ry*math.Sin(t1)
-					largeArc := 0
-					if math.Abs(t1-t0) > math.Pi {
-						largeArc = 1
-					}
 					sweep := 1
 					if swAng < 0 {
 						sweep = 0
 					}
-					curPath.WriteString(fmt.Sprintf("A %.2f %.2f 0 %d %d %.2f %.2f ", rx, ry, largeArc, sweep, endX, endY))
-					curX, curY = endX, endY
+					if math.Abs(swAng) >= 2*math.Pi-1e-9 {
+						tMid := t0 + math.Pi
+						if swAng < 0 {
+							tMid = t0 - math.Pi
+						}
+						midX := cx + rx*math.Cos(tMid)
+						midY := cy + ry*math.Sin(tMid)
+						endX := cx + rx*math.Cos(t1)
+						endY := cy + ry*math.Sin(t1)
+						curPath.WriteString(fmt.Sprintf("A %.2f %.2f 0 1 %d %.2f %.2f A %.2f %.2f 0 1 %d %.2f %.2f ", rx, ry, sweep, midX, midY, rx, ry, sweep, endX, endY))
+						curX, curY = endX, endY
+					} else {
+						endX := cx + rx*math.Cos(t1)
+						endY := cy + ry*math.Sin(t1)
+						largeArc := 0
+						if math.Abs(t1-t0) > math.Pi {
+							largeArc = 1
+						}
+						curPath.WriteString(fmt.Sprintf("A %.2f %.2f 0 %d %d %.2f %.2f ", rx, ry, largeArc, sweep, endX, endY))
+						curX, curY = endX, endY
+					}
 				}
 				skipXMLElement(dec)
 			case "close":

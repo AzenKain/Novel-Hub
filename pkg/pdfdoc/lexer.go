@@ -138,43 +138,59 @@ func (l *lexer) nextToken() token {
 		l.pos++
 	}
 	word := string(l.data[start:l.pos])
-	if isNumericToken(word) {
-		if !strings.ContainsRune(word, '.') {
-			if iv, err := strconv.ParseInt(word, 10, 64); err == nil {
+	if normalized, ok := parsePDFNumericToken(word); ok {
+		if !strings.ContainsAny(normalized, ".eE") {
+			if iv, err := strconv.ParseInt(normalized, 10, 64); err == nil {
 				return token{kind: tokInt, str: word, intVal: iv, pos: start, endPos: l.pos}
 			}
 		}
-		if fv, err := strconv.ParseFloat(word, 64); err == nil {
+		if fv, err := strconv.ParseFloat(normalized, 64); err == nil {
 			return token{kind: tokFloat, str: word, fltVal: fv, pos: start, endPos: l.pos}
 		}
 	}
 	return token{kind: tokKeyword, str: word, pos: start, endPos: l.pos}
 }
 
-func isNumericToken(s string) bool {
+func parsePDFNumericToken(s string) (string, bool) {
 	if s == "" {
-		return false
+		return "", false
+	}
+	// Tolerate buggy doubled leading signs like "--123" or "++12" -> "-123" / "+12".
+	if len(s) >= 2 && ((s[0] == '-' && s[1] == '-') || (s[0] == '+' && s[1] == '+')) {
+		s = s[1:]
 	}
 	i := 0
 	if s[0] == '+' || s[0] == '-' {
 		i++
 	}
 	if i >= len(s) {
-		return false
+		return "", false
 	}
 	digits := 0
 	dots := 0
+	hasExp := false
 	for ; i < len(s); i++ {
 		c := s[i]
 		if c >= '0' && c <= '9' {
 			digits++
-		} else if c == '.' && dots == 0 {
+		} else if c == '.' && dots == 0 && !hasExp {
 			dots++
+		} else if (c == 'e' || c == 'E') && !hasExp && digits > 0 {
+			hasExp = true
+			if i+1 < len(s) && (s[i+1] == '+' || s[i+1] == '-') {
+				i++
+			}
+			if i+1 >= len(s) || s[i+1] < '0' || s[i+1] > '9' {
+				return "", false
+			}
 		} else {
-			return false
+			return "", false
 		}
 	}
-	return digits > 0
+	if digits == 0 {
+		return "", false
+	}
+	return s, true
 }
 
 func (l *lexer) readName() token {

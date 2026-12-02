@@ -1310,7 +1310,23 @@
       "cell_empty": "(ว่าง)",
       "series_fallback": "ชุดข้อมูล {{index}}",
       "close_charts": "ปิดแผง",
-      "tables_heading": "ตาราง"
+      "tables_heading": "ตาราง",
+      "filter_menu": "กรอง {{col}}",
+      "filter_sort_az": "เรียงจาก A ไป Z",
+      "filter_sort_za": "เรียงจาก Z ไป A",
+      "filter_clear_col": "ล้างตัวกรองออกจาก \"{{col}}\"",
+      "filter_clear_all": "ล้างตัวกรองทั้งหมด",
+      "filter_search_placeholder": "ค้นหา",
+      "filter_select_all": "(เลือกทั้งหมด)",
+      "filter_select_all_search": "(เลือกผลการค้นหาทั้งหมด)",
+      "filter_blanks": "(ว่าง)",
+      "filter_apply": "ตกลง",
+      "filter_cancel": "ยกเลิก",
+      "filter_active_summary": "ตัวกรองทำงานอยู่: {{visible}} จาก {{total}} แถว",
+      "filter_no_matches": "ไม่พบค่าที่ตรงกัน",
+      "drag_to_move": "ลากเพื่อย้าย",
+      "resize_object": "ลากมุมเพื่อปรับขนาด",
+      "reset_object_position": "รีเซ็ตตำแหน่ง"
     }
   },
   "analytics": {

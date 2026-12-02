@@ -780,6 +780,8 @@ func parseDocSTSH(doc *Document, table []byte, fc uint32, lcb uint32, fonts []st
 		}
 		if (sti >= 19 && sti <= 27) || sti == 266 {
 			st.Para.HeadingRole = "toc"
+		} else if sti == 74 {
+			st.Para.HeadingRole = "subtitle"
 		} else if sti == 84 || sti == 181 || sti == 182 {
 			st.Para.HeadingRole = "quote"
 		}

@@ -215,6 +215,7 @@ func decodeCCITTFax(raw []byte, parms Dict, budget *budgetTracker) ([]byte, erro
 	cols := int64(1728)
 	rows := int64(0)
 	encodedByteAlign := false
+	endOfLine := false
 	endOfBlock := true
 	blackIs1 := false
 
@@ -230,6 +231,9 @@ func decodeCCITTFax(raw []byte, parms Dict, budget *budgetTracker) ([]byte, erro
 		}
 		if b, ok := AsBool(parms.Get("EncodedByteAlign")); ok {
 			encodedByteAlign = b
+		}
+		if b, ok := AsBool(parms.Get("EndOfLine")); ok {
+			endOfLine = b
 		}
 		if b, ok := AsBool(parms.Get("EndOfBlock")); ok {
 			endOfBlock = b
@@ -489,6 +493,39 @@ func decodeCCITTFax(raw []byte, parms Dict, budget *budgetTracker) ([]byte, erro
 		rowLimit = maxUnboundedRows
 	}
 
+	skipLeadingEOLs := func() (hitEOF bool) {
+		eolCount := 0
+		for !br.eof() {
+			if encodedByteAlign {
+				br.alignByte()
+			}
+			savedPos := br.bitPos
+			zeros := 0
+			for {
+				bit, ok := br.readBit()
+				if !ok {
+					br.bitPos = savedPos
+					return eolCount > 0
+				}
+				if bit == 0 {
+					zeros++
+					continue
+				}
+				break
+			}
+			if zeros >= 11 {
+				eolCount++
+				if endOfBlock && eolCount >= 6 {
+					return true
+				}
+				continue
+			}
+			br.bitPos = savedPos
+			return false
+		}
+		return false
+	}
+
 	for rowCount < rowLimit && !br.eof() {
 		if encodedByteAlign && rowCount > 0 {
 			br.alignByte()
@@ -496,37 +533,18 @@ func decodeCCITTFax(raw []byte, parms Dict, budget *budgetTracker) ([]byte, erro
 		var isEOF bool
 		var err error
 		if k < 0 {
+			if endOfLine && skipLeadingEOLs() {
+				break
+			}
 			isEOF, err = decode2DRow()
 		} else if k == 0 {
+			if endOfLine && skipLeadingEOLs() {
+				break
+			}
 			isEOF, err = decode1DRow()
 		} else {
 			// Group 3 2D: skip any leading EOL / fill-zeros (11+ zeros followed by 1), then read 1-bit 1D/2D tag.
-			eolCount := 0
-			for !br.eof() {
-				savedPos := br.bitPos
-				zeros := 0
-				for {
-					bit, ok := br.readBit()
-					if !ok {
-						break
-					}
-					if bit == 0 {
-						zeros++
-						continue
-					}
-					break
-				}
-				if zeros >= 11 {
-					eolCount++
-					if eolCount >= 6 {
-						isEOF = true
-						break
-					}
-					continue
-				}
-				br.bitPos = savedPos
-				break
-			}
+			isEOF = skipLeadingEOLs()
 			if !isEOF {
 				tag, ok := br.readBit()
 				if !ok {

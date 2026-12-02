@@ -122,7 +122,6 @@ func RenderAudioCard(spec AudioCardSpec) []byte {
     %s
     %s
   </g>
-  <text x="200" y="512" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="11" fill="#64748B">NovelHub WaxFlow Engine</text>
 </svg>`,
 		badgeWidth, badgeCenterX, EscapeXML(badge),
 		techChipSVG,

@@ -27,7 +27,7 @@ export const PdfToolbar: React.FC<PdfToolbarProps> = ({
   onJumpToPage,
   onZoomIn,
   onZoomOut,
-  onToggleFitMode,
+  onSelectFitMode,
   onToggleViewMode,
   onRotate,
   onToggleOriginalColors,
@@ -124,28 +124,29 @@ export const PdfToolbar: React.FC<PdfToolbarProps> = ({
 
         <button
           type="button"
-          onClick={onToggleFitMode}
-          aria-label={
-            fitMode === "width"
-              ? t("reader.pdf_fit_page", "Fit page")
-              : t("reader.pdf_fit_width", "Fit width")
-          }
-          title={
-            fitMode === "width"
-              ? t("reader.pdf_fit_page", "Fit page")
-              : t("reader.pdf_fit_width", "Fit width")
-          }
-          className="btn btn-ghost btn-xs gap-1"
+          onClick={() => onSelectFitMode("width")}
+          aria-label={t("reader.pdf_fit_width", "Fit width")}
+          title={t("reader.pdf_fit_width", "Fit width")}
+          aria-pressed={fitMode === "width"}
+          className={`btn btn-xs gap-1 ${fitMode === "width" ? "btn-primary btn-outline" : "btn-ghost"}`}
         >
-          {fitMode === "width" ? (
-            <Minimize2 className="w-3.5 h-3.5" />
-          ) : (
-            <Maximize2 className="w-3.5 h-3.5" />
-          )}
+          <Maximize2 className="w-3.5 h-3.5" />
           <span className="hidden md:inline">
-            {fitMode === "width"
-              ? t("reader.pdf_fit_width", "Fit width")
-              : t("reader.pdf_fit_page", "Fit page")}
+            {t("reader.pdf_fit_width", "Fit width")}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectFitMode("page")}
+          aria-label={t("reader.pdf_fit_page", "Fit page")}
+          title={t("reader.pdf_fit_page", "Fit page")}
+          aria-pressed={fitMode === "page"}
+          className={`btn btn-xs gap-1 ${fitMode === "page" ? "btn-primary btn-outline" : "btn-ghost"}`}
+        >
+          <Minimize2 className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">
+            {t("reader.pdf_fit_page", "Fit page")}
           </span>
         </button>
 

@@ -213,13 +213,34 @@ describe("useReaderHighlights", () => {
     expect(pendingTextOffsetRef.current).toBe(42);
     expect(loadChapter).toHaveBeenCalledWith(sampleChapters[1]);
 
-    // PDF jumps directly to parsed page.
+    // PDF jumps directly to parsed page without running DOM text-node highlight walks.
+    mocks.applyUserHighlights.mockClear();
     mocks.parsePdfHighlightPage.mockReturnValueOnce(7);
-    const pdfHarness = mountHighlights({ isPdf: true });
+    const pdfHarness = mountHighlights({
+      isPdf: true,
+      selectionRange: document.createRange(),
+    });
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    expect(mocks.applyUserHighlights).not.toHaveBeenCalled();
+
     act(() => {
       pdfHarness.getApi().handleSelectHighlight(mocks.highlights[0]);
     });
     expect(pdfHarness.setPdfJumpPage).toHaveBeenCalledWith(7);
     expect(pdfHarness.onCloseSidebarAndRestoreFocus).toHaveBeenCalled();
+
+    // Non-PDF custom stages (PPTX/XLSX/Audio) also skip DOM text-node highlight walks.
+    mocks.applyUserHighlights.mockClear();
+    mountHighlights({
+      isPdf: false,
+      isCustomStage: true,
+      selectionRange: document.createRange(),
+    });
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    expect(mocks.applyUserHighlights).not.toHaveBeenCalled();
   });
 });

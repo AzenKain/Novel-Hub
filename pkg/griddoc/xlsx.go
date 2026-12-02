@@ -284,6 +284,8 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 			switch t.Name.Local {
 			case "workbookPr":
 				wb.Date1904 = attrBool(t.Attr, "date1904", false)
+			case "calcPr":
+				wb.fullCalcOnLoad = attrBool(t.Attr, "fullCalcOnLoad", false)
 			case "workbookView":
 				if tabStr := attrVal(t.Attr, "activeTab"); tabStr != "" {
 					if tab, perr := strconv.Atoi(tabStr); perr == nil && tab >= 0 {
@@ -350,13 +352,16 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 			break
 		}
 	}
+	palette := ExcelIndexedPalette[:]
 	if styleData, serr := readZipPart(idx, "xl/styles.xml"); serr == nil {
-		wb.Styles, _ = parseXLSXStyles(styleData, theme)
+		wb.Styles, _, palette = parseXLSXStylesWithPalette(styleData, theme)
+		wb.dxfs = parseXLSXDxfs(styleData, theme, palette)
 	} else {
 		for _, r := range wbRels {
 			if strings.HasSuffix(strings.ToLower(r.Type), "/styles") {
 				if styleData, serr := readZipPart(idx, r.Target); serr == nil {
-					wb.Styles, _ = parseXLSXStyles(styleData, theme)
+					wb.Styles, _, palette = parseXLSXStylesWithPalette(styleData, theme)
+					wb.dxfs = parseXLSXDxfs(styleData, theme, palette)
 				}
 				break
 			}
@@ -401,7 +406,7 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 			continue
 		}
 		sheetRels := parseRelsPart(idx, rel.Target)
-		sh, parsedCells := parseXLSXSheet(sheetData, sm, sheetRels, idx, wb, sharedStrings, persons, cellBudget)
+		sh, parsedCells := parseXLSXSheet(sheetData, sm, sheetRels, idx, wb, sharedStrings, persons, theme, palette, cellBudget)
 		cellBudget -= parsedCells
 		if cellBudget < 0 {
 			cellBudget = 0
@@ -415,6 +420,9 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 	if wb.ActiveSheet >= len(wb.Sheets) {
 		wb.ActiveSheet = 0
 	}
+	evaluateUncachedFormulas(wb)
+	resolveChartReferences(wb)
+	applyConditionalFormatting(wb)
 	return wb, nil
 }
 
@@ -424,7 +432,7 @@ type sharedFormulaBase struct {
 	formula string
 }
 
-func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, idx zipIndex, wb *Workbook, sst []string, persons map[string]string, cellBudget int) (Sheet, int) {
+func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, idx zipIndex, wb *Workbook, sst []string, persons map[string]string, theme [12]uint32, palette []uint32, cellBudget int) (Sheet, int) {
 	showGrid := true
 	sh := Sheet{
 		Name:               meta.name,
@@ -478,11 +486,19 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 	var curCellType string
 	inF := false
 	inV := false
+	hasV := false
 	inIS := false
 	inIST := false
 	inISRPh := false
 	var fBuf, vBuf, isBuf strings.Builder
 	var curFType, curFSI string
+	inCondFmt := false
+	curCFSqref := ""
+	var curCFRule *xlsxCFRule
+	inCFDataBar := false
+	inCFColorScale := false
+	inCFFormula := false
+	var cfFormulaBuf strings.Builder
 
 	flushRow := func() {
 		if curRow == nil {
@@ -628,6 +644,7 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				fBuf.Reset()
 				vBuf.Reset()
 				isBuf.Reset()
+				hasV = false
 				curFType = ""
 				curFSI = ""
 			case "f":
@@ -639,6 +656,7 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 			case "v":
 				if curCell != nil {
 					inV = true
+					hasV = true
 				}
 			case "is":
 				if curCell != nil {
@@ -691,13 +709,110 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 						}
 					}
 				}
+			case "conditionalFormatting":
+				inCondFmt = true
+				curCFSqref = strings.TrimSpace(attrVal(t.Attr, "sqref"))
+				curCFRule = nil
+				inCFDataBar = false
+				inCFColorScale = false
+			case "cfRule":
+				if inCondFmt {
+					typ := attrVal(t.Attr, "type")
+					if typ != "" {
+						pri, _ := strconv.Atoi(attrVal(t.Attr, "priority"))
+						r := &xlsxCFRule{
+							Sqref:      curCFSqref,
+							RuleType:   typ,
+							Priority:   pri,
+							StopIfTrue: attrBool(t.Attr, "stopIfTrue", false),
+							Operator:   attrVal(t.Attr, "operator"),
+							Text:       attrVal(t.Attr, "text"),
+							Bottom:     attrBool(t.Attr, "bottom", false),
+							Percent:    attrBool(t.Attr, "percent", false),
+						}
+						if dxfStr := attrVal(t.Attr, "dxfId"); dxfStr != "" {
+							if dID, err := strconv.Atoi(dxfStr); err == nil && dID >= 0 {
+								r.DxfID = &dID
+							}
+						}
+						if rkStr := attrVal(t.Attr, "rank"); rkStr != "" {
+							r.Rank, _ = strconv.Atoi(rkStr)
+						}
+						if aaStr := attrVal(t.Attr, "aboveAverage"); aaStr != "" {
+							b := aaStr == "1" || strings.EqualFold(aaStr, "true")
+							r.AboveAvg = &b
+						}
+						if sdStr := attrVal(t.Attr, "stdDev"); sdStr != "" {
+							r.StdDev, _ = strconv.Atoi(sdStr)
+						}
+						curCFRule = r
+					}
+				}
+			case "formula":
+				if curCFRule != nil {
+					inCFFormula = true
+					cfFormulaBuf.Reset()
+				}
+			case "dataBar":
+				if curCFRule != nil && curCFRule.RuleType == "dataBar" {
+					inCFDataBar = true
+					if sv := strings.TrimSpace(attrVal(t.Attr, "showValue")); sv != "" {
+						b := sv == "1" || strings.EqualFold(sv, "true")
+						curCFRule.ShowValue = &b
+					}
+				}
+			case "colorScale":
+				if curCFRule != nil && curCFRule.RuleType == "colorScale" {
+					inCFColorScale = true
+				}
+			case "cfvo":
+				if curCFRule != nil && (inCFDataBar || inCFColorScale) {
+					curCFRule.CFVOs = append(curCFRule.CFVOs, xlsxCFVO{
+						Type: attrVal(t.Attr, "type"),
+						Val:  attrVal(t.Attr, "val"),
+					})
+				}
+			case "color":
+				if curCFRule != nil && (inCFDataBar || inCFColorScale) {
+					colHex := resolveColorSpec(captureColorSpec(t.Attr), theme, palette, false)
+					if inCFDataBar && curCFRule.Color == "" && colHex != "" {
+						curCFRule.Color = colHex
+					}
+					if inCFColorScale {
+						curCFRule.Colors = append(curCFRule.Colors, colHex)
+					}
+				}
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
+			case "formula":
+				if inCFFormula && curCFRule != nil {
+					curCFRule.Formulas = append(curCFRule.Formulas, strings.TrimSpace(cfFormulaBuf.String()))
+				}
+				inCFFormula = false
+			case "dataBar":
+				inCFDataBar = false
+			case "colorScale":
+				inCFColorScale = false
+			case "cfRule":
+				if curCFRule != nil && curCFRule.Sqref != "" {
+					sh.cfRules = append(sh.cfRules, *curCFRule)
+				}
+				curCFRule = nil
+				inCFDataBar = false
+				inCFColorScale = false
+				inCFFormula = false
+			case "conditionalFormatting":
+				inCondFmt = false
+				curCFSqref = ""
+				curCFRule = nil
+				inCFDataBar = false
+				inCFColorScale = false
+				inCFFormula = false
 			case "f":
 				inF = false
 				if curCell != nil {
-					fmla := strings.TrimSpace(fBuf.String())
+					fmla := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(fBuf.String()), "="))
 					if curFType == "shared" && curFSI != "" {
 						if fmla != "" {
 							sharedFormulas[curFSI] = sharedFormulaBase{
@@ -761,11 +876,17 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 						curCell.Raw = decVal
 						curCell.Display = decVal
 					case "str":
+						if curCell.Formula != "" && (!hasV || (rawV == "" && wb.fullCalcOnLoad)) {
+							break
+						}
 						decVal := decodeOOXMLXString(rawV)
 						curCell.Type = CellString
 						curCell.Raw = decVal
 						curCell.Display = decVal
 					case "b":
+						if curCell.Formula != "" && strings.TrimSpace(rawV) == "" {
+							break
+						}
 						curCell.Type = CellBool
 						curCell.Bool = strings.TrimSpace(rawV) == "1" || strings.EqualFold(strings.TrimSpace(rawV), "true")
 						if curCell.Bool {
@@ -776,10 +897,16 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 							curCell.Display = "FALSE"
 						}
 					case "e":
+						if curCell.Formula != "" && strings.TrimSpace(rawV) == "" {
+							break
+						}
 						curCell.Type = CellError
 						curCell.Raw = strings.TrimSpace(rawV)
 						curCell.Display = curCell.Raw
 					case "d":
+						if curCell.Formula != "" && strings.TrimSpace(rawV) == "" {
+							break
+						}
 						iso := strings.TrimSpace(rawV)
 						curCell.Type = CellDate
 						curCell.Raw = iso
@@ -846,7 +973,9 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				flushRow()
 			}
 		case xml.CharData:
-			if inF {
+			if inCFFormula {
+				cfFormulaBuf.Write(t)
+			} else if inF {
 				fBuf.Write(t)
 			} else if inV {
 				vBuf.Write(t)
@@ -865,7 +994,7 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 	for _, target := range drawingTargets {
 		if dData, derr := readZipPart(idx, target); derr == nil {
 			drawingRels := parseRelsPart(idx, target)
-			parseXLSXDrawing(dData, drawingRels, idx, wb, &sh)
+			parseXLSXDrawing(dData, drawingRels, idx, wb, &sh, theme)
 		}
 	}
 
@@ -1452,7 +1581,56 @@ func computeTwoCellDimensions(sh *Sheet, fromCol, fromRow, toCol, toRow int, fro
 	return math.Round(wPx), math.Round(hPx)
 }
 
-func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Workbook, sh *Sheet) {
+func expandSheetBoundsForAnchor(sh *Sheet, isTwoCell, hasTo bool, fromCol, fromRow, toCol, toRow int, dxPx, dyPx, wPx, hPx float64) {
+	if sh == nil {
+		return
+	}
+	endRow := fromRow + 1
+	endCol := fromCol + 1
+	if isTwoCell && hasTo {
+		if toRow+1 > endRow {
+			endRow = toRow + 1
+		}
+		if toCol+1 > endCol {
+			endCol = toCol + 1
+		}
+	} else {
+		defRowH := sh.DefaultRowHeightPx
+		if defRowH <= 0 {
+			defRowH = 22
+		}
+		defColW := sh.DefaultColWidthPx
+		if defColW <= 0 {
+			defColW = 72
+		}
+		if hPx > 0 {
+			rowsSpanned := int(math.Ceil((dyPx + hPx) / defRowH))
+			if fromRow+rowsSpanned > endRow {
+				endRow = fromRow + rowsSpanned
+			}
+		}
+		if wPx > 0 {
+			colsSpanned := int(math.Ceil((dxPx + wPx) / defColW))
+			if fromCol+colsSpanned > endCol {
+				endCol = fromCol + colsSpanned
+			}
+		}
+	}
+	if endRow > MaxRows {
+		endRow = MaxRows
+	}
+	if endCol > MaxCols {
+		endCol = MaxCols
+	}
+	if endRow > sh.MaxRow {
+		sh.MaxRow = endRow
+	}
+	if endCol > sh.MaxCol {
+		sh.MaxCol = endCol
+	}
+}
+
+func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Workbook, sh *Sheet, theme [12]uint32) {
 	dec := newBoundedXMLDecoder(data)
 	inAnchor := false
 	isTwoCell := false
@@ -1568,13 +1746,16 @@ func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Wor
 								hPx = 200
 							}
 							sh.Images = append(sh.Images, EmbeddedImage{
-								AssetPath: normPath,
-								Alt:       altDesc,
-								AnchorCol: anchorCol,
-								AnchorRow: anchorRow,
-								WidthPx:   wPx,
-								HeightPx:  hPx,
+								AssetPath:  normPath,
+								Alt:        altDesc,
+								AnchorCol:  anchorCol,
+								AnchorRow:  anchorRow,
+								AnchorDxPx: fromColOffPx,
+								AnchorDyPx: fromRowOffPx,
+								WidthPx:    wPx,
+								HeightPx:   hPx,
 							})
+							expandSheetBoundsForAnchor(sh, isTwoCell, hasTo, anchorCol, anchorRow, toCol, toRow, fromColOffPx, fromRowOffPx, wPx, hPx)
 						}
 					}
 				}
@@ -1583,9 +1764,11 @@ func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Wor
 					rid := attrVal(t.Attr, "id")
 					if rel, ok := rels[rid]; ok && rel.Target != "" {
 						if cData, cerr := readZipPart(idx, rel.Target); cerr == nil {
-							if ch, ok := parseXLSXChart(cData); ok {
+							if ch, ok := parseXLSXChartWithTheme(cData, theme); ok {
 								ch.AnchorCol = anchorCol
 								ch.AnchorRow = anchorRow
+								ch.AnchorDxPx = fromColOffPx
+								ch.AnchorDyPx = fromRowOffPx
 								rw, rh := resolveAnchorSize()
 								if rw > 0 {
 									ch.WidthPx = rw
@@ -1598,6 +1781,7 @@ func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Wor
 									ch.HeightPx = 300
 								}
 								sh.Charts = append(sh.Charts, ch)
+								expandSheetBoundsForAnchor(sh, isTwoCell, hasTo, anchorCol, anchorRow, toCol, toRow, fromColOffPx, fromRowOffPx, ch.WidthPx, ch.HeightPx)
 							}
 						}
 					}
@@ -1674,24 +1858,48 @@ func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Wor
 }
 
 func parseXLSXChart(data []byte) (Chart, bool) {
-	ch := Chart{Kind: "column"}
+	return parseXLSXChartWithTheme(data, DefaultOfficeTheme)
+}
+
+func parseXLSXChartWithTheme(data []byte, theme [12]uint32) (Chart, bool) {
+	ch := Chart{Kind: "column", LegendPos: "none"}
 	dec := newBoundedXMLDecoder(data)
 	var stack []string
 	inChartTitle := false
+	inLegend := false
+	inCatAx := false
+	inValAx := false
+	inAxTitle := false
+	var axTitleBuf strings.Builder
 	inSer := false
 	inSerSpPr := false
+	inDPt := false
+	curDPtIdx := -1
+	inDPtSpPr := false
 	inSerTx := false
 	inCat := false
+	inXVal := false
 	inVal := false
 	var curSer *ChartSeries
 	var catSlots []string
 	var valSlots []float64
+	var xValSlots []float64
+	var serPtColors map[int]string
 	curPtIdx := -1
 	var txtBuf strings.Builder
+	curSchemeIdx := -1
+	curSchemeSlotTarget := "" // "ser" or "dpt"
 
 	parentTag := func() string {
 		if len(stack) >= 2 {
 			return stack[len(stack)-2]
+		}
+		return ""
+	}
+
+	resolveThemeSlotHex := func(slotName string) string {
+		if idx, ok := themeSlotOrder[slotName]; ok && idx >= 0 && idx < len(theme) {
+			return formatRGB(theme[idx])
 		}
 		return ""
 	}
@@ -1712,71 +1920,191 @@ func parseXLSXChart(data []byte) (Chart, bool) {
 				if attrVal(t.Attr, "val") == "bar" {
 					ch.Kind = "bar"
 				}
+			case "grouping":
+				if g := attrVal(t.Attr, "val"); g != "" && ch.Grouping == "" {
+					ch.Grouping = g
+				}
+			case "varyColors":
+				if attrBool(t.Attr, "val", true) {
+					ch.VaryColors = true
+				}
+			case "firstSliceAng":
+				if ang, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
+					ch.FirstSliceAngle = ang
+				}
+			case "holeSize":
+				if hs, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil && hs > 0 && hs < 100 {
+					ch.HoleSizePct = hs
+				}
+			case "legend":
+				inLegend = true
+				if ch.LegendPos == "none" {
+					ch.LegendPos = "r"
+				}
+			case "legendPos":
+				if inLegend {
+					if lp := attrVal(t.Attr, "val"); lp != "" {
+						ch.LegendPos = lp
+					}
+				}
+			case "majorGridlines":
+				ch.ShowGridlines = true
+			case "catAx", "dateAx", "serAx":
+				inCatAx = true
+			case "valAx":
+				inValAx = true
 			case "lineChart", "line3DChart":
 				ch.Kind = "line"
-			case "pieChart", "pie3DChart":
+			case "pieChart", "pie3DChart", "ofPieChart":
 				ch.Kind = "pie"
 			case "doughnutChart":
 				ch.Kind = "doughnut"
 			case "areaChart", "area3DChart":
 				ch.Kind = "area"
-			case "scatterChart":
+			case "scatterChart", "bubbleChart":
 				ch.Kind = "scatter"
+			case "radarChart":
+				ch.Kind = "radar"
 			case "title":
 				if parentTag() == "chart" && !inSer {
 					inChartTitle = true
+				} else if (inCatAx || inValAx) && !inSer {
+					inAxTitle = true
+					axTitleBuf.Reset()
 				}
 			case "ser":
 				inSer = true
 				inSerSpPr = false
+				inDPt = false
+				inDPtSpPr = false
 				s := ChartSeries{}
 				curSer = &s
 				catSlots = nil
 				valSlots = nil
-			case "spPr":
+				xValSlots = nil
+				serPtColors = make(map[int]string)
+			case "dPt":
 				if inSer {
+					inDPt = true
+					curDPtIdx = -1
+				}
+			case "idx":
+				if inDPt {
+					if idx, perr := strconv.Atoi(attrVal(t.Attr, "val")); perr == nil && idx >= 0 && idx < MaxChartPoints {
+						curDPtIdx = idx
+					}
+				}
+			case "spPr":
+				if inDPt {
+					inDPtSpPr = true
+				} else if inSer {
 					inSerSpPr = true
 				}
 			case "srgbClr":
-				if inSer && inSerSpPr && curSer != nil && curSer.Color == "" {
-					if col := SanitizeColorHex(attrVal(t.Attr, "val")); col != "" {
+				if col := SanitizeColorHex(attrVal(t.Attr, "val")); col != "" {
+					if inDPt && inDPtSpPr && curDPtIdx >= 0 {
+						serPtColors[curDPtIdx] = col
+					} else if inSer && inSerSpPr && curSer != nil && curSer.Color == "" {
 						curSer.Color = col
+					}
+				}
+			case "schemeClr":
+				val := attrVal(t.Attr, "val")
+				if slot, ok := themeSlotOrder[val]; ok {
+					curSchemeIdx = slot
+					hex := resolveThemeSlotHex(val)
+					if inDPt && inDPtSpPr && curDPtIdx >= 0 && serPtColors[curDPtIdx] == "" {
+						curSchemeSlotTarget = "dpt"
+						serPtColors[curDPtIdx] = hex
+					} else if inSer && inSerSpPr && curSer != nil && curSer.Color == "" {
+						curSchemeSlotTarget = "ser"
+						curSer.Color = hex
+					}
+				}
+			case "tint", "shade", "lumMod", "lumOff":
+				if curSchemeIdx >= 0 && curSchemeIdx < len(theme) && curSchemeSlotTarget != "" {
+					if v, ok := parseFiniteFloat(attrVal(t.Attr, "val")); ok {
+						tintRatio := 0.0
+						switch loc {
+						case "tint":
+							tintRatio = 1.0 - (v / 100000.0)
+						case "shade":
+							tintRatio = -(1.0 - (v / 100000.0))
+						case "lumMod":
+							tintRatio = -(1.0 - (v / 100000.0))
+						case "lumOff":
+							tintRatio = v / 100000.0
+						}
+						col := formatRGB(applyColorTint(theme[curSchemeIdx], tintRatio))
+						if curSchemeSlotTarget == "dpt" && curDPtIdx >= 0 {
+							serPtColors[curDPtIdx] = col
+						} else if curSchemeSlotTarget == "ser" && curSer != nil {
+							curSer.Color = col
+						}
 					}
 				}
 			case "tx":
 				if inSer {
 					inSerTx = true
 				}
-			case "cat", "xVal":
+			case "cat":
 				if inSer {
 					inCat = true
+				}
+			case "xVal":
+				if inSer {
+					inXVal = true
 				}
 			case "val", "yVal":
 				if inSer {
 					inVal = true
 				}
 			case "pt":
-				if inSer && (inCat || inVal) {
+				if inSer && (inCat || inXVal || inVal) {
 					if idx, perr := strconv.Atoi(attrVal(t.Attr, "idx")); perr == nil && idx >= 0 && idx < MaxChartPoints {
 						curPtIdx = idx
 					} else {
 						curPtIdx = -1
 					}
 				}
-			case "t", "v":
+			case "t", "v", "f":
 				txtBuf.Reset()
 			}
 		case xml.EndElement:
 			loc := t.Name.Local
 			switch loc {
+			case "schemeClr":
+				curSchemeIdx = -1
+				curSchemeSlotTarget = ""
+			case "f":
+				val := strings.TrimSpace(txtBuf.String())
+				if inSer && curSer != nil && val != "" {
+					if inSerTx && curSer.nameFormula == "" {
+						curSer.nameFormula = val
+					} else if inCat && curSer.catFormula == "" {
+						curSer.catFormula = val
+					} else if inXVal && curSer.xValFormula == "" {
+						curSer.xValFormula = val
+					} else if inVal && curSer.valFormula == "" {
+						curSer.valFormula = val
+					}
+				}
 			case "t":
-				if inChartTitle && !inSer {
+				if inChartTitle && !inSer && !inAxTitle {
 					val := strings.TrimSpace(txtBuf.String())
 					if val != "" {
 						if ch.Title != "" {
 							ch.Title += " "
 						}
 						ch.Title += val
+					}
+				} else if inAxTitle && !inSer {
+					val := strings.TrimSpace(txtBuf.String())
+					if val != "" {
+						if axTitleBuf.Len() > 0 {
+							axTitleBuf.WriteByte(' ')
+						}
+						axTitleBuf.WriteString(val)
 					}
 				}
 			case "v":
@@ -1794,6 +2122,19 @@ func parseXLSXChart(data []byte) (Chart, bool) {
 								catSlots = append(catSlots, "")
 							}
 							catSlots[idx] = val
+						}
+					} else if inXVal {
+						if num, ok := parseFiniteFloat(val); ok {
+							idx := curPtIdx
+							if idx < 0 {
+								idx = len(xValSlots)
+							}
+							if idx < MaxChartPoints {
+								for len(xValSlots) <= idx {
+									xValSlots = append(xValSlots, 0)
+								}
+								xValSlots[idx] = num
+							}
 						}
 					} else if inVal {
 						if num, ok := parseFiniteFloat(val); ok {
@@ -1813,16 +2154,40 @@ func parseXLSXChart(data []byte) (Chart, bool) {
 			case "pt":
 				curPtIdx = -1
 			case "spPr":
-				inSerSpPr = false
+				if inDPtSpPr {
+					inDPtSpPr = false
+				} else {
+					inSerSpPr = false
+				}
+			case "dPt":
+				inDPt = false
+				inDPtSpPr = false
+				curDPtIdx = -1
 			case "tx":
 				inSerTx = false
-			case "cat", "xVal":
+			case "cat":
 				inCat = false
+			case "xVal":
+				inXVal = false
 			case "val", "yVal":
 				inVal = false
 			case "ser":
-				if curSer != nil && len(valSlots) > 0 {
+				if curSer != nil && (len(valSlots) > 0 || curSer.valFormula != "") {
 					curSer.Values = valSlots
+					curSer.XValues = xValSlots
+					if len(serPtColors) > 0 {
+						maxIdx := 0
+						for idx := range serPtColors {
+							if idx > maxIdx {
+								maxIdx = idx
+							}
+						}
+						pts := make([]string, maxIdx+1)
+						for idx, col := range serPtColors {
+							pts[idx] = col
+						}
+						curSer.PointColors = pts
+					}
 					ch.Series = append(ch.Series, *curSer)
 					if len(ch.Categories) == 0 && len(catSlots) > 0 {
 						ch.Categories = catSlots
@@ -1830,11 +2195,31 @@ func parseXLSXChart(data []byte) (Chart, bool) {
 				}
 				catSlots = nil
 				valSlots = nil
+				xValSlots = nil
+				serPtColors = nil
 				curSer = nil
 				inSer = false
 				inSerSpPr = false
+				inDPt = false
+				inDPtSpPr = false
 			case "title":
+				if inAxTitle {
+					axT := strings.TrimSpace(axTitleBuf.String())
+					if inCatAx && ch.CatAxisTitle == "" {
+						ch.CatAxisTitle = axT
+					} else if inValAx && ch.ValAxisTitle == "" {
+						ch.ValAxisTitle = axT
+					}
+					inAxTitle = false
+					axTitleBuf.Reset()
+				}
 				inChartTitle = false
+			case "legend":
+				inLegend = false
+			case "catAx", "dateAx", "serAx":
+				inCatAx = false
+			case "valAx":
+				inValAx = false
 			}
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
@@ -1842,7 +2227,7 @@ func parseXLSXChart(data []byte) (Chart, bool) {
 		case xml.CharData:
 			if len(stack) > 0 {
 				top := stack[len(stack)-1]
-				if top == "t" || top == "v" {
+				if top == "t" || top == "v" || top == "f" {
 					txtBuf.Write(t)
 				}
 			}

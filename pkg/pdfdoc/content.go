@@ -57,16 +57,18 @@ type PageContent struct {
 }
 
 type graphicsState struct {
-	ctm       matrix
-	fontName  string
-	gsFontKey string
-	fontSize  float64
-	charSpace float64
-	wordSpace float64
-	hScale    float64 // percentage, default 100
-	leading   float64
-	rise      float64
-	fillColor [3]float64
+	ctm        matrix
+	fontName   string
+	gsFontKey  string
+	fontSize   float64
+	charSpace  float64
+	wordSpace  float64
+	hScale     float64 // percentage, default 100
+	leading    float64
+	rise       float64
+	renderMode int
+	fillCS     string
+	fillColor  [3]float64
 }
 
 type textState struct {
@@ -292,7 +294,7 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 				}
 				frame := markedContentFrame{tag: tag, isArtifact: tag == "Artifact", actualRunIdx: -1}
 				if props != nil {
-					if atBytes, ok := AsString(props.Get("ActualText")); ok {
+					if atBytes, ok := AsString(ci.doc.Resolve(props.Get("ActualText"))); ok {
 						frame.hasActualText = true
 						frame.actualText = DecodePDFTextString(atBytes)
 					}
@@ -353,6 +355,32 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 				if len(operands) >= 1 {
 					if v, ok := AsFloat(operands[len(operands)-1]); ok {
 						gs.rise = v
+					}
+				}
+			case "Tr":
+				if len(operands) >= 1 {
+					if v, ok := AsInt(operands[len(operands)-1]); ok {
+						gs.renderMode = int(v)
+					}
+				}
+			case "cs":
+				if len(operands) >= 1 {
+					if csName, ok := AsName(operands[len(operands)-1]); ok {
+						gs.fillCS = csName
+					}
+				}
+			case "sc", "scn":
+				if nums := trailingFloats(operands, 4); len(nums) > 0 {
+					switch {
+					case len(nums) >= 4 && (gs.fillCS == "DeviceCMYK" || gs.fillCS == "" || len(nums) == 4):
+						base := nums[len(nums)-4:]
+						gs.fillColor = cmykToRGB(base[0], base[1], base[2], base[3])
+					case len(nums) >= 3 && (gs.fillCS == "DeviceRGB" || gs.fillCS == "" || len(nums) == 3):
+						base := nums[len(nums)-3:]
+						gs.fillColor = [3]float64{base[0], base[1], base[2]}
+					default:
+						v := nums[len(nums)-1]
+						gs.fillColor = [3]float64{v, v, v}
 					}
 				}
 			case "Td":
@@ -591,9 +619,14 @@ func (ci *contentInterpreter) appendRunWithActualText(run TextRun) {
 }
 
 func computeRunMetrics(trm matrix, fontSize float64) (effSize, rot float64) {
-	effSize = math.Abs(fontSize) * math.Hypot(trm[2], trm[3])
+	yScale := math.Hypot(trm[2], trm[3])
+	xScale := math.Hypot(trm[0], trm[1])
+	if yScale <= 1e-4 && xScale > 1e-4 {
+		yScale = xScale
+	}
+	effSize = math.Abs(fontSize) * yScale
 	if effSize <= 0.1 {
-		effSize = math.Abs(fontSize)
+		effSize = math.Max(math.Abs(fontSize), yScale)
 	}
 	if effSize <= 0.1 {
 		effSize = 12
@@ -614,10 +647,18 @@ func (ci *contentInterpreter) emitTextBytes(raw []byte, fd *fontDecoder, gs *gra
 	txt, advance, _ := fd.DecodeStringDetailed(raw, gs.charSpace, gs.wordSpace, gs.fontSize, gs.hScale)
 	trm := mulMatrix(ts.tm, gs.ctm)
 
-	x0, y0 := trm.transform(0, gs.rise)
-	x1, y1 := trm.transform(advance, gs.rise+gs.fontSize)
-	ts.tm[4] += advance * ts.tm[0]
-	ts.tm[5] += advance * ts.tm[1]
+	var x0, y0, x1, y1 float64
+	if fd.isVertical {
+		x0, y0 = trm.transform(0, -advance)
+		x1, y1 = trm.transform(gs.fontSize, 0)
+		ts.tm[4] += -advance * ts.tm[2]
+		ts.tm[5] += -advance * ts.tm[3]
+	} else {
+		x0, y0 = trm.transform(0, gs.rise)
+		x1, y1 = trm.transform(advance, gs.rise+gs.fontSize)
+		ts.tm[4] += advance * ts.tm[0]
+		ts.tm[5] += advance * ts.tm[1]
+	}
 
 	if txt == "" {
 		return
@@ -633,7 +674,7 @@ func (ci *contentInterpreter) emitTextBytes(raw []byte, fd *fontDecoder, gs *gra
 		Text:     txt,
 		Rect:     [4]float64{x0, y0, x1, y1},
 		FontSize: effSize,
-		Bold:     fd.isBold,
+		Bold:     fd.isBold || gs.renderMode == 2,
 		Italic:   fd.isItalic,
 		Color:    gs.fillColor,
 		Rotation: rot,
@@ -671,7 +712,7 @@ func (ci *contentInterpreter) emitTJArray(arr Array, fd *fontDecoder, gs *graphi
 			Text:     chunk.String(),
 			Rect:     [4]float64{x0, y0, x1, y1},
 			FontSize: effSize,
-			Bold:     fd.isBold,
+			Bold:     fd.isBold || gs.renderMode == 2,
 			Italic:   fd.isItalic,
 			Color:    gs.fillColor,
 			Rotation: rot,
@@ -689,13 +730,23 @@ func (ci *contentInterpreter) emitTJArray(arr Array, fd *fontDecoder, gs *graphi
 				startX, startY = trmStart.transform(0, gs.rise)
 				endX, endY = startX, startY
 			}
-			ts.tm[4] += adv * ts.tm[0]
-			ts.tm[5] += adv * ts.tm[1]
+			if fd.isVertical {
+				ts.tm[4] += -adv * ts.tm[2]
+				ts.tm[5] += -adv * ts.tm[3]
+			} else {
+				ts.tm[4] += adv * ts.tm[0]
+				ts.tm[5] += adv * ts.tm[1]
+			}
 			if s != "" {
 				chunk.WriteString(s)
 				hasText = true
 				curTRM := mulMatrix(ts.tm, gs.ctm)
-				ex, ey := curTRM.transform(0, gs.rise+gs.fontSize)
+				var ex, ey float64
+				if fd.isVertical {
+					ex, ey = curTRM.transform(gs.fontSize, 0)
+				} else {
+					ex, ey = curTRM.transform(0, gs.rise+gs.fontSize)
+				}
 				endX, endY = ex, ey
 			}
 		case Int, Float:
@@ -707,8 +758,13 @@ func (ci *contentInterpreter) emitTJArray(arr Array, fd *fontDecoder, gs *graphi
 				chunk.WriteByte(' ')
 			}
 			tx := -(adj / 1000.0) * gs.fontSize * scaleX
-			ts.tm[4] += tx * ts.tm[0]
-			ts.tm[5] += tx * ts.tm[1]
+			if fd.isVertical {
+				ts.tm[4] += -tx * ts.tm[2]
+				ts.tm[5] += -tx * ts.tm[3]
+			} else {
+				ts.tm[4] += tx * ts.tm[0]
+				ts.tm[5] += tx * ts.tm[1]
+			}
 		}
 	}
 	flushChunk()
@@ -728,6 +784,8 @@ func dedupeRedrawnRuns(runs []TextRun) []TextRun {
 			continue
 		}
 		tol := 0.18 * math.Max(runs[i].FontSize, 6.0)
+		glyphW := math.Max(runs[i].Rect[2]-runs[i].Rect[0], 0.5)
+		maxDX := math.Min(tol, 0.45*glyphW)
 		limit := i + 9
 		if limit > len(runs) {
 			limit = len(runs)
@@ -739,9 +797,13 @@ func dedupeRedrawnRuns(runs []TextRun) []TextRun {
 			if strings.TrimSpace(runs[j].Text) != ti {
 				continue
 			}
+			if math.Abs(runs[j].FontSize-runs[i].FontSize) > 0.5 {
+				continue
+			}
 			dx := math.Abs(runs[j].Rect[0] - runs[i].Rect[0])
 			dy := math.Abs(runs[j].Rect[1] - runs[i].Rect[1])
-			if dx <= tol && dy <= tol {
+			dxRight := math.Abs(runs[j].Rect[2] - runs[i].Rect[2])
+			if dx <= maxDX && dxRight <= maxDX && dy <= tol {
 				drop[j] = true
 				if dx > 0.01 || dy > 0.01 {
 					runs[i].Bold = true
@@ -814,8 +876,34 @@ func (ci *contentInterpreter) handleDo(name string, xobjMap, pageRes Dict, gs gr
 				formRes = fr
 			}
 		}
+		savedMCLen := len(ci.mcStack)
+		savedArtDepth := ci.artifactDepth
 		ci.runStream(decoded, formRes, formGS, depth+1)
+		if len(ci.mcStack) > savedMCLen {
+			ci.mcStack = ci.mcStack[:savedMCLen]
+		}
+		ci.artifactDepth = savedArtDepth
 	}
+}
+
+func trailingFloats(ops []Object, maxN int) []float64 {
+	start := len(ops)
+	for start > 0 && len(ops)-start < maxN {
+		if _, ok := AsFloat(ops[start-1]); !ok {
+			break
+		}
+		start--
+	}
+	if start == len(ops) {
+		return nil
+	}
+	out := make([]float64, 0, len(ops)-start)
+	for _, o := range ops[start:] {
+		if f, ok := AsFloat(o); ok {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func (ci *contentInterpreter) subDict(res Dict, key Name) Dict {

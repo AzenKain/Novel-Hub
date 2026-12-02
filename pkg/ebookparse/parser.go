@@ -52,3 +52,9 @@ type Parser interface {
 type PlainTextExtractor interface {
 	ExtractPlainTextChapters(filePath string) ([]ChapterData, error)
 }
+
+// SpineMetadataExtractor is optionally implemented by parsers that can return both
+// metadata and spine chapters from a single open/parse pass.
+type SpineMetadataExtractor interface {
+	ParseMetadataAndSpine(filePath string) (*BookMetadata, []ChapterData, error)
+}

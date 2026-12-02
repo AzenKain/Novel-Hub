@@ -74,7 +74,6 @@ func TestRenderCardProducesValidXMLAndUTF8(t *testing.T) {
 		Title:        "Báo cáo Tổng hợp Chi phí Q4 & Kế hoạch\x00\x0b 2026 — Phòng Tài chính",
 		Subtitle:     "3 sheets · 22 rows × 6 cols",
 		SectionLabel: "WORKSHEET PREVIEW",
-		EngineFooter: "NovelHub GridCraft Engine",
 		BodySVG:      RenderSkeletonBody("#22C55E", "#E6F4EA", "#0F5132", "Summary"),
 	})
 
@@ -88,6 +87,9 @@ func TestRenderCardProducesValidXMLAndUTF8(t *testing.T) {
 	str := string(svg)
 	if !strings.Contains(str, "XLSX") || !strings.Contains(str, "Báo cáo Tổng hợp") {
 		t.Fatalf("missing badge or title in SVG:\n%s", str)
+	}
+	if strings.Contains(str, "NovelHub") {
+		t.Fatalf("unexpected NovelHub footer watermark in card:\n%s", str)
 	}
 	if strings.ContainsRune(str, '\x00') || strings.ContainsRune(str, '\x0b') {
 		t.Fatalf("control bytes leaked into SVG")
@@ -151,11 +153,13 @@ func TestRenderAudioCard_ChaptersAndStreamFallback(t *testing.T) {
 		"1:02:05",
 		"Rocky &amp; Grace",
 		`id="ac-center-clip"`,
-		"NovelHub WaxFlow Engine",
 	} {
 		if !strings.Contains(chapteredStr, want) {
 			t.Errorf("expected chaptered audio SVG to contain %q\n%s", want, chapteredStr)
 		}
+	}
+	if strings.Contains(chapteredStr, "NovelHub WaxFlow Engine") {
+		t.Errorf("unexpected WaxFlow watermark in audio SVG")
 	}
 	if strings.Contains(chapteredStr, "Ignored 4th Chapter") {
 		t.Errorf("expected at most 3 preview chapters in audio cover card")
@@ -189,7 +193,6 @@ func TestRenderAudioCard_ChaptersAndStreamFallback(t *testing.T) {
 		"AUDIO STREAM",
 		"3m 15s",
 		"44.1 kHz · Stereo",
-		"NovelHub WaxFlow Engine",
 	} {
 		if !strings.Contains(streamStr, want) {
 			t.Errorf("expected stream audio SVG to contain %q\n%s", want, streamStr)
@@ -211,7 +214,6 @@ func TestRenderAudioCard_ChaptersAndStreamFallback(t *testing.T) {
 		"Audio Track",
 		"AUDIO STREAM",
 		"Native Stream",
-		"NovelHub WaxFlow Engine",
 	} {
 		if !strings.Contains(minimalStr, want) {
 			t.Errorf("expected minimal audio SVG to contain %q\n%s", want, minimalStr)

@@ -219,7 +219,7 @@ func ResolveParagraph(doc *Document, p *Paragraph) ResolvedParagraph {
 		return ResolvedParagraph{}
 	}
 	styleID := p.Props.StyleID
-	if styleID == "" && doc != nil {
+	if (styleID == "" || findStyle(doc, styleID) == nil) && doc != nil {
 		if findStyle(doc, "Normal") != nil {
 			styleID = "Normal"
 		} else if findStyle(doc, "Standard") != nil {
@@ -375,6 +375,11 @@ func lookupListLevel(doc *Document, numID *int, numLevel *int) *NumLevel {
 	if numLevel != nil {
 		lvlIdx = *numLevel
 	}
+	if inst.LevelOverrides != nil {
+		if ovLvl, okOv := inst.LevelOverrides[lvlIdx]; okOv && ovLvl != nil {
+			return ovLvl
+		}
+	}
 	return abs.Levels[lvlIdx]
 }
 
@@ -427,10 +432,21 @@ func (lt *listTracker) nextMarkerWithCount(numID int, lvlIdx int) (string, int) 
 	} else {
 		c[lvlIdx]++
 	}
-	// Reset deeper levels when advancing an ancestor level.
+	// Reset deeper levels when advancing an ancestor level, honoring lvlRestart when present.
 	for d := lvlIdx + 1; d < 9; d++ {
-		s[d] = false
-		c[d] = 0
+		dLvl := lookupListLevel(lt.doc, &numID, &d)
+		shouldReset := true
+		if dLvl != nil && dLvl.LvlRestart != nil {
+			if *dLvl.LvlRestart == 0 {
+				shouldReset = false
+			} else {
+				shouldReset = (lvlIdx + 1) <= *dLvl.LvlRestart
+			}
+		}
+		if shouldReset {
+			s[d] = false
+			c[d] = 0
+		}
 	}
 	lt.counters[numID] = c
 	lt.started[numID] = s
@@ -454,31 +470,25 @@ func (lt *listTracker) nextMarkerWithCount(numID int, lvlIdx int) (string, int) 
 		return FormatCounter(lvl.Format, c[lvlIdx]) + ".", countVal
 	}
 
-	abs := (*AbstractNum)(nil)
-	if lt.doc != nil && lt.doc.Numbering != nil {
-		if inst, ok := lt.doc.Numbering.Nums[numID]; ok {
-			abs = lt.doc.Numbering.Abstracts[inst.AbstractNumID]
-		} else {
-			abs = lt.doc.Numbering.Abstracts[numID]
-		}
-	}
-
 	out := lvl.LevelText
 	for i := 0; i < 9; i++ {
 		placeholder := "%" + strconv.Itoa(i+1)
 		if !strings.Contains(out, placeholder) {
 			continue
 		}
+		stepLvl := lookupListLevel(lt.doc, &numID, &i)
 		val := c[i]
 		if !s[i] {
 			val = 1
-			if abs != nil && abs.Levels[i] != nil && abs.Levels[i].Start > 0 {
-				val = abs.Levels[i].Start
+			if stepLvl != nil && stepLvl.Start > 0 {
+				val = stepLvl.Start
 			}
 		}
 		fmtName := "decimal"
-		if abs != nil && abs.Levels[i] != nil && abs.Levels[i].Format != "" {
-			fmtName = abs.Levels[i].Format
+		if lvl.IsLegal && i < lvlIdx {
+			fmtName = "decimal"
+		} else if stepLvl != nil && stepLvl.Format != "" {
+			fmtName = stepLvl.Format
 		}
 		out = strings.ReplaceAll(out, placeholder, FormatCounter(fmtName, val))
 	}
@@ -508,8 +518,27 @@ func FormatCounter(format string, value int) string {
 		return strings.ToLower(toRomanCounter(value))
 	case "upperroman":
 		return toRomanCounter(value)
+	case "ordinal":
+		return formatOrdinalCounter(value)
 	default:
 		return strconv.Itoa(value)
+	}
+}
+
+func formatOrdinalCounter(n int) string {
+	mod100 := n % 100
+	if mod100 >= 11 && mod100 <= 13 {
+		return strconv.Itoa(n) + "th"
+	}
+	switch n % 10 {
+	case 1:
+		return strconv.Itoa(n) + "st"
+	case 2:
+		return strconv.Itoa(n) + "nd"
+	case 3:
+		return strconv.Itoa(n) + "rd"
+	default:
+		return strconv.Itoa(n) + "th"
 	}
 }
 
@@ -560,6 +589,10 @@ func BulletRune(r rune) rune {
 			return '✓'
 		case 0x76, 0x75:
 			return '❖'
+		case 0x2B:
+			return '+'
+		case 0x2D:
+			return '–'
 		default:
 			return '•'
 		}

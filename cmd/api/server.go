@@ -212,7 +212,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	auditService := services.NewAuditService(auditRepo, userRepo)
 	totpService := services.NewTOTPService(totpRepo, ramCache)
 	authService.SetTOTPService(totpService)
-	jobWorkers := config.GetIntConfigWithDefault("JOB_WORKERS", 1)
+	jobWorkers := config.GetIntConfigWithDefault("JOB_WORKERS", 2)
 	if jobWorkers < 1 {
 		jobWorkers = 1
 	}

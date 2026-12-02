@@ -150,7 +150,7 @@ func ParsePPTBytes(data []byte) (*Deck, error) {
 							return true
 						})
 					case pptRecTxMasterStyleAtom:
-						if tm := parseTxMasterStyleAtom(eh.payload, fonts, defaultScheme); tm != nil {
+						if tm := parseTxMasterStyleAtomInst(eh.payload, eh.recInst, fonts, defaultScheme); tm != nil {
 							txMasters[eh.recInst] = tm
 						}
 					}
