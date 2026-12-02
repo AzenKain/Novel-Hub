@@ -9,6 +9,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 	"unicode"
 
 	_ "embed"
@@ -28,6 +29,18 @@ import (
 
 //go:embed fonts/LiberationSans-Regular.ttf
 var embeddedPDFFont []byte
+
+var (
+	compressedPDFFontOnce sync.Once
+	compressedPDFFontData []byte
+)
+
+func getCompressedPDFFont() []byte {
+	compressedPDFFontOnce.Do(func() {
+		compressedPDFFontData = flate(embeddedPDFFont)
+	})
+	return compressedPDFFontData
+}
 
 const (
 	pdfPageWidth    = 612
@@ -136,6 +149,10 @@ func (w *pdfWriter) gid(r rune) uint16 {
 	return id
 }
 
+func (w *pdfWriter) runeWidth(r rune, size int) float64 {
+	return float64(w.widths[w.gid(r)]) * (float64(size) / 1000.0)
+}
+
 func (w *pdfWriter) lineWidth(text string, size int) float64 {
 	pt := float64(size) / 1000.0
 	sum := 0.0
@@ -147,14 +164,14 @@ func (w *pdfWriter) lineWidth(text string, size int) float64 {
 
 func (w *pdfWriter) wrap(text string, size int) []string {
 	maxW := float64(pdfPageWidth - 2*pdfMargin)
-	spaceW := w.lineWidth(" ", size)
+	spaceW := w.runeWidth(' ', size)
 	var out []string
 	var cur strings.Builder
 	curW := 0.0
 
 	appendCharByChar := func(word string) {
 		for _, r := range word {
-			cw := w.lineWidth(string(r), size)
+			cw := w.runeWidth(r, size)
 			if cur.Len() > 0 && curW+cw > maxW {
 				out = append(out, cur.String())
 				cur.Reset()
@@ -337,17 +354,57 @@ func resolvePDFImage(img Image) (*pdfImage, error) {
 	if o, ok := src.(interface{ Opaque() bool }); ok {
 		opaque = o.Opaque()
 	}
-	rgb := make([]byte, 0, w*h*3)
+	rgb := make([]byte, w*h*3)
 	var alpha []byte
 	if !opaque {
-		alpha = make([]byte, 0, w*h)
+		alpha = make([]byte, w*h)
 	}
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			r, g, bl, a := src.At(x, y).RGBA()
-			rgb = append(rgb, byte(r>>8), byte(g>>8), byte(bl>>8))
-			if !opaque {
-				alpha = append(alpha, byte(a>>8))
+	switch typed := src.(type) {
+	case *image.NRGBA:
+		rgbIdx, aIdx := 0, 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := (y - typed.Rect.Min.Y) * typed.Stride
+			for x := b.Min.X; x < b.Max.X; x++ {
+				p := off + (x-typed.Rect.Min.X)*4
+				rgb[rgbIdx] = typed.Pix[p]
+				rgb[rgbIdx+1] = typed.Pix[p+1]
+				rgb[rgbIdx+2] = typed.Pix[p+2]
+				rgbIdx += 3
+				if !opaque {
+					alpha[aIdx] = typed.Pix[p+3]
+					aIdx++
+				}
+			}
+		}
+	case *image.Gray:
+		rgbIdx, aIdx := 0, 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			off := (y - typed.Rect.Min.Y) * typed.Stride
+			for x := b.Min.X; x < b.Max.X; x++ {
+				g := typed.Pix[off+(x-typed.Rect.Min.X)]
+				rgb[rgbIdx] = g
+				rgb[rgbIdx+1] = g
+				rgb[rgbIdx+2] = g
+				rgbIdx += 3
+				if !opaque {
+					alpha[aIdx] = 0xff
+					aIdx++
+				}
+			}
+		}
+	default:
+		rgbIdx, aIdx := 0, 0
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				r, g, bl, a := src.At(x, y).RGBA()
+				rgb[rgbIdx] = byte(r >> 8)
+				rgb[rgbIdx+1] = byte(g >> 8)
+				rgb[rgbIdx+2] = byte(bl >> 8)
+				rgbIdx += 3
+				if !opaque {
+					alpha[aIdx] = byte(a >> 8)
+					aIdx++
+				}
 			}
 		}
 	}
@@ -417,6 +474,14 @@ func (w *pdfWriter) buildPDF(book *ebookparse.BookData, pages [][]pdfLine, imgs 
 		offsets = append(offsets, out.Len())
 		num := len(offsets) - 1
 		fmt.Fprintf(&out, "%d 0 obj\n%s\nendobj\n", num, body)
+		return num
+	}
+	writeStreamObj := func(dictHeader string, data []byte) int {
+		offsets = append(offsets, out.Len())
+		num := len(offsets) - 1
+		fmt.Fprintf(&out, "%d 0 obj\n%s\nstream\n", num, dictHeader)
+		out.Write(data)
+		out.WriteString("\nendstream\nendobj\n")
 		return num
 	}
 
@@ -497,8 +562,8 @@ func (w *pdfWriter) buildPDF(book *ebookparse.BookData, pages [][]pdfLine, imgs 
 		writeObj(pageObj)
 	}
 
-	compressedFont := flate(embeddedPDFFont)
-	writeObj(fmt.Sprintf("<< /Filter /FlateDecode /Length %d /Length1 %d >>\nstream\n", len(compressedFont), len(embeddedPDFFont)) + string(compressedFont) + "\nendstream")
+	compressedFont := getCompressedPDFFont()
+	writeStreamObj(fmt.Sprintf("<< /Filter /FlateDecode /Length %d /Length1 %d >>", len(compressedFont), len(embeddedPDFFont)), compressedFont)
 
 	metrics, err := w.font.Metrics(w.buf, fixed.I(w.upem), font.HintingNone)
 	if err != nil {
@@ -531,20 +596,21 @@ func (w *pdfWriter) buildPDF(book *ebookparse.BookData, pages [][]pdfLine, imgs 
 	writeObj(fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(cmap), cmap))
 
 	for i, im := range imgs {
-		imgBody := func(smask int) string {
+		writeImg := func(smask int) {
 			if smask > 0 {
-				return fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter %s /SMask %d 0 R /Length %d >>\nstream\n%s\nendstream",
-					im.width, im.height, im.filter, smask, len(im.data), im.data)
+				writeStreamObj(fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter %s /SMask %d 0 R /Length %d >>",
+					im.width, im.height, im.filter, smask, len(im.data)), im.data)
+				return
 			}
-			return fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter %s /Length %d >>\nstream\n%s\nendstream",
-				im.width, im.height, im.filter, len(im.data), im.data)
+			writeStreamObj(fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter %s /Length %d >>",
+				im.width, im.height, im.filter, len(im.data)), im.data)
 		}
 		if len(im.alpha) > 0 {
-			writeObj(imgBody(imgObj[i] + 1))
-			writeObj(fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream",
-				im.width, im.height, len(im.alpha), im.alpha))
+			writeImg(imgObj[i] + 1)
+			writeStreamObj(fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>",
+				im.width, im.height, len(im.alpha)), im.alpha)
 		} else {
-			writeObj(imgBody(0))
+			writeImg(0)
 		}
 	}
 
@@ -594,9 +660,15 @@ func (w *pdfWriter) buildPDF(book *ebookparse.BookData, pages [][]pdfLine, imgs 
 }
 
 func (w *pdfWriter) hexGIDs(text string) string {
+	const hexDigits = "0123456789ABCDEF"
 	var b strings.Builder
+	b.Grow(len(text) * 4)
 	for _, r := range text {
-		fmt.Fprintf(&b, "%04X", w.gid(r))
+		g := w.gid(r)
+		b.WriteByte(hexDigits[(g>>12)&0xF])
+		b.WriteByte(hexDigits[(g>>8)&0xF])
+		b.WriteByte(hexDigits[(g>>4)&0xF])
+		b.WriteByte(hexDigits[g&0xF])
 	}
 	return b.String()
 }

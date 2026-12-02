@@ -112,6 +112,12 @@ export const GridFloatingObjectsLayer: React.FC<
       if (target?.closest?.('[data-object-control="true"]')) {
         return;
       }
+      if (
+        e.pointerType === "touch" &&
+        !target?.closest?.('[data-object-drag-handle="true"]')
+      ) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       cleanupRef.current?.();
@@ -230,12 +236,13 @@ export const GridFloatingObjectsLayer: React.FC<
         className={`absolute top-1.5 right-1.5 z-10 flex items-center gap-1 transition-opacity ${
           hasOverride || activeKey === key
             ? "opacity-95"
-            : "opacity-0 group-hover:opacity-95"
+            : "opacity-90 sm:opacity-0 sm:group-hover:opacity-95"
         }`}
       >
         <span
+          data-object-drag-handle="true"
           title={t("reader.grid.drag_to_move", "Drag to move")}
-          className="inline-flex items-center justify-center w-6 h-5 rounded bg-slate-900/75 text-white cursor-grab active:cursor-grabbing shadow-sm"
+          className="inline-flex items-center justify-center w-6 h-5 rounded bg-slate-900/75 text-white cursor-grab active:cursor-grabbing shadow-sm touch-none"
         >
           <GripHorizontal className="w-3.5 h-3.5" />
         </span>
@@ -268,8 +275,8 @@ export const GridFloatingObjectsLayer: React.FC<
         data-testid="grid-object-resize-handle"
         title={t("reader.grid.resize_object", "Drag corner to resize")}
         onPointerDown={(ev) => startResize(ev, key, anchor, minW, minH)}
-        className={`absolute bottom-0 right-0 z-10 w-3.5 h-3.5 cursor-nwse-resize flex items-end justify-end p-0.5 transition-opacity ${
-          activeKey === key ? "opacity-100" : "opacity-45 group-hover:opacity-100"
+        className={`absolute bottom-0 right-0 z-10 w-6 h-6 sm:w-4 sm:h-4 cursor-nwse-resize flex items-end justify-end p-0.5 touch-none transition-opacity ${
+          activeKey === key ? "opacity-100" : "opacity-60 group-hover:opacity-100"
         }`}
       >
         <span className="w-2.5 h-2.5 border-r-2 border-b-2 border-slate-500/80 rounded-br-[1px]" />

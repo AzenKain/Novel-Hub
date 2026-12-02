@@ -19,6 +19,11 @@ func ExtractEmbeddedImageAssets(data []byte) []EmbeddedImageAsset {
 
 func AppendEmbeddedImageAssets(assets []EmbeddedImageAsset, data []byte) []EmbeddedImageAsset {
 	for offset := 0; offset < len(data); {
+		b := data[offset]
+		if b != 0xff && b != 0x89 && b != 'G' && b != 'R' && b != 'B' {
+			offset++
+			continue
+		}
 		image, ext, ok := embeddedImageAt(data, offset)
 		if !ok {
 			offset++

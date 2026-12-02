@@ -30,20 +30,32 @@ func (wb *Workbook) ToRenderDTO(assetURLPrefix, fileID string, sheetIdx int, row
 		rowLimit = MaxRenderRowLimit
 	}
 
+	trimmedPrefix := strings.TrimRight(assetURLPrefix, "/")
+	querySuffix := ""
+	if fileID != "" {
+		querySuffix = "?file_id=" + url.QueryEscape(fileID)
+	}
 	resolveURL := func(assetPath string) string {
 		if assetPath == "" {
 			return ""
 		}
 		clean := strings.TrimLeft(filepath.ToSlash(assetPath), "/")
+		needsEscape := false
+		for i := 0; i < len(clean); i++ {
+			c := clean[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' || c == '/') {
+				needsEscape = true
+				break
+			}
+		}
+		if !needsEscape {
+			return trimmedPrefix + "/" + clean + querySuffix
+		}
 		parts := strings.Split(clean, "/")
 		for i, seg := range parts {
 			parts[i] = url.PathEscape(seg)
 		}
-		u := strings.TrimRight(assetURLPrefix, "/") + "/" + strings.Join(parts, "/")
-		if fileID != "" {
-			u += "?file_id=" + url.QueryEscape(fileID)
-		}
-		return u
+		return trimmedPrefix + "/" + strings.Join(parts, "/") + querySuffix
 	}
 
 	summaries := make([]RenderSheetSummaryDTO, len(wb.Sheets))
@@ -218,21 +230,49 @@ func (wb *Workbook) RenderSheetHTML(sheetIdx int, maxRows int) string {
 
 	out.WriteString(`<div style="overflow-x:auto"><table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;width:100%;font-size:0.9rem">`)
 	count := 0
+	var cellMap map[int]Cell
 	for _, r := range sh.Rows {
 		if count >= maxRows {
 			break
 		}
 		count++
-		cellMap := make(map[int]Cell, len(r.Cells))
-		for _, c := range r.Cells {
-			cellMap[c.Col] = c
+		cellsSorted := true
+		for i := 1; i < len(r.Cells); i++ {
+			if r.Cells[i].Col <= r.Cells[i-1].Col {
+				cellsSorted = false
+				break
+			}
+		}
+		var cursor int
+		if !cellsSorted {
+			if cellMap == nil {
+				cellMap = make(map[int]Cell, len(r.Cells))
+			} else {
+				clear(cellMap)
+			}
+			for _, c := range r.Cells {
+				cellMap[c.Col] = c
+			}
 		}
 		out.WriteString(`<tr>`)
 		for cIdx := 0; cIdx < maxCols; cIdx++ {
+			var cell Cell
+			var hasCell bool
+			if cellsSorted {
+				for cursor < len(r.Cells) && r.Cells[cursor].Col < cIdx {
+					cursor++
+				}
+				if cursor < len(r.Cells) && r.Cells[cursor].Col == cIdx {
+					cell = r.Cells[cursor]
+					hasCell = true
+					cursor++
+				}
+			} else {
+				cell, hasCell = cellMap[cIdx]
+			}
 			if covered[[2]int{r.Index, cIdx}] {
 				continue
 			}
-			cell, hasCell := cellMap[cIdx]
 			tag := "td"
 			if r.Index == 0 {
 				tag = "th"

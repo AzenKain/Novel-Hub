@@ -457,7 +457,7 @@ func parseSmartDelimitedCell(col int, raw string, dateRule csvDateRule) Cell {
 			return Cell{Col: col, Type: CellNumber, Num: num / 100.0, Raw: raw, Display: trimmed}
 		}
 	}
-	if len(digitsOnlyCount(trimmed)) <= 15 {
+	if digitsOnlyCount(trimmed) <= 15 {
 		if num, err := parseCommaFloat(trimmed); err == nil {
 			return Cell{Col: col, Type: CellNumber, Num: num, Raw: raw, Display: trimmed}
 		}
@@ -492,14 +492,14 @@ func isAllDigits(s string) bool {
 	return true
 }
 
-func digitsOnlyCount(s string) string {
-	var b strings.Builder
+func digitsOnlyCount(s string) int {
+	cnt := 0
 	for i := 0; i < len(s); i++ {
 		if s[i] >= '0' && s[i] <= '9' {
-			b.WriteByte(s[i])
+			cnt++
 		}
 	}
-	return b.String()
+	return cnt
 }
 
 func parseCommaFloat(s string) (float64, error) {

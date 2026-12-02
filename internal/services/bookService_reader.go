@@ -29,44 +29,106 @@ func (s *bookService) GetPresentationDeck(ctx context.Context, bookID string, fi
 		return nil, err
 	}
 
-	buildDTO := func() (*response.DeckDocumentResponse, error) {
-		var deck *deckdoc.Deck
-		var parseErr error
-		if strings.EqualFold(file.Format, "zip") {
-			name, _, data, uerr := archivebook.ReadPrimaryEntryBytes(file.Path)
-			if uerr != nil {
-				return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to extract zipped presentation: "+uerr.Error())
+	deckKey := bookID + "|" + file.ID + "|" + strconv.FormatInt(file.ModTime.UnixNano(), 10)
+	lookupDeckLRU := func() *response.DeckDocumentResponse {
+		s.deckMu.Lock()
+		defer s.deckMu.Unlock()
+		for i, entry := range s.deckLRU {
+			if entry.key == deckKey {
+				if i > 0 {
+					copy(s.deckLRU[1:i+1], s.deckLRU[0:i])
+					s.deckLRU[0] = entry
+				}
+				return entry.dto
 			}
-			deck, parseErr = deckdoc.ParseBytes(data, name)
-		} else {
-			deck, parseErr = deckdoc.Open(file.Path)
 		}
-		if parseErr != nil {
-			return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to parse presentation: "+parseErr.Error())
+		return nil
+	}
+	storeDeckLRU := func(dto *response.DeckDocumentResponse) {
+		if dto == nil {
+			return
 		}
-		assetPrefix := `/api/v1/reader/` + url.PathEscape(bookID) + `/asset`
-		return deck.ToRenderDTO(assetPrefix, file.ID), nil
+		s.deckMu.Lock()
+		defer s.deckMu.Unlock()
+		const maxCachedDecks = 4
+		filtered := make([]cachedPresentationDeck, 0, len(s.deckLRU)+1)
+		filtered = append(filtered, cachedPresentationDeck{key: deckKey, dto: dto})
+		for _, entry := range s.deckLRU {
+			if entry.key == deckKey {
+				continue
+			}
+			filtered = append(filtered, entry)
+			if len(filtered) >= maxCachedDecks {
+				break
+			}
+		}
+		s.deckLRU = filtered
 	}
 
-	if s.assetCache != nil {
-		key := cache.BuildKey(constants.CacheKeyReaderDeck, bookID, file.ID, file.ModTime)
-		raw, cacheErr := s.assetCache.GetOrLoad(key, func() ([]byte, error) {
-			dto, derr := buildDTO()
-			if derr != nil {
-				return nil, derr
-			}
-			return jsonx.Marshal(dto)
-		})
-		if cacheErr != nil {
-			return nil, cacheErr
-		}
-		var out response.DeckDocumentResponse
-		if uerr := jsonx.Unmarshal(raw, &out); uerr == nil {
-			return &out, nil
-		}
+	if cached := lookupDeckLRU(); cached != nil {
+		return cached, nil
 	}
 
-	return buildDTO()
+	v, loadErr, _ := s.deckSFG.Do(deckKey, func() (any, error) {
+		if cached := lookupDeckLRU(); cached != nil {
+			return cached, nil
+		}
+
+		buildDTO := func() (*response.DeckDocumentResponse, error) {
+			var deck *deckdoc.Deck
+			var parseErr error
+			if strings.EqualFold(file.Format, "zip") {
+				name, _, data, uerr := archivebook.ReadPrimaryEntryBytes(file.Path)
+				if uerr != nil {
+					return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to extract zipped presentation: "+uerr.Error())
+				}
+				deck, parseErr = deckdoc.ParseBytesForRender(data, name)
+			} else {
+				deck, parseErr = deckdoc.OpenForRender(file.Path)
+			}
+			if parseErr != nil {
+				return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to parse presentation: "+parseErr.Error())
+			}
+			assetPrefix := `/api/v1/reader/` + url.PathEscape(bookID) + `/asset`
+			return deck.ToRenderDTO(assetPrefix, file.ID), nil
+		}
+
+		if s.assetCache != nil {
+			key := cache.BuildKey(constants.CacheKeyReaderDeck, bookID, file.ID, file.ModTime)
+			var builtDTO *response.DeckDocumentResponse
+			raw, cacheErr := s.assetCache.GetOrLoad(key, func() ([]byte, error) {
+				dto, derr := buildDTO()
+				if derr != nil {
+					return nil, derr
+				}
+				builtDTO = dto
+				return jsonx.Marshal(dto)
+			})
+			if cacheErr != nil {
+				return nil, cacheErr
+			}
+			if builtDTO != nil {
+				storeDeckLRU(builtDTO)
+				return builtDTO, nil
+			}
+			var out response.DeckDocumentResponse
+			if uerr := jsonx.Unmarshal(raw, &out); uerr == nil {
+				storeDeckLRU(&out)
+				return &out, nil
+			}
+		}
+
+		dto, derr := buildDTO()
+		if derr != nil {
+			return nil, derr
+		}
+		storeDeckLRU(dto)
+		return dto, nil
+	})
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	return v.(*response.DeckDocumentResponse), nil
 }
 
 func (s *bookService) GetSpreadsheet(ctx context.Context, bookID string, fileID string, sheet *int, rowStart int, rowLimit int) (*response.GridDocumentResponse, error) {

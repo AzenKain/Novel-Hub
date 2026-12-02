@@ -69,6 +69,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [rotation, setRotation] = useState(0);
   const [originalColors, setOriginalColors] = useState(true);
   const [containerSize, setContainerSize] = useState({ width: 800, height: 900 });
+  const pinchRef = useRef<{ dist: number; startScale: number } | null>(null);
   const [baseDims, setBaseDims] = useState({ width: 612, height: 792 });
   const [pageDimsMap, setPageDimsMap] = useState<
     Record<number, { width: number; height: number }>
@@ -115,12 +116,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       const computedPadY =
         (Number.parseFloat(cs.paddingTop) || 0) +
         (Number.parseFloat(cs.paddingBottom) || 0);
-      const fallbackPad = rawW < 640 ? 24 : 48;
+      const fallbackPad = rawW < 640 ? 16 : 48;
       const padX = computedPadX > 0 ? computedPadX : fallbackPad;
       const padY = computedPadY > 0 ? computedPadY : fallbackPad;
 
-      const innerW = Math.max(160, Math.floor(rawW - padX - 2));
-      const innerH = Math.max(160, Math.floor(rawH - padY - 2));
+      const innerW = Math.max(120, Math.floor(rawW - padX - 2));
+      const innerH = Math.max(120, Math.floor(rawH - padY - 2));
       setContainerSize((prev) =>
         prev.width === innerW && prev.height === innerH
           ? prev
@@ -129,6 +130,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
     measure();
     window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(measure);
@@ -136,6 +138,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
     return () => {
       window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
       ro?.disconnect();
     };
   }, [containerEl]);
@@ -557,7 +560,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
       <div
         ref={setScrollContainerRef}
-        className="flex-1 min-h-0 overflow-auto p-3 sm:p-6 flex flex-col gap-4"
+        data-testid="pdf-scroll-container"
+        className="flex-1 min-h-0 overflow-auto p-2 sm:p-6 flex flex-col gap-4"
         onMouseDown={(e) => {
           const target = e.target as HTMLElement | null;
           if (!target?.closest?.('[data-reader-toolbar="true"]')) {
@@ -566,11 +570,47 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         }}
         onMouseUp={handleTextSelectionCheck}
         onTouchStart={(e) => {
+          if (e.touches.length === 2) {
+            swipeStartXRef.current = null;
+            swipeStartYRef.current = null;
+            const dist = Math.hypot(
+              e.touches[0].clientX - e.touches[1].clientX,
+              e.touches[0].clientY - e.touches[1].clientY,
+            );
+            pinchRef.current = {
+              dist: Math.max(1, dist),
+              startScale: activeScale,
+            };
+            return;
+          }
           if (viewMode !== "single" || e.touches.length !== 1) return;
           swipeStartXRef.current = e.touches[0].clientX;
           swipeStartYRef.current = e.touches[0].clientY;
         }}
+        onTouchMove={(e) => {
+          if (!pinchRef.current || e.touches.length !== 2) return;
+          const dist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY,
+          );
+          const next = Math.min(
+            4.0,
+            Math.max(
+              0.25,
+              Number(
+                (pinchRef.current.startScale * (dist / pinchRef.current.dist)).toFixed(
+                  2,
+                ),
+              ),
+            ),
+          );
+          setFitMode("custom");
+          setCustomScale(next);
+        }}
         onTouchEnd={(e) => {
+          if (e.touches.length < 2) {
+            pinchRef.current = null;
+          }
           handleTextSelectionCheck();
           if (
             viewMode !== "single" ||

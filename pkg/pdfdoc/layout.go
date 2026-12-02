@@ -506,6 +506,16 @@ func reorderVisualRTLRuns(runs []TextRun) []TextRun {
 	if len(runs) < 2 {
 		return runs
 	}
+	hasRTL := false
+	for i := range runs {
+		if isRTLText(runs[i].Text) {
+			hasRTL = true
+			break
+		}
+	}
+	if !hasRTL {
+		return runs
+	}
 	out := append([]TextRun(nil), runs...)
 	i := 0
 	for i < len(out) {
@@ -577,7 +587,7 @@ func buildBlockFromRuns(runs []TextRun) (Block, bool) {
 		text.WriteString(r.Text)
 		appendSpan(r.Text, r.Bold, r.Italic)
 
-		nRunes := len([]rune(strings.TrimSpace(r.Text)))
+		nRunes := utf8.RuneCountInString(strings.TrimSpace(r.Text))
 		if nRunes == 0 {
 			nRunes = 1
 		}
@@ -636,7 +646,7 @@ func orderByColumns(blocks []Block, pageWidth float64) []Block {
 		return blocks
 	}
 
-	// Build 1pt horizontal occupancy coverage over non-spanning narrow blocks.
+	// Build 1pt horizontal occupancy coverage over non-spanning narrow blocks in O(blocks + pw).
 	cov := make([]int, pw+1)
 	narrowCount := 0
 	for _, b := range blocks {
@@ -647,13 +657,19 @@ func orderByColumns(blocks []Block, pageWidth float64) []Block {
 		narrowCount++
 		x0 := int(math.Max(0, math.Floor(b.Rect[0])))
 		x1 := int(math.Min(float64(pw), math.Ceil(b.Rect[2])))
-		for x := x0; x < x1; x++ {
-			cov[x]++
+		if x0 < x1 {
+			cov[x0]++
+			cov[x1]--
 		}
 	}
 	if narrowCount < 4 {
 		sortTopToBottom(blocks)
 		return blocks
+	}
+	running := 0
+	for x := 0; x <= pw; x++ {
+		running += cov[x]
+		cov[x] = running
 	}
 
 	// Find clean whitespace gutters in [20% .. 80%] of page width.
@@ -1020,12 +1036,70 @@ func joinWrappedLines(blocks []Block, pageWidth float64) []Block {
 	out := make([]Block, 0, len(blocks))
 	cur := blocks[0]
 	cur.LastLineRect = cur.Rect
+	var curText strings.Builder
+	curText.WriteString(cur.Text)
+	curSpans := append([]InlineSpan(nil), cur.Spans...)
+	if len(curSpans) == 0 {
+		curSpans = []InlineSpan{{Text: cur.Text, Bold: cur.Bold, Italic: cur.Italic}}
+	}
+	var lastSpanText strings.Builder
+	lastSpanText.WriteString(curSpans[len(curSpans)-1].Text)
+
+	flushCur := func() {
+		cur.Text = curText.String()
+		curSpans[len(curSpans)-1].Text = lastSpanText.String()
+		cur.Spans = curSpans
+		out = append(out, cur)
+	}
 
 	for i := 1; i < len(blocks); i++ {
 		next := blocks[i]
 		next.LastLineRect = next.Rect
+		cur.Text = curText.String()
 		if shouldJoinWrapped(cur, next, bodyLeft, maxX, fullMargin) {
-			cur.Text, cur.Spans = joinBlocksTextAndSpans(cur, next)
+			ta, sep, tb, stripped := joinSeparator(cur.Text, next.Text)
+			curText.Reset()
+			curText.WriteString(ta)
+			curText.WriteString(sep)
+			curText.WriteString(tb)
+
+			prevSpan := strings.TrimRightFunc(lastSpanText.String(), unicode.IsSpace)
+			if stripped {
+				for _, hyph := range []string{"\u00AD", "\u2010", "-"} {
+					if strings.HasSuffix(prevSpan, hyph) {
+						prevSpan = strings.TrimSuffix(prevSpan, hyph)
+						break
+					}
+				}
+			}
+			lastSpanText.Reset()
+			lastSpanText.WriteString(prevSpan)
+
+			nextSpans := next.Spans
+			if len(nextSpans) == 0 {
+				nextSpans = []InlineSpan{{Text: next.Text, Bold: next.Bold, Italic: next.Italic}}
+			}
+			for si, sp := range nextSpans {
+				txt := sp.Text
+				if si == 0 {
+					trimmedLeft := strings.TrimLeftFunc(txt, unicode.IsSpace)
+					if sep != "" {
+						txt = sep + trimmedLeft
+					} else {
+						txt = trimmedLeft
+					}
+				}
+				last := &curSpans[len(curSpans)-1]
+				if last.Bold == sp.Bold && last.Italic == sp.Italic {
+					lastSpanText.WriteString(txt)
+				} else {
+					last.Text = lastSpanText.String()
+					curSpans = append(curSpans, InlineSpan{Text: txt, Bold: sp.Bold, Italic: sp.Italic})
+					lastSpanText.Reset()
+					lastSpanText.WriteString(txt)
+				}
+			}
+
 			cur.Rect[0] = math.Min(cur.Rect[0], next.Rect[0])
 			cur.Rect[1] = math.Min(cur.Rect[1], next.Rect[1])
 			cur.Rect[2] = math.Max(cur.Rect[2], next.Rect[2])
@@ -1033,10 +1107,18 @@ func joinWrappedLines(blocks []Block, pageWidth float64) []Block {
 			cur.LastLineRect = next.Rect
 			continue
 		}
-		out = append(out, cur)
+		flushCur()
 		cur = next
+		curText.Reset()
+		curText.WriteString(cur.Text)
+		curSpans = append([]InlineSpan(nil), cur.Spans...)
+		if len(curSpans) == 0 {
+			curSpans = []InlineSpan{{Text: cur.Text, Bold: cur.Bold, Italic: cur.Italic}}
+		}
+		lastSpanText.Reset()
+		lastSpanText.WriteString(curSpans[len(curSpans)-1].Text)
 	}
-	out = append(out, cur)
+	flushCur()
 	return out
 }
 
@@ -1077,8 +1159,7 @@ func endsWithSentencePunct(s string) bool {
 	if t == "" {
 		return false
 	}
-	runes := []rune(t)
-	last := runes[len(runes)-1]
+	last, _ := utf8.DecodeLastRuneInString(t)
 	switch last {
 	case '.', '!', '?', '。', '！', '？', ':':
 		return true
@@ -1102,7 +1183,7 @@ func joinSeparator(a, b string) (trimmedA, sep, trimmedB string, strippedHyphen 
 	if tb == "" {
 		return ta, "", "", false
 	}
-	firstB := []rune(tb)[0]
+	firstB, _ := utf8.DecodeRuneInString(tb)
 
 	// Handle soft hyphen (U+00AD) for any letter, or ASCII/Unicode hyphen (-, U+2010) before lowercase letter.
 	for _, hyph := range []string{"\u00AD", "\u2010", "-"} {
@@ -1117,8 +1198,7 @@ func joinSeparator(a, b string) (trimmedA, sep, trimmedB string, strippedHyphen 
 	if ta == "" {
 		return "", "", tb, false
 	}
-	ra := []rune(ta)
-	lastA := ra[len(ra)-1]
+	lastA, _ := utf8.DecodeLastRuneInString(ta)
 	if isCJKLikeRune(lastA) || isCJKLikeRune(firstB) {
 		return ta, "", tb, false
 	}

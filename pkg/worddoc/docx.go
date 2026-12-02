@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -1773,13 +1774,5 @@ func minInt(a, b int) int {
 }
 
 func sortStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		cur := s[i]
-		j := i - 1
-		for j >= 0 && s[j] > cur {
-			s[j+1] = s[j]
-			j--
-		}
-		s[j+1] = cur
-	}
+	slices.Sort(s)
 }

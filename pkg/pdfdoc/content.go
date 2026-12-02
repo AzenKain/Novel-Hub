@@ -60,6 +60,7 @@ type graphicsState struct {
 	ctm        matrix
 	fontName   string
 	gsFontKey  string
+	curFont    *fontDecoder
 	fontSize   float64
 	charSpace  float64
 	wordSpace  float64
@@ -134,9 +135,10 @@ func (p *Page) ExtractContent() (*PageContent, error) {
 			hScale:   100,
 		}
 		interp := &contentInterpreter{
-			doc:       p.doc,
-			fontCache: make(map[string]*fontDecoder),
-			out:       pc,
+			doc:             p.doc,
+			fontCache:       make(map[int]*fontDecoder),
+			inlineFontCache: make(map[string]*fontDecoder),
+			out:             pc,
 		}
 		interp.runStream(raw, p.Resources, gs, 0)
 		pc.Runs = dedupeRedrawnRuns(pc.Runs)
@@ -149,12 +151,13 @@ func (p *Page) ExtractContent() (*PageContent, error) {
 }
 
 type contentInterpreter struct {
-	doc           *Document
-	fontCache     map[string]*fontDecoder
-	out           *PageContent
-	formCount     int
-	mcStack       []markedContentFrame
-	artifactDepth int
+	doc             *Document
+	fontCache       map[int]*fontDecoder
+	inlineFontCache map[string]*fontDecoder
+	out             *PageContent
+	formCount       int
+	mcStack         []markedContentFrame
+	artifactDepth   int
 }
 
 const maxFormInvocationsPerPage = 20_000
@@ -172,11 +175,10 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 	gsMap := ci.subDict(res, "ExtGState")
 	propMap := ci.subDict(res, "Properties")
 
-	var curFont *fontDecoder
-	if gs.gsFontKey != "" {
-		curFont = ci.fontCache[gs.gsFontKey]
-	} else if gs.fontName != "" {
+	curFont := gs.curFont
+	if curFont == nil && gs.fontName != "" {
 		curFont = ci.getFont(fontMap, gs.fontName)
+		gs.curFont = curFont
 	}
 
 	operands := make([]Object, 0, 16)
@@ -231,12 +233,10 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 				if len(stack) > 0 {
 					gs = stack[len(stack)-1]
 					stack = stack[:len(stack)-1]
-					if gs.gsFontKey != "" {
-						curFont = ci.fontCache[gs.gsFontKey]
-					} else if gs.fontName != "" {
+					curFont = gs.curFont
+					if curFont == nil && gs.fontName != "" {
 						curFont = ci.getFont(fontMap, gs.fontName)
-					} else {
-						curFont = nil
+						gs.curFont = curFont
 					}
 				}
 			case "cm":
@@ -249,18 +249,28 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 					if gname, ok := AsName(operands[len(operands)-1]); ok {
 						if gsDict, ok := AsDict(ci.doc.Resolve(gsMap.Get(Name(gname)))); ok && gsDict != nil {
 							if fArr, ok := AsArray(ci.doc.Resolve(gsDict.Get("Font"))); ok && len(fArr) >= 2 {
-								key := fmt.Sprintf("gs:%s:%d", gname, ci.formCount)
-								if ref, ok := AsRef(fArr[0]); ok {
-									key = fmt.Sprintf("ref:%d:%d", ref.Num, ref.Gen)
-								}
-								fd, exists := ci.fontCache[key]
-								if !exists {
-									fd = newFontDecoder(ci.doc, fArr[0])
-									ci.fontCache[key] = fd
+								var fd *fontDecoder
+								if ref, ok := AsRef(fArr[0]); ok && ref.Num > 0 {
+									if cached := ci.fontCache[ref.Num]; cached != nil {
+										fd = cached
+									} else {
+										fd = ci.doc.getOrBuildFontDecoder(fArr[0])
+										ci.fontCache[ref.Num] = fd
+									}
+									gs.gsFontKey = ""
+								} else {
+									key := fmt.Sprintf("gs:%s:%d", gname, ci.formCount)
+									if cached := ci.inlineFontCache[key]; cached != nil {
+										fd = cached
+									} else {
+										fd = ci.doc.getOrBuildFontDecoder(fArr[0])
+										ci.inlineFontCache[key] = fd
+									}
+									gs.gsFontKey = key
 								}
 								curFont = fd
+								gs.curFont = fd
 								gs.fontName = ""
-								gs.gsFontKey = key
 								if sz, ok := AsFloat(ci.doc.Resolve(fArr[1])); ok {
 									gs.fontSize = sz
 								}
@@ -322,6 +332,7 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 						gs.fontName = fn
 						gs.gsFontKey = ""
 						curFont = ci.getFont(fontMap, fn)
+						gs.curFont = curFont
 					}
 					if sz, ok := AsFloat(operands[len(operands)-1]); ok {
 						gs.fontSize = sz
@@ -917,25 +928,28 @@ func (ci *contentInterpreter) subDict(res Dict, key Name) Dict {
 func (ci *contentInterpreter) getFont(fontMap Dict, name string) *fontDecoder {
 	if fontMap == nil {
 		key := "default:" + name
-		if fd, ok := ci.fontCache[key]; ok {
+		if fd, ok := ci.inlineFontCache[key]; ok {
 			return fd
 		}
-		fd := newFontDecoder(ci.doc, nil)
-		ci.fontCache[key] = fd
+		fd := ci.doc.getOrBuildFontDecoder(nil)
+		ci.inlineFontCache[key] = fd
 		return fd
 	}
 	obj := fontMap.Get(Name(name))
-	var key string
 	if ref, ok := AsRef(obj); ok && ref.Num > 0 {
-		key = fmt.Sprintf("ref:%d:%d", ref.Num, ref.Gen)
-	} else {
-		key = fmt.Sprintf("inline:%p:%s", fontMap, name)
-	}
-	if fd, ok := ci.fontCache[key]; ok {
+		if fd, ok := ci.fontCache[ref.Num]; ok {
+			return fd
+		}
+		fd := ci.doc.getOrBuildFontDecoder(obj)
+		ci.fontCache[ref.Num] = fd
 		return fd
 	}
-	fd := newFontDecoder(ci.doc, obj)
-	ci.fontCache[key] = fd
+	key := fmt.Sprintf("inline:%p:%s", fontMap, name)
+	if fd, ok := ci.inlineFontCache[key]; ok {
+		return fd
+	}
+	fd := ci.doc.getOrBuildFontDecoder(obj)
+	ci.inlineFontCache[key] = fd
 	return fd
 }
 

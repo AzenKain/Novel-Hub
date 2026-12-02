@@ -58,3 +58,9 @@ type PlainTextExtractor interface {
 type SpineMetadataExtractor interface {
 	ParseMetadataAndSpine(filePath string) (*BookMetadata, []ChapterData, error)
 }
+
+// BatchAssetExtractor is optionally implemented by parsers that can read multiple
+// embedded assets from a single file open / archive parse pass.
+type BatchAssetExtractor interface {
+	GetAssets(filePath string, assetPaths []string) (map[string][]byte, error)
+}

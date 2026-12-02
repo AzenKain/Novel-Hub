@@ -401,3 +401,252 @@ func TestDeckParity_Phase2_StrokeHSLChartODPBin(t *testing.T) {
 		t.Fatalf("expected officeTrapezoid wide-at-top path, got %q", trapPath)
 	}
 }
+
+func TestDeckParity_DegenerateLineConnectorsAndGrpFill(t *testing.T) {
+	raw := buildTestDeckZip(map[string]string{
+		"ppt/presentation.xml": `<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+  <p:sldSz cx="12192000" cy="6858000"/>
+</p:presentation>`,
+		"ppt/_rels/presentation.xml.rels": `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>
+</Relationships>`,
+		"ppt/theme/theme1.xml": `<?xml version="1.0" encoding="UTF-8"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <a:themeElements>
+    <a:clrScheme name="Default">
+      <a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="1F497D"/></a:dk2><a:lt2><a:srgbClr val="EEECE1"/></a:lt2>
+      <a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>
+      <a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4>
+      <a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6>
+      <a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink>
+    </a:clrScheme>
+    <a:fontScheme name="Office"><a:majorFont><a:latin typeface="Arial"/></a:majorFont><a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme>
+    <a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>
+  </a:themeElements>
+</a:theme>`,
+		"ppt/slides/slide1.xml": `<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:grpSpPr/>
+      <p:cxnSp>
+        <p:nvCxnSpPr><p:cNvPr id="2" name="HorizConn"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="1270000" y="1270000"/><a:ext cx="1270000" cy="1"/></a:xfrm>
+          <a:prstGeom prst="line"><a:avLst/></a:prstGeom>
+          <a:ln w="66675"><a:solidFill><a:srgbClr val="BFBFBF"/></a:solidFill></a:ln>
+        </p:spPr>
+      </p:cxnSp>
+      <p:cxnSp>
+        <p:nvCxnSpPr><p:cNvPr id="3" name="VertConn"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="2540000" y="1270000"/><a:ext cx="1" cy="762000"/></a:xfrm>
+          <a:prstGeom prst="line"><a:avLst/></a:prstGeom>
+          <a:ln w="66675"><a:solidFill><a:srgbClr val="BFBFBF"/></a:solidFill></a:ln>
+        </p:spPr>
+      </p:cxnSp>
+      <p:grpSp>
+        <p:nvGrpSpPr><p:cNvPr id="4" name="GearGroup"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+        <p:grpSpPr>
+          <a:xfrm><a:off x="3810000" y="1270000"/><a:ext cx="1270000" cy="1270000"/><a:chOff x="3810000" y="1270000"/><a:chExt cx="1270000" cy="1270000"/></a:xfrm>
+          <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>
+        </p:grpSpPr>
+        <p:sp>
+          <p:nvSpPr><p:cNvPr id="5" name="OuterGear"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+          <p:spPr>
+            <a:xfrm><a:off x="3810000" y="1270000"/><a:ext cx="1270000" cy="1270000"/></a:xfrm>
+            <a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>
+            <a:grpFill/>
+          </p:spPr>
+        </p:sp>
+        <p:grpSp>
+          <p:nvGrpSpPr><p:cNvPr id="6" name="InnerGearGroup"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+          <p:grpSpPr>
+            <a:xfrm><a:off x="4000000" y="1400000"/><a:ext cx="635000" cy="635000"/><a:chOff x="4000000" y="1400000"/><a:chExt cx="635000" cy="635000"/></a:xfrm>
+          </p:grpSpPr>
+          <p:sp>
+            <p:nvSpPr><p:cNvPr id="7" name="InnerRing"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+            <p:spPr>
+              <a:xfrm><a:off x="4000000" y="1400000"/><a:ext cx="635000" cy="635000"/></a:xfrm>
+              <a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>
+              <a:grpFill/>
+            </p:spPr>
+          </p:sp>
+        </p:grpSp>
+      </p:grpSp>
+    </p:spTree>
+  </p:cSld>
+</p:sld>`,
+	})
+
+	deck, err := ParsePPTXBytes(raw)
+	if err != nil {
+		t.Fatalf("ParsePPTXBytes failed: %v", err)
+	}
+	if len(deck.Slides) != 1 || len(deck.Slides[0].Elements) != 4 {
+		t.Fatalf("expected 1 slide with 4 elements, got %d elements", len(deck.Slides[0].Elements))
+	}
+
+	horiz := deck.Slides[0].Elements[0]
+	if horiz.ViewBoxW < 99 || horiz.ViewBoxH < 1 {
+		t.Fatalf("expected horizontal connector ViewBox >= 100x1, got %.4fx%.4f", horiz.ViewBoxW, horiz.ViewBoxH)
+	}
+	if horiz.SVGPath != "M 0 0 L 100.00 0.00" {
+		t.Fatalf("expected horizontal SVGPath 'M 0 0 L 100.00 0.00', got %q", horiz.SVGPath)
+	}
+
+	vert := deck.Slides[0].Elements[1]
+	if vert.ViewBoxW < 1 || vert.ViewBoxH < 59 {
+		t.Fatalf("expected vertical connector ViewBox >= 1x60, got %.4fx%.4f", vert.ViewBoxW, vert.ViewBoxH)
+	}
+	if vert.SVGPath != "M 0 0 L 0.00 60.00" {
+		t.Fatalf("expected vertical SVGPath 'M 0 0 L 0.00 60.00', got %q", vert.SVGPath)
+	}
+
+	outerGear := deck.Slides[0].Elements[2]
+	if outerGear.Fill == nil || outerGear.Fill.Kind != "solid" || outerGear.Fill.Color != "#FFFFFF" {
+		t.Fatalf("expected OuterGear to inherit group solidFill #FFFFFF, got %+v", outerGear.Fill)
+	}
+	innerRing := deck.Slides[0].Elements[3]
+	if innerRing.Fill == nil || innerRing.Fill.Kind != "solid" || innerRing.Fill.Color != "#FFFFFF" {
+		t.Fatalf("expected nested InnerRing to inherit parent group solidFill #FFFFFF, got %+v", innerRing.Fill)
+	}
+}
+
+func TestRealIndustry40PPTX_ViewBoxAndGrpFillIfPresent(t *testing.T) {
+	realPath := filepath.Join("..", "..", "data", "books", "01a23252-6304-7917-ac68-55e471c3d51d", "industry 4.0-Revolution-PowerPoint-Templates.pptx")
+	raw, err := os.ReadFile(realPath)
+	if err != nil {
+		t.Skipf("real sample PPTX not present: %v", err)
+	}
+	deck, err := ParsePPTXBytes(raw)
+	if err != nil {
+		t.Fatalf("ParsePPTXBytes real file failed: %v", err)
+	}
+	if len(deck.Slides) < 40 {
+		t.Fatalf("expected at least 40 slides, got %d", len(deck.Slides))
+	}
+
+	for _, slideNum := range []int{24, 40} {
+		sl := deck.Slides[slideNum-1]
+		for _, el := range sl.Elements {
+			if el.SVGPath != "" && (el.ViewBoxW < 1 || el.ViewBoxH < 1) {
+				t.Fatalf("slide %d element %q has sub-1px ViewBox (%.6fx%.6f) which causes stroke blow-up",
+					slideNum, el.Name, el.ViewBoxW, el.ViewBoxH)
+			}
+		}
+	}
+
+	// Verify Slide 24 Freeform gear shapes inherited solid #FFFFFF from Group 41
+	var foundGearWhite int
+	for _, el := range deck.Slides[23].Elements {
+		if (el.Name == "Freeform: Shape 42" || el.Name == "Freeform: Shape 43") &&
+			el.Fill != nil && el.Fill.Color == "#FFFFFF" {
+			foundGearWhite++
+		}
+	}
+	if foundGearWhite < 2 {
+		t.Fatalf("expected Freeform: Shape 42 & 43 on Slide 24 to inherit white grpFill, matched %d", foundGearWhite)
+	}
+
+	// Verify Slide 40 grouped icon shapes (Group 34, Group 37 -> Group 38/40, Group 47) inherited white #FFFFFF grpFill and no stroke
+	expectedWhiteS40 := map[string]bool{
+		"Freeform: Shape 35": false,
+		"Freeform: Shape 36": false,
+		"Freeform: Shape 39": false,
+		"Freeform: Shape 41": false,
+		"Freeform: Shape 42": false,
+		"Freeform: Shape 43": false,
+		"Freeform: Shape 44": false,
+		"Freeform: Shape 45": false,
+		"Freeform: Shape 48": false,
+		"Freeform: Shape 49": false,
+		"Freeform: Shape 50": false,
+		"Freeform: Shape 51": false,
+		"Freeform: Shape 52": false,
+	}
+	for _, el := range deck.Slides[39].Elements {
+		if _, wanted := expectedWhiteS40[el.Name]; wanted {
+			if el.Fill == nil || el.Fill.Color != "#FFFFFF" {
+				t.Fatalf("slide 40 %q fill = %+v, want solid #FFFFFF (grpFill)", el.Name, el.Fill)
+			}
+			if el.Stroke != nil {
+				t.Fatalf("slide 40 %q stroke = %+v, want nil (explicit noFill)", el.Name, el.Stroke)
+			}
+			expectedWhiteS40[el.Name] = true
+		}
+	}
+	for name, seen := range expectedWhiteS40 {
+		if !seen {
+			t.Fatalf("slide 40 missing expected element %q", name)
+		}
+	}
+
+	dto := deck.ToRenderDTO("/api/v1/reader/book-1/asset", "file-1")
+	if dto == nil || len(dto.Slides) < 40 {
+		t.Fatalf("expected ToRenderDTO with >= 40 slides")
+	}
+	dtoMatches := 0
+	for _, el := range dto.Slides[39].Elements {
+		if _, wanted := expectedWhiteS40[el.Name]; wanted || el.Name == "Freeform: Shape 46" {
+			if el.Fill == nil || el.Fill.Kind != "solid" || el.Fill.Color != "#FFFFFF" {
+				t.Fatalf("DTO slide 40 %q fill = %+v, want solid #FFFFFF", el.Name, el.Fill)
+			}
+			if el.Stroke != nil {
+				t.Fatalf("DTO slide 40 %q stroke = %+v, want nil", el.Name, el.Stroke)
+			}
+			dtoMatches++
+		}
+	}
+	if dtoMatches < len(expectedWhiteS40)+1 {
+		t.Fatalf("DTO slide 40 verified %d white icon elements, want %d", dtoMatches, len(expectedWhiteS40)+1)
+	}
+
+	// Verify Slide 36 world map inherited #D9D9D9 from Group 10 and doughnut charts capture ltDnDiag pattern
+	mapParts := map[string]bool{
+		"Freeform 8":  false,
+		"Freeform 9":  false,
+		"Freeform 10": false,
+		"Freeform 11": false,
+	}
+	doughnutPatCount := 0
+	for _, el := range dto.Slides[35].Elements {
+		if _, isMap := mapParts[el.Name]; isMap {
+			if el.Fill == nil || el.Fill.Kind != "solid" || el.Fill.Color != "#D9D9D9" {
+				t.Fatalf("slide 36 map %q fill = %+v, want solid #D9D9D9", el.Name, el.Fill)
+			}
+			mapParts[el.Name] = true
+		}
+		if el.Chart != nil && el.Chart.ChartType == "doughnut" && len(el.Chart.Series) > 0 {
+			pats := el.Chart.Series[0].PointPatterns
+			if len(pats) >= 2 && pats[1].Preset == "ltDnDiag" && pats[1].FgColor != "" && pats[1].BgColor != "" {
+				doughnutPatCount++
+			}
+		}
+	}
+	for name, seen := range mapParts {
+		if !seen {
+			t.Fatalf("slide 36 missing world map piece %q", name)
+		}
+	}
+	if doughnutPatCount != 4 {
+		t.Fatalf("slide 36 expected 4 doughnut charts with ltDnDiag pattern, got %d", doughnutPatCount)
+	}
+
+	renderDeck, err := ParseBytesForRender(raw, "industry 4.0.pptx")
+	if err != nil {
+		t.Fatalf("ParseBytesForRender failed: %v", err)
+	}
+	if len(renderDeck.Assets) != 0 {
+		t.Fatalf("ParseBytesForRender should skip eager binary asset extraction, got %d assets", len(renderDeck.Assets))
+	}
+	if len(renderDeck.Slides) != len(deck.Slides) || len(renderDeck.Slides[39].Elements) != len(deck.Slides[39].Elements) {
+		t.Fatalf("ParseBytesForRender slide count/elements mismatch: got %d slides vs %d", len(renderDeck.Slides), len(deck.Slides))
+	}
+}

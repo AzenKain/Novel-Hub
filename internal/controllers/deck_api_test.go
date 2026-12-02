@@ -76,7 +76,7 @@ func TestReaderControllerGetDeck(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("status = %d, want 200", resp.StatusCode)
 		}
-		if cc := resp.Header.Get(fiber.HeaderCacheControl); cc != "private, max-age=3600" {
+		if cc := resp.Header.Get(fiber.HeaderCacheControl); cc != "private, no-cache" {
 			t.Fatalf("Cache-Control = %q", cc)
 		}
 		rawBody, err := io.ReadAll(resp.Body)

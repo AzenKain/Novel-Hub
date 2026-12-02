@@ -12,6 +12,16 @@ func resolveChartReferences(wb *Workbook) {
 	if wb == nil || len(wb.Sheets) == 0 {
 		return
 	}
+	hasCharts := false
+	for si := range wb.Sheets {
+		if len(wb.Sheets[si].Charts) > 0 {
+			hasCharts = true
+			break
+		}
+	}
+	if !hasCharts {
+		return
+	}
 
 	sheetByLC := make(map[string]int, len(wb.Sheets))
 	cellMaps := make([]map[[2]int]*Cell, len(wb.Sheets))
@@ -223,12 +233,22 @@ func applyConditionalFormatting(wb *Workbook) {
 			return sh.cfRules[i].Priority < sh.cfRules[j].Priority
 		})
 
-		cellMap := make(map[[2]int]*Cell, len(sh.Rows)*4)
+		cellMap := make(map[[2]int]*Cell)
+		rowsSorted := true
 		for ri := range sh.Rows {
-			r := &sh.Rows[ri]
-			for ci := range r.Cells {
-				c := &r.Cells[ci]
-				cellMap[[2]int{r.Index, c.Col}] = c
+			if ri > 0 && sh.Rows[ri].Index <= sh.Rows[ri-1].Index {
+				rowsSorted = false
+				break
+			}
+		}
+		if !rowsSorted {
+			cellMap = make(map[[2]int]*Cell, len(sh.Rows)*4)
+			for ri := range sh.Rows {
+				r := &sh.Rows[ri]
+				for ci := range r.Cells {
+					c := &r.Cells[ci]
+					cellMap[[2]int{r.Index, c.Col}] = c
+				}
 			}
 		}
 
@@ -260,18 +280,39 @@ func applyConditionalFormatting(wb *Workbook) {
 			var targetCells []*Cell
 			var sortedVals []float64
 			for _, rng := range ranges {
-				for rr := rng.StartRow; rr <= rng.EndRow; rr++ {
-					for cc := rng.StartCol; cc <= rng.EndCol; cc++ {
-						c := cellMap[[2]int{rr, cc}]
-						if c == nil {
-							continue
+				if rowsSorted {
+					riStart := sort.Search(len(sh.Rows), func(i int) bool {
+						return sh.Rows[i].Index >= rng.StartRow
+					})
+					for ri := riStart; ri < len(sh.Rows) && sh.Rows[ri].Index <= rng.EndRow; ri++ {
+						r := &sh.Rows[ri]
+						for ci := range r.Cells {
+							c := &r.Cells[ci]
+							if c.Col < rng.StartCol || c.Col > rng.EndCol {
+								continue
+							}
+							allCells = append(allCells, c)
+							if (c.Type != CellNumber && c.Type != CellDate) || !isFiniteFloat(c.Num) {
+								continue
+							}
+							targetCells = append(targetCells, c)
+							sortedVals = append(sortedVals, c.Num)
 						}
-						allCells = append(allCells, c)
-						if (c.Type != CellNumber && c.Type != CellDate) || !isFiniteFloat(c.Num) {
-							continue
+					}
+				} else {
+					for rr := rng.StartRow; rr <= rng.EndRow; rr++ {
+						for cc := rng.StartCol; cc <= rng.EndCol; cc++ {
+							c := cellMap[[2]int{rr, cc}]
+							if c == nil {
+								continue
+							}
+							allCells = append(allCells, c)
+							if (c.Type != CellNumber && c.Type != CellDate) || !isFiniteFloat(c.Num) {
+								continue
+							}
+							targetCells = append(targetCells, c)
+							sortedVals = append(sortedVals, c.Num)
 						}
-						targetCells = append(targetCells, c)
-						sortedVals = append(sortedVals, c.Num)
 					}
 				}
 			}

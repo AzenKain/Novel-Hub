@@ -351,40 +351,50 @@ func LettersToCol(s string) (int, bool) {
 // ParseCellRef parses an A1 reference (with optional $ anchors) into 0-based (row, col).
 func ParseCellRef(ref string) (row int, col int, ok bool) {
 	ref = strings.TrimSpace(ref)
-	if ref == "" {
+	n := len(ref)
+	if n < 2 {
 		return 0, 0, false
 	}
-	var letters strings.Builder
-	var digits strings.Builder
+	colAcc := 0
+	colLen := 0
+	rowAcc := 0
+	rowLen := 0
 	seenDigit := false
-	for i := 0; i < len(ref); i++ {
+	for i := 0; i < n; i++ {
 		ch := ref[i]
 		if ch == '$' {
 			continue
 		}
 		if !seenDigit && ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
-			letters.WriteByte(ch)
+			if ch >= 'a' {
+				ch -= 'a' - 'A'
+			}
+			colLen++
+			if colLen > 4 {
+				return 0, 0, false
+			}
+			colAcc = colAcc*26 + int(ch-'A'+1)
 			continue
 		}
 		if ch >= '0' && ch <= '9' {
 			seenDigit = true
-			digits.WriteByte(ch)
+			rowLen++
+			if rowAcc > MaxRows {
+				return 0, 0, false
+			}
+			rowAcc = rowAcc*10 + int(ch-'0')
 			continue
 		}
 		return 0, 0, false
 	}
-	if letters.Len() == 0 || digits.Len() == 0 {
+	if colLen == 0 || rowLen == 0 {
 		return 0, 0, false
 	}
-	c, okCol := LettersToCol(letters.String())
-	if !okCol {
+	col = colAcc - 1
+	if col < 0 || col >= MaxCols || rowAcc <= 0 || rowAcc > MaxRows {
 		return 0, 0, false
 	}
-	r, err := strconv.Atoi(digits.String())
-	if err != nil || r <= 0 || r > MaxRows {
-		return 0, 0, false
-	}
-	return r - 1, c, true
+	return rowAcc - 1, col, true
 }
 
 // ParseRangeRef parses "A1:C5" or single cell "A1" into 0-based inclusive bounds.

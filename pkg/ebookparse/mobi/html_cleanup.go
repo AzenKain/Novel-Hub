@@ -168,21 +168,21 @@ func htmlDocumentToReaderHTMLWithResources(value string, flows map[int]string, a
 	value = scriptBlockRegex.ReplaceAllString(value, "")
 	value = headBlockRegex.ReplaceAllString(value, "")
 
-	matches := bodyContentRegex.FindAllStringSubmatch(value, -1)
+	matches := bodyContentRegex.FindAllStringSubmatchIndex(value, 2)
 	if len(matches) == 1 {
+		bodyInner := value[matches[0][2]:matches[0][3]]
 		// Single HTML document with substantive body content: use body directly.
-		if readableHTMLTextLength(matches[0][1]) >= 32 || mobiSectionHasImage(matches[0][1]) {
+		if readableHTMLTextLength(bodyInner) >= 32 || mobiSectionHasImage(bodyInner) {
 			// Also retain any trailing fragment content immediately after </body></html> if non-empty.
-			bodyEnd := bodyContentRegex.FindStringIndex(value)
-			if len(bodyEnd) == 2 {
-				trailing := htmlFragmentsToReaderHTML(value[bodyEnd[1]:])
+			if matches[0][1] < len(value) {
+				trailing := htmlFragmentsToReaderHTML(value[matches[0][1]:])
 				if readableHTMLTextLength(trailing) >= 32 || mobiSectionHasImage(trailing) {
-					value = matches[0][1] + "\n" + trailing
+					value = bodyInner + "\n" + trailing
 				} else {
-					value = matches[0][1]
+					value = bodyInner
 				}
 			} else {
-				value = matches[0][1]
+				value = bodyInner
 			}
 		} else {
 			value = htmlFragmentsToReaderHTML(value)

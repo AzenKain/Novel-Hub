@@ -28,7 +28,7 @@ type pptxPlaceholderTpl struct {
 	FlipV       bool
 	HasFlipV    bool
 	PrstGeom    string
-	CustGeomRaw []byte
+	CustGeomAst *custGeomAst
 	Avs         map[string]float64
 	Fill        *Fill
 	Stroke      *Stroke
@@ -430,7 +430,8 @@ func parseFillElement(dec *xml.Decoder, start xml.StartElement, phClr string, th
 		}
 		return fill
 	case "pattFill":
-		var fg string
+		prst := xAttr(start.Attr, "prst")
+		var fg, bg string
 		var op float64 = 1
 		depth := 1
 		for depth > 0 {
@@ -440,17 +441,30 @@ func parseFillElement(dec *xml.Decoder, start xml.StartElement, phClr string, th
 			}
 			switch t := tok.(type) {
 			case xml.StartElement:
-				if t.Name.Local == "fgClr" {
+				switch t.Name.Local {
+				case "fgClr":
 					fg, op = parseColorContainer(dec, "fgClr", phClr, theme, clrMap)
-				} else {
+				case "bgClr":
+					bg, _ = parseColorContainer(dec, "bgClr", phClr, theme, clrMap)
+				default:
 					depth++
 				}
 			case xml.EndElement:
 				depth--
 			}
 		}
-		if fg != "" {
-			return &Fill{Kind: "solid", Color: fg, Opacity: op}
+		primary := fg
+		if primary == "" {
+			primary = bg
+		}
+		if primary != "" || prst != "" {
+			return &Fill{
+				Kind:           "solid",
+				Color:          primary,
+				PatternPreset:  prst,
+				PatternBgColor: bg,
+				Opacity:        op,
+			}
 		}
 		return nil
 	default:
@@ -1418,189 +1432,61 @@ func resolveLevelCascade(lvl int, styles ...*TextListStyle) *TextLevelProps {
 	return cur
 }
 
-func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	if w <= 0 {
-		w = 1
-	}
-	if h <= 0 {
-		h = 1
-	}
-	emuW := w * emuPerPoint
-	emuH := h * emuPerPoint
+type custGuideDef struct {
+	name string
+	fmla string
+}
 
-	type custGuideDef struct {
-		name string
-		fmla string
-	}
-	var guideDefs []custGuideDef
+type custCmdKind uint8
 
-	buildGuides := func(gw, gh float64) map[string]float64 {
-		ss := math.Min(gw, gh)
-		ls := math.Max(gw, gh)
-		guides := map[string]float64{
-			"w": gw, "h": gh,
-			"wd2": gw / 2, "hd2": gh / 2,
-			"wd3": gw / 3, "hd3": gh / 3,
-			"wd4": gw / 4, "hd4": gh / 4,
-			"wd5": gw / 5, "hd5": gh / 5,
-			"wd6": gw / 6, "hd6": gh / 6,
-			"wd8": gw / 8, "hd8": gh / 8,
-			"wd10": gw / 10, "hd10": gh / 10,
-			"wd12": gw / 12, "hd12": gh / 12,
-			"l": 0, "t": 0, "r": gw, "b": gh,
-			"hc": gw / 2, "vc": gh / 2,
-			"ss": ss, "ls": ls,
-			"wd32": gw / 32, "hd32": gh / 32,
-			"ssd2": ss / 2, "ssd4": ss / 4, "ssd6": ss / 6, "ssd8": ss / 8, "ssd16": ss / 16, "ssd32": ss / 32,
-			"cd": 21600000, "cd2": 10800000, "cd4": 5400000, "cd8": 2700000, "3cd4": 16200000, "3cd8": 8100000, "5cd8": 13500000, "7cd8": 18900000,
-		}
-		resolveLocal := func(s string) float64 {
-			s = strings.TrimSpace(s)
-			if s == "" {
-				return 0
-			}
-			if v, err := strconv.ParseFloat(s, 64); err == nil {
-				return v
-			}
-			if v, ok := guides[s]; ok {
-				return v
-			}
-			return 0
-		}
-		evalFmla := func(fmla string) float64 {
-			parts := strings.Fields(fmla)
-			if len(parts) == 0 {
-				return 0
-			}
-			arg := func(i int) float64 {
-				if i < len(parts) {
-					return resolveLocal(parts[i])
-				}
-				return 0
-			}
-			switch parts[0] {
-			case "val":
-				return arg(1)
-			case "*/":
-				den := arg(3)
-				if den == 0 {
-					return 0
-				}
-				return arg(1) * arg(2) / den
-			case "+-":
-				return arg(1) + arg(2) - arg(3)
-			case "+/":
-				den := arg(3)
-				if den == 0 {
-					return 0
-				}
-				return (arg(1) + arg(2)) / den
-			case "?:":
-				if arg(1) > 0 {
-					return arg(2)
-				}
-				return arg(3)
-			case "min":
-				return math.Min(arg(1), arg(2))
-			case "max":
-				return math.Max(arg(1), arg(2))
-			case "abs":
-				return math.Abs(arg(1))
-			case "sqrt":
-				return math.Sqrt(math.Max(0, arg(1)))
-			case "mod":
-				x, y, z := arg(1), arg(2), arg(3)
-				return math.Sqrt(x*x + y*y + z*z)
-			case "at2":
-				return math.Atan2(arg(2), arg(1)) * 180.0 / math.Pi * 60000.0
-			case "cat2":
-				return arg(1) * math.Cos(math.Atan2(arg(3), arg(2)))
-			case "sat2":
-				return arg(1) * math.Sin(math.Atan2(arg(3), arg(2)))
-			case "sin":
-				return arg(1) * math.Sin(arg(2)*math.Pi/(60000.0*180.0))
-			case "cos":
-				return arg(1) * math.Cos(arg(2)*math.Pi/(60000.0*180.0))
-			case "tan":
-				return arg(1) * math.Tan(arg(2)*math.Pi/(60000.0*180.0))
-			case "pin":
-				x, y, z := arg(1), arg(2), arg(3)
-				if y < x {
-					return x
-				}
-				if y > z {
-					return z
-				}
-				return y
-			default:
-				return 0
-			}
-		}
-		for _, gd := range guideDefs {
-			if len(guides) < 10_000 {
-				guides[gd.name] = evalFmla(gd.fmla)
-			}
-		}
-		return guides
-	}
+const (
+	custCmdMove custCmdKind = iota
+	custCmdLine
+	custCmdCubic
+	custCmdQuad
+	custCmdArc
+	custCmdClose
+)
 
-	type spaceKey struct {
-		w, h float64
-	}
-	spaceCache := make(map[spaceKey]map[string]float64)
-	getSpaceGuides := func(gw, gh float64) map[string]float64 {
-		k := spaceKey{w: gw, h: gh}
-		if g, ok := spaceCache[k]; ok {
-			return g
-		}
-		g := buildGuides(gw, gh)
-		if len(spaceCache) < 16 {
-			spaceCache[k] = g
-		}
-		return g
-	}
+type custArg struct {
+	val   float64
+	sym   string
+	isNum bool
+}
 
-	activeGuides := getSpaceGuides(emuW, emuH)
-	resolveArg := func(s string) float64 {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return 0
-		}
-		if v, err := strconv.ParseFloat(s, 64); err == nil {
-			return v
-		}
-		if v, ok := activeGuides[s]; ok {
-			return v
-		}
-		return 0
+func parseCustArg(s string) custArg {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return custArg{isNum: true}
 	}
+	if v, err := strconv.ParseFloat(s, 64); err == nil {
+		return custArg{val: v, isNum: true}
+	}
+	return custArg{sym: s}
+}
 
-	var paths []string
-	var curPath strings.Builder
-	pw, ph := emuW, emuH
+type custCmd struct {
+	kind custCmdKind
+	args [6]custArg
+}
 
-	scaleX := func(raw float64) float64 {
-		if pw > 0 {
-			return raw * (w / pw)
-		}
-		return raw
-	}
-	scaleY := func(raw float64) float64 {
-		if ph > 0 {
-			return raw * (h / ph)
-		}
-		return raw
-	}
-	readPt := func(attrs []xml.Attr) (float64, float64) {
-		return scaleX(resolveArg(xAttr(attrs, "x"))), scaleY(resolveArg(xAttr(attrs, "y")))
-	}
+type custPathAst struct {
+	pw, ph   float64
+	hasSpace bool
+	cmds     []custCmd
+}
 
-	var curX, curY, subX, subY float64
-	dec := xml.NewDecoder(bytes.NewReader(raw))
-	for {
+type custGeomAst struct {
+	guides   []custGuideDef
+	paths    []custPathAst
+	needsSym bool
+}
+
+func parseCustGeomAst(dec *xml.Decoder) *custGeomAst {
+	ast := &custGeomAst{}
+	var curPath *custPathAst
+	depth := 1
+	for depth > 0 {
 		tok, err := dec.Token()
 		if err != nil {
 			break
@@ -1612,28 +1498,65 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 				nm := xAttr(t.Attr, "name")
 				fmla := xAttr(t.Attr, "fmla")
 				if nm != "" && fmla != "" {
-					guideDefs = append(guideDefs, custGuideDef{name: nm, fmla: fmla})
-					spaceCache = make(map[spaceKey]map[string]float64)
+					ast.guides = append(ast.guides, custGuideDef{name: nm, fmla: fmla})
 				}
+				depth++
 			case "path":
-				curPath.Reset()
-				curX, curY, subX, subY = 0, 0, 0, 0
-				pw, ph = emuW, emuH
-				hasSpace := false
+				p := custPathAst{}
 				if vw, ok := xAttrInt(t.Attr, "w"); ok && vw > 0 {
-					pw = float64(vw)
-					hasSpace = true
+					p.pw = float64(vw)
+					p.hasSpace = true
 				}
 				if vh, ok := xAttrInt(t.Attr, "h"); ok && vh > 0 {
-					ph = float64(vh)
-					hasSpace = true
+					p.ph = float64(vh)
+					p.hasSpace = true
 				}
-				if hasSpace {
-					activeGuides = getSpaceGuides(pw, ph)
-				} else {
-					activeGuides = getSpaceGuides(emuW, emuH)
+				ast.paths = append(ast.paths, p)
+				curPath = &ast.paths[len(ast.paths)-1]
+				depth++
+			case "moveTo", "lnTo":
+				kind := custCmdMove
+				if t.Name.Local == "lnTo" {
+					kind = custCmdLine
 				}
-			case "moveTo":
+				pDepth := 1
+				var cmd custCmd
+				cmd.kind = kind
+				hasPt := false
+				for pDepth > 0 {
+					ptTok, pErr := dec.Token()
+					if pErr != nil {
+						break
+					}
+					switch pt := ptTok.(type) {
+					case xml.StartElement:
+						if pt.Name.Local == "pt" && !hasPt {
+							cmd.args[0] = parseCustArg(xAttr(pt.Attr, "x"))
+							cmd.args[1] = parseCustArg(xAttr(pt.Attr, "y"))
+							if !cmd.args[0].isNum || !cmd.args[1].isNum {
+								ast.needsSym = true
+							}
+							hasPt = true
+						}
+						pDepth++
+					case xml.EndElement:
+						pDepth--
+					}
+				}
+				if hasPt && curPath != nil {
+					curPath.cmds = append(curPath.cmds, cmd)
+				}
+			case "cubicBezTo", "quadBezTo":
+				isCubic := t.Name.Local == "cubicBezTo"
+				wantPts := 2
+				kind := custCmdQuad
+				if isCubic {
+					wantPts = 3
+					kind = custCmdCubic
+				}
+				var cmd custCmd
+				cmd.kind = kind
+				ptCount := 0
 				pDepth := 1
 				for pDepth > 0 {
 					ptTok, pErr := dec.Token()
@@ -1642,91 +1565,284 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 					}
 					switch pt := ptTok.(type) {
 					case xml.StartElement:
-						if pt.Name.Local == "pt" {
-							x, y := readPt(pt.Attr)
-							curX, curY = x, y
-							subX, subY = x, y
-							curPath.WriteString(fmt.Sprintf("M %.2f %.2f ", x, y))
+						if pt.Name.Local == "pt" && ptCount < 3 {
+							ax := parseCustArg(xAttr(pt.Attr, "x"))
+							ay := parseCustArg(xAttr(pt.Attr, "y"))
+							if !ax.isNum || !ay.isNum {
+								ast.needsSym = true
+							}
+							cmd.args[ptCount*2] = ax
+							cmd.args[ptCount*2+1] = ay
+							ptCount++
 						}
 						pDepth++
 					case xml.EndElement:
 						pDepth--
 					}
 				}
-			case "lnTo":
-				pDepth := 1
-				for pDepth > 0 {
-					ptTok, pErr := dec.Token()
-					if pErr != nil {
-						break
-					}
-					switch pt := ptTok.(type) {
-					case xml.StartElement:
-						if pt.Name.Local == "pt" {
-							x, y := readPt(pt.Attr)
-							curX, curY = x, y
-							curPath.WriteString(fmt.Sprintf("L %.2f %.2f ", x, y))
-						}
-						pDepth++
-					case xml.EndElement:
-						pDepth--
-					}
-				}
-			case "cubicBezTo":
-				var coords []float64
-				pDepth := 1
-				for pDepth > 0 {
-					ptTok, pErr := dec.Token()
-					if pErr != nil {
-						break
-					}
-					switch pt := ptTok.(type) {
-					case xml.StartElement:
-						if pt.Name.Local == "pt" {
-							x, y := readPt(pt.Attr)
-							coords = append(coords, x, y)
-						}
-						pDepth++
-					case xml.EndElement:
-						pDepth--
-					}
-				}
-				if len(coords) == 6 {
-					curX, curY = coords[4], coords[5]
-					curPath.WriteString(fmt.Sprintf("C %.2f %.2f %.2f %.2f %.2f %.2f ", coords[0], coords[1], coords[2], coords[3], coords[4], coords[5]))
-				}
-			case "quadBezTo":
-				var coords []float64
-				pDepth := 1
-				for pDepth > 0 {
-					ptTok, pErr := dec.Token()
-					if pErr != nil {
-						break
-					}
-					switch pt := ptTok.(type) {
-					case xml.StartElement:
-						if pt.Name.Local == "pt" {
-							x, y := readPt(pt.Attr)
-							coords = append(coords, x, y)
-						}
-						pDepth++
-					case xml.EndElement:
-						pDepth--
-					}
-				}
-				if len(coords) == 4 {
-					curX, curY = coords[2], coords[3]
-					curPath.WriteString(fmt.Sprintf("Q %.2f %.2f %.2f %.2f ", coords[0], coords[1], coords[2], coords[3]))
+				if ptCount == wantPts && curPath != nil {
+					curPath.cmds = append(curPath.cmds, cmd)
 				}
 			case "arcTo":
-				wr := resolveArg(xAttr(t.Attr, "wR"))
-				hr := resolveArg(xAttr(t.Attr, "hR"))
-				rx := scaleX(wr)
-				ry := scaleY(hr)
-				stAng := resolveArg(xAttr(t.Attr, "stAng")) / 60000.0 * math.Pi / 180.0
-				swAng := resolveArg(xAttr(t.Attr, "swAng")) / 60000.0 * math.Pi / 180.0
+				var cmd custCmd
+				cmd.kind = custCmdArc
+				cmd.args[0] = parseCustArg(xAttr(t.Attr, "wR"))
+				cmd.args[1] = parseCustArg(xAttr(t.Attr, "hR"))
+				cmd.args[2] = parseCustArg(xAttr(t.Attr, "stAng"))
+				cmd.args[3] = parseCustArg(xAttr(t.Attr, "swAng"))
+				for i := 0; i < 4; i++ {
+					if !cmd.args[i].isNum {
+						ast.needsSym = true
+					}
+				}
+				if curPath != nil {
+					curPath.cmds = append(curPath.cmds, cmd)
+				}
+				skipXMLElement(dec)
+			case "close":
+				if curPath != nil {
+					curPath.cmds = append(curPath.cmds, custCmd{kind: custCmdClose})
+				}
+				skipXMLElement(dec)
+			default:
+				depth++
+			}
+		case xml.EndElement:
+			if t.Name.Local == "path" {
+				curPath = nil
+			}
+			depth--
+		}
+	}
+	return ast
+}
+
+func appendSVGCoord(buf []byte, prefix string, vals ...float64) []byte {
+	buf = append(buf, prefix...)
+	for _, v := range vals {
+		buf = append(buf, ' ')
+		buf = strconv.AppendFloat(buf, v, 'f', 2, 64)
+	}
+	return append(buf, ' ')
+}
+
+func evalCustGeomAst(ast *custGeomAst, w, h float64) string {
+	if ast == nil || len(ast.paths) == 0 {
+		return ""
+	}
+	if w <= 0 {
+		w = 1
+	}
+	if h <= 0 {
+		h = 1
+	}
+	emuW := w * emuPerPoint
+	emuH := h * emuPerPoint
+
+	type spaceKey struct {
+		w, h float64
+	}
+	var spaceCache map[spaceKey]map[string]float64
+	var getSpaceGuides func(gw, gh float64) map[string]float64
+
+	if ast.needsSym {
+		guideDefs := ast.guides
+		buildGuides := func(gw, gh float64) map[string]float64 {
+			ss := math.Min(gw, gh)
+			ls := math.Max(gw, gh)
+			guides := map[string]float64{
+				"w": gw, "h": gh,
+				"wd2": gw / 2, "hd2": gh / 2,
+				"wd3": gw / 3, "hd3": gh / 3,
+				"wd4": gw / 4, "hd4": gh / 4,
+				"wd5": gw / 5, "hd5": gh / 5,
+				"wd6": gw / 6, "hd6": gh / 6,
+				"wd8": gw / 8, "hd8": gh / 8,
+				"wd10": gw / 10, "hd10": gh / 10,
+				"wd12": gw / 12, "hd12": gh / 12,
+				"l": 0, "t": 0, "r": gw, "b": gh,
+				"hc": gw / 2, "vc": gh / 2,
+				"ss": ss, "ls": ls,
+				"wd32": gw / 32, "hd32": gh / 32,
+				"ssd2": ss / 2, "ssd4": ss / 4, "ssd6": ss / 6, "ssd8": ss / 8, "ssd16": ss / 16, "ssd32": ss / 32,
+				"cd": 21600000, "cd2": 10800000, "cd4": 5400000, "cd8": 2700000, "3cd4": 16200000, "3cd8": 8100000, "5cd8": 13500000, "7cd8": 18900000,
+			}
+			resolveLocal := func(s string) float64 {
+				s = strings.TrimSpace(s)
+				if s == "" {
+					return 0
+				}
+				if v, err := strconv.ParseFloat(s, 64); err == nil {
+					return v
+				}
+				if v, ok := guides[s]; ok {
+					return v
+				}
+				return 0
+			}
+			evalFmla := func(fmla string) float64 {
+				parts := strings.Fields(fmla)
+				if len(parts) == 0 {
+					return 0
+				}
+				arg := func(i int) float64 {
+					if i < len(parts) {
+						return resolveLocal(parts[i])
+					}
+					return 0
+				}
+				switch parts[0] {
+				case "val":
+					return arg(1)
+				case "*/":
+					den := arg(3)
+					if den == 0 {
+						return 0
+					}
+					return arg(1) * arg(2) / den
+				case "+-":
+					return arg(1) + arg(2) - arg(3)
+				case "+/":
+					den := arg(3)
+					if den == 0 {
+						return 0
+					}
+					return (arg(1) + arg(2)) / den
+				case "?:":
+					if arg(1) > 0 {
+						return arg(2)
+					}
+					return arg(3)
+				case "min":
+					return math.Min(arg(1), arg(2))
+				case "max":
+					return math.Max(arg(1), arg(2))
+				case "abs":
+					return math.Abs(arg(1))
+				case "sqrt":
+					return math.Sqrt(math.Max(0, arg(1)))
+				case "mod":
+					x, y, z := arg(1), arg(2), arg(3)
+					return math.Sqrt(x*x + y*y + z*z)
+				case "at2":
+					return math.Atan2(arg(2), arg(1)) * 180.0 / math.Pi * 60000.0
+				case "cat2":
+					return arg(1) * math.Cos(math.Atan2(arg(3), arg(2)))
+				case "sat2":
+					return arg(1) * math.Sin(math.Atan2(arg(3), arg(2)))
+				case "sin":
+					return arg(1) * math.Sin(arg(2)*math.Pi/(60000.0*180.0))
+				case "cos":
+					return arg(1) * math.Cos(arg(2)*math.Pi/(60000.0*180.0))
+				case "tan":
+					return arg(1) * math.Tan(arg(2)*math.Pi/(60000.0*180.0))
+				case "pin":
+					x, y, z := arg(1), arg(2), arg(3)
+					if y < x {
+						return x
+					}
+					if y > z {
+						return z
+					}
+					return y
+				default:
+					return 0
+				}
+			}
+			for _, gd := range guideDefs {
+				if len(guides) < 10_000 {
+					guides[gd.name] = evalFmla(gd.fmla)
+				}
+			}
+			return guides
+		}
+		spaceCache = make(map[spaceKey]map[string]float64)
+		getSpaceGuides = func(gw, gh float64) map[string]float64 {
+			k := spaceKey{w: gw, h: gh}
+			if g, ok := spaceCache[k]; ok {
+				return g
+			}
+			g := buildGuides(gw, gh)
+			if len(spaceCache) < 16 {
+				spaceCache[k] = g
+			}
+			return g
+		}
+	}
+
+	estBytes := 0
+	for i := range ast.paths {
+		estBytes += len(ast.paths[i].cmds) * 20
+	}
+	buf := make([]byte, 0, estBytes)
+
+	for i := range ast.paths {
+		p := &ast.paths[i]
+		if len(p.cmds) == 0 {
+			continue
+		}
+		pw, ph := emuW, emuH
+		if p.hasSpace {
+			if p.pw > 0 {
+				pw = p.pw
+			}
+			if p.ph > 0 {
+				ph = p.ph
+			}
+		}
+		var activeGuides map[string]float64
+		if ast.needsSym {
+			activeGuides = getSpaceGuides(pw, ph)
+		}
+		resolveArg := func(a custArg) float64 {
+			if a.isNum {
+				return a.val
+			}
+			if activeGuides != nil {
+				return activeGuides[a.sym]
+			}
+			return 0
+		}
+		sx := w / pw
+		sy := h / ph
+		if pw <= 0 {
+			sx = 1
+		}
+		if ph <= 0 {
+			sy = 1
+		}
+
+		var curX, curY, subX, subY float64
+		for _, cmd := range p.cmds {
+			switch cmd.kind {
+			case custCmdMove:
+				x, y := resolveArg(cmd.args[0])*sx, resolveArg(cmd.args[1])*sy
+				curX, curY = x, y
+				subX, subY = x, y
+				buf = appendSVGCoord(buf, "M", x, y)
+			case custCmdLine:
+				x, y := resolveArg(cmd.args[0])*sx, resolveArg(cmd.args[1])*sy
+				curX, curY = x, y
+				buf = appendSVGCoord(buf, "L", x, y)
+			case custCmdCubic:
+				x1, y1 := resolveArg(cmd.args[0])*sx, resolveArg(cmd.args[1])*sy
+				x2, y2 := resolveArg(cmd.args[2])*sx, resolveArg(cmd.args[3])*sy
+				x3, y3 := resolveArg(cmd.args[4])*sx, resolveArg(cmd.args[5])*sy
+				curX, curY = x3, y3
+				buf = appendSVGCoord(buf, "C", x1, y1, x2, y2, x3, y3)
+			case custCmdQuad:
+				x1, y1 := resolveArg(cmd.args[0])*sx, resolveArg(cmd.args[1])*sy
+				x2, y2 := resolveArg(cmd.args[2])*sx, resolveArg(cmd.args[3])*sy
+				curX, curY = x2, y2
+				buf = appendSVGCoord(buf, "Q", x1, y1, x2, y2)
+			case custCmdArc:
+				wr := resolveArg(cmd.args[0])
+				hr := resolveArg(cmd.args[1])
+				rx := wr * sx
+				ry := hr * sy
+				stAng := resolveArg(cmd.args[2]) / 60000.0 * math.Pi / 180.0
+				swAng := resolveArg(cmd.args[3]) / 60000.0 * math.Pi / 180.0
 				if rx > 0 && ry > 0 && swAng != 0 {
-					// ECMA-376 §20.1.9.3: convert visual angle onto ellipse parametric angle atan2(wR*sin, hR*cos).
 					ellipParam := func(ang float64) float64 {
 						return math.Atan2(wr*math.Sin(ang), hr*math.Cos(ang))
 					}
@@ -1761,7 +1877,27 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 						midY := cy + ry*math.Sin(tMid)
 						endX := cx + rx*math.Cos(t1)
 						endY := cy + ry*math.Sin(t1)
-						curPath.WriteString(fmt.Sprintf("A %.2f %.2f 0 1 %d %.2f %.2f A %.2f %.2f 0 1 %d %.2f %.2f ", rx, ry, sweep, midX, midY, rx, ry, sweep, endX, endY))
+						buf = append(buf, "A "...)
+						buf = strconv.AppendFloat(buf, rx, 'f', 2, 64)
+						buf = append(buf, ' ')
+						buf = strconv.AppendFloat(buf, ry, 'f', 2, 64)
+						buf = append(buf, " 0 1 "...)
+						buf = strconv.AppendInt(buf, int64(sweep), 10)
+						buf = append(buf, ' ')
+						buf = strconv.AppendFloat(buf, midX, 'f', 2, 64)
+						buf = append(buf, ' ')
+						buf = strconv.AppendFloat(buf, midY, 'f', 2, 64)
+						buf = append(buf, " A "...)
+						buf = strconv.AppendFloat(buf, rx, 'f', 2, 64)
+						buf = append(buf, ' ')
+						buf = strconv.AppendFloat(buf, ry, 'f', 2, 64)
+						buf = append(buf, " 0 1 "...)
+						buf = strconv.AppendInt(buf, int64(sweep), 10)
+						buf = append(buf, ' ')
+						buf = strconv.AppendFloat(buf, endX, 'f', 2, 64)
+						buf = append(buf, ' ')
+						buf = strconv.AppendFloat(buf, endY, 'f', 2, 64)
+						buf = append(buf, ' ')
 						curX, curY = endX, endY
 					} else {
 						endX := cx + rx*math.Cos(t1)
@@ -1770,45 +1906,47 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 						if math.Abs(t1-t0) > math.Pi {
 							largeArc = 1
 						}
-						curPath.WriteString(fmt.Sprintf("A %.2f %.2f 0 %d %d %.2f %.2f ", rx, ry, largeArc, sweep, endX, endY))
+						buf = append(buf, "A "...)
+						buf = strconv.AppendFloat(buf, rx, 'f', 2, 64)
+						buf = append(buf, ' ')
+						buf = strconv.AppendFloat(buf, ry, 'f', 2, 64)
+						buf = append(buf, " 0 "...)
+						buf = strconv.AppendInt(buf, int64(largeArc), 10)
+						buf = append(buf, ' ')
+						buf = strconv.AppendInt(buf, int64(sweep), 10)
+						buf = append(buf, ' ')
+						buf = strconv.AppendFloat(buf, endX, 'f', 2, 64)
+						buf = append(buf, ' ')
+						buf = strconv.AppendFloat(buf, endY, 'f', 2, 64)
+						buf = append(buf, ' ')
 						curX, curY = endX, endY
 					}
 				}
-				skipXMLElement(dec)
-			case "close":
-				curPath.WriteString("Z ")
+			case custCmdClose:
+				buf = append(buf, "Z "...)
 				curX, curY = subX, subY
-				skipXMLElement(dec)
-			}
-		case xml.EndElement:
-			if t.Name.Local == "path" {
-				if s := strings.TrimSpace(curPath.String()); s != "" {
-					paths = append(paths, s)
-				}
 			}
 		}
 	}
-	return strings.Join(paths, " ")
+	return string(bytes.TrimSpace(buf))
+}
+
+func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return ""
+		}
+		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "custGeom" {
+			return evalCustGeomAst(parseCustGeomAst(dec), w, h)
+		}
+	}
 }
 
 func parseCustGeomSVG(dec *xml.Decoder, w, h float64) string {
-	var buf bytes.Buffer
-	enc := xml.NewEncoder(&buf)
-	_ = enc.EncodeToken(xml.StartElement{Name: xml.Name{Local: "custGeom"}})
-	depth := 1
-	for depth > 0 {
-		tok, err := dec.Token()
-		if err != nil {
-			break
-		}
-		_ = enc.EncodeToken(tok)
-		switch tok.(type) {
-		case xml.StartElement:
-			depth++
-		case xml.EndElement:
-			depth--
-		}
-	}
-	_ = enc.Flush()
-	return parseCustGeomSVGBytes(buf.Bytes(), w, h)
+	return evalCustGeomAst(parseCustGeomAst(dec), w, h)
 }

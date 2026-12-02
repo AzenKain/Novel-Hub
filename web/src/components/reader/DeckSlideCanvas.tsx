@@ -216,7 +216,7 @@ const TextBodyView: React.FC<{ body: DeckTextBody; interactive: boolean }> = ({
 
   return (
     <div
-      className="w-full h-full flex flex-col overflow-hidden box-border"
+      className="w-full h-full flex flex-col overflow-visible box-border"
       style={{
         justifyContent,
         paddingLeft: `${(body.margin_left_pt ?? 4) * PT_TO_PX}px`,
@@ -263,6 +263,10 @@ const TextBodyView: React.FC<{ body: DeckTextBody; interactive: boolean }> = ({
           prevAutoLevel = null;
         }
         const marker = formatAutoBullet(p, autoNum);
+        const firstRunSz =
+          p.runs.find((r) => !r.break && r.font_size_pt && r.font_size_pt > 0)
+            ?.font_size_pt ?? 16;
+        const paraFontPx = firstRunSz * fontScale * PT_TO_PX;
 
         return (
           <div
@@ -280,10 +284,11 @@ const TextBodyView: React.FC<{ body: DeckTextBody; interactive: boolean }> = ({
               marginBottom: p.space_after_pt
                 ? `${p.space_after_pt * PT_TO_PX}px`
                 : undefined,
+              fontSize: `${paraFontPx}px`,
               lineHeight:
                 p.line_spacing_mult && p.line_spacing_mult > 0
                   ? p.line_spacing_mult
-                  : 1.25,
+                  : 1.15,
               display: marker ? "flex" : undefined,
               alignItems: marker ? "baseline" : undefined,
               gap: marker ? "0.38em" : undefined,
@@ -563,7 +568,7 @@ const DeckSlideCanvasInner: React.FC<DeckSlideCanvasProps> = ({
 
     if (el.kind === "chart" && el.chart) {
       return (
-        <div key={elKey} style={boxStyle} className="rounded p-1">
+        <div key={elKey} style={boxStyle}>
           <DeckChartSvg chart={el.chart} width={ew} height={eh} />
         </div>
       );
@@ -597,8 +602,8 @@ const DeckSlideCanvasInner: React.FC<DeckSlideCanvasProps> = ({
           : "none";
     const strokeW =
       el.stroke?.width_pt ?? (el.kind === "connector" ? 1.5 : 0);
-    const vbW = el.view_box_w || ew;
-    const vbH = el.view_box_h || eh;
+    const vbW = Math.max(1, el.view_box_w || ew);
+    const vbH = Math.max(1, el.view_box_h || eh);
     const vbScale = ew > 0 && vbW > 0 ? vbW / ew : 1;
     const scaledStrokeW = strokeW * vbScale;
     const linCoords = linearGradientCoords(el.fill?.angle_deg);
@@ -665,8 +670,9 @@ const DeckSlideCanvasInner: React.FC<DeckSlideCanvasProps> = ({
                 {el.stroke?.head_arrow && (
                   <marker
                     id={headMarkerId}
-                    markerWidth="8"
-                    markerHeight="8"
+                    viewBox="0 0 8 8"
+                    markerWidth="5"
+                    markerHeight="5"
                     refX={el.stroke.head_arrow === "oval" || el.stroke.head_arrow === "diamond" ? "4" : "2"}
                     refY="4"
                     orient="auto"
@@ -677,8 +683,9 @@ const DeckSlideCanvasInner: React.FC<DeckSlideCanvasProps> = ({
                 {el.stroke?.tail_arrow && (
                   <marker
                     id={tailMarkerId}
-                    markerWidth="8"
-                    markerHeight="8"
+                    viewBox="0 0 8 8"
+                    markerWidth="5"
+                    markerHeight="5"
                     refX={el.stroke.tail_arrow === "oval" || el.stroke.tail_arrow === "diamond" ? "4" : "6"}
                     refY="4"
                     orient="auto"
@@ -691,6 +698,7 @@ const DeckSlideCanvasInner: React.FC<DeckSlideCanvasProps> = ({
                 d={el.svg_path}
                 fill={el.kind === "connector" ? "none" : svgFill}
                 fillOpacity={fillOpacity}
+                fillRule={!el.preset_geom ? "evenodd" : undefined}
                 stroke={strokeColor}
                 strokeWidth={scaledStrokeW}
                 strokeDasharray={strokeDashArray(el.stroke?.dash, scaledStrokeW)}

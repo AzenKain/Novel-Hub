@@ -53,16 +53,16 @@ export const DeckToolbar: React.FC<DeckToolbarProps> = ({
   };
 
   return (
-    <div className="shrink-0 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-(--reader-ui-border) bg-(--reader-ui-surface) text-(--reader-ui-text) text-xs shadow-xs">
+    <div className="shrink-0 z-20 flex flex-nowrap sm:flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 border-b border-(--reader-ui-border) bg-(--reader-ui-surface) text-(--reader-ui-text) text-xs shadow-xs overflow-x-auto no-scrollbar">
       {/* Left: Filmstrip + Slide pagination */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         <button
           type="button"
           onClick={onToggleFilmstrip}
           aria-pressed={showFilmstrip}
           aria-label={t("reader.deck_filmstrip", "Thumbnails")}
           title={t("reader.deck_filmstrip", "Thumbnails")}
-          className={`btn btn-xs btn-square hidden sm:inline-flex ${
+          className={`btn btn-xs btn-square inline-flex ${
             showFilmstrip ? "btn-primary" : "btn-ghost"
           }`}
         >
@@ -116,7 +116,7 @@ export const DeckToolbar: React.FC<DeckToolbarProps> = ({
       </div>
 
       {/* Center: View mode segmented control */}
-      <div className="flex items-center rounded-lg p-0.5 bg-(--reader-ui-soft) border border-(--reader-ui-border)">
+      <div className="flex items-center shrink-0 rounded-lg p-0.5 bg-(--reader-ui-soft) border border-(--reader-ui-border)">
         <button
           type="button"
           onClick={() => onChangeViewMode("single")}
@@ -168,7 +168,7 @@ export const DeckToolbar: React.FC<DeckToolbarProps> = ({
       </div>
 
       {/* Right: Zoom, Speaker Notes, Present Fullscreen */}
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1 shrink-0">
         {viewMode !== "grid" && (
           <>
             <button
@@ -184,7 +184,7 @@ export const DeckToolbar: React.FC<DeckToolbarProps> = ({
               type="button"
               onClick={onToggleFit}
               title={t("reader.deck_fit", "Fit to screen")}
-              className={`btn btn-xs px-2 font-mono hidden sm:inline-flex gap-1 ${
+              className={`btn btn-xs px-1.5 sm:px-2 font-mono inline-flex gap-1 ${
                 fitToScreen ? "btn-primary" : "btn-ghost"
               }`}
             >

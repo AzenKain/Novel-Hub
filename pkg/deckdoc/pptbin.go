@@ -245,9 +245,10 @@ func ParsePPTBytes(data []byte) (*Deck, error) {
 	}
 
 	type parsedPPTMaster struct {
-		scheme   [8]string
-		bg       *Fill
-		bgShapes []Element
+		scheme     [8]string
+		bg         *Fill
+		bgShapes   []Element
+		decoShapes []Element
 	}
 	masters := make(map[uint32]*parsedPPTMaster)
 	var firstMasterID uint32
@@ -275,6 +276,11 @@ func ParsePPTBytes(data []byte) (*Deck, error) {
 		})
 		if drawing != nil {
 			pm.bg, pm.bgShapes = parseODrawDgContainer(drawing, picAssets, fonts, pm.scheme, txMasters, nil)
+			for _, me := range pm.bgShapes {
+				if me.PlaceholderType == "" {
+					pm.decoShapes = append(pm.decoShapes, me)
+				}
+			}
 		}
 		if mr.slideID != 0 {
 			masters[mr.slideID] = pm
@@ -368,15 +374,9 @@ func ParsePPTBytes(data []byte) (*Deck, error) {
 					if slideBg == nil && followMasterBg {
 						slideBg = mst.bg
 					}
-					if followMasterObj && len(mst.bgShapes) > 0 {
+					if followMasterObj && len(mst.decoShapes) > 0 {
 						// Prepend non-placeholder decorative master shapes
-						var decos []Element
-						for _, me := range mst.bgShapes {
-							if me.PlaceholderType == "" {
-								decos = append(decos, me)
-							}
-						}
-						sl.Elements = append(sl.Elements, decos...)
+						sl.Elements = append(sl.Elements, mst.decoShapes...)
 					}
 				}
 			}

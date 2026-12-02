@@ -24,39 +24,42 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 		}
 	}
 
+	if isFlat {
+		return parseODSContent(format, true, zipIndex{}, data, data, data)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("open ods zip: %w", err)
+	}
+	idx, ierr := buildZipIndex(zr)
+	if ierr != nil {
+		return nil, ierr
+	}
+	return parseODSZipIndex(idx, format)
+}
+
+func parseODSZipIndex(idx zipIndex, format string) (*Workbook, error) {
+	if format == "" {
+		format = "ods"
+	}
+	if manData, err := readZipPart(idx, "META-INF/manifest.xml"); err == nil {
+		if bytes.Contains(manData, []byte("encryption-data")) {
+			return nil, fmt.Errorf("encrypted ODS files are not supported")
+		}
+	}
+	contentXML, err := readZipPart(idx, "content.xml")
+	if err != nil {
+		return nil, fmt.Errorf("read ods content.xml: %w", err)
+	}
+	stylesXML, _ := readZipPart(idx, "styles.xml")
+	metaXML, _ := readZipPart(idx, "meta.xml")
+	return parseODSContent(format, false, idx, contentXML, stylesXML, metaXML)
+}
+
+func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, stylesXML, metaXML []byte) (*Workbook, error) {
 	wb := &Workbook{
 		Format: format,
 		Assets: make(map[string][]byte),
-	}
-
-	var contentXML, stylesXML, metaXML []byte
-	var idx zipIndex
-
-	if isFlat {
-		contentXML = data
-		stylesXML = data
-		metaXML = data
-	} else {
-		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-		if err != nil {
-			return nil, fmt.Errorf("open ods zip: %w", err)
-		}
-		var ierr error
-		idx, ierr = buildZipIndex(zr)
-		if ierr != nil {
-			return nil, ierr
-		}
-		if manData, err := readZipPart(idx, "META-INF/manifest.xml"); err == nil {
-			if bytes.Contains(manData, []byte("encryption-data")) {
-				return nil, fmt.Errorf("encrypted ODS files are not supported")
-			}
-		}
-		contentXML, err = readZipPart(idx, "content.xml")
-		if err != nil {
-			return nil, fmt.Errorf("read ods content.xml: %w", err)
-		}
-		stylesXML, _ = readZipPart(idx, "styles.xml")
-		metaXML, _ = readZipPart(idx, "meta.xml")
 	}
 
 	if len(metaXML) > 0 {
@@ -74,23 +77,30 @@ func parseODSBytes(data []byte, format string) (*Workbook, error) {
 
 	resolvedStyles := resolveODSStyleParents(rawStyles)
 	styleIndex := make(map[string]int)
+	styleNameIdx := make(map[string]int, len(resolvedStyles))
 
 	ensureDefaultStyle(wb)
 	getStyleIdx := func(name string) int {
 		if name == "" {
 			return 0
 		}
+		if idxVal, ok := styleNameIdx[name]; ok {
+			return idxVal
+		}
 		st, ok := resolvedStyles[name]
 		if !ok {
+			styleNameIdx[name] = 0
 			return 0
 		}
 		key := odsStyleKey(st)
 		if i, exists := styleIndex[key]; exists {
+			styleNameIdx[name] = i
 			return i
 		}
 		wb.Styles = append(wb.Styles, st)
 		newIdx := len(wb.Styles) - 1
 		styleIndex[key] = newIdx
+		styleNameIdx[name] = newIdx
 		return newIdx
 	}
 
@@ -756,6 +766,8 @@ func parseODSStylesXML(data []byte, rawStyles map[string]odsStyleNode, colWidths
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "body":
+				return
 			case "style":
 				curName = attrVal(t.Attr, "name")
 				curParent = attrVal(t.Attr, "parent-style-name")

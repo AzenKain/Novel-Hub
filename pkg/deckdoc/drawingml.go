@@ -499,14 +499,20 @@ var drawingMLPresetColors = map[string]string{
 	"white": "FFFFFF", "whiteSmoke": "F5F5F5", "yellow": "FFFF00", "yellowGreen": "9ACD32",
 }
 
+var drawingMLPresetColorsLower = func() map[string]string {
+	m := make(map[string]string, len(drawingMLPresetColors))
+	for k, v := range drawingMLPresetColors {
+		m[strings.ToLower(k)] = v
+	}
+	return m
+}()
+
 func presetColorHex(name string) string {
 	if h, ok := drawingMLPresetColors[name]; ok {
 		return h
 	}
-	for k, v := range drawingMLPresetColors {
-		if strings.EqualFold(k, name) {
-			return v
-		}
+	if h, ok := drawingMLPresetColorsLower[strings.ToLower(name)]; ok {
+		return h
 	}
 	return "000000"
 }
@@ -547,8 +553,24 @@ func composeGroupElement(el *Element, pX, pY, pW, pH, chX, chY, chW, chH, grpRot
 	el.Y = cy - el.Height/2
 }
 
+func appendFloat2(b []byte, v float64) []byte {
+	return strconv.AppendFloat(b, v, 'f', 2, 64)
+}
+
+func appendPt(b []byte, x, y float64) []byte {
+	b = strconv.AppendFloat(b, x, 'f', 2, 64)
+	b = append(b, ' ')
+	return strconv.AppendFloat(b, y, 'f', 2, 64)
+}
+
 // PresetGeomSVGPath generates an SVG path `d` string in [0..w] x [0..h] for 45+ DrawingML preset shapes.
 func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string {
+	if prst == "line" || prst == "straightConnector1" {
+		var buf [48]byte
+		b := append(buf[:0], "M 0 0 L "...)
+		b = appendPt(b, math.Max(0, w), math.Max(0, h))
+		return string(b)
+	}
 	if w <= 0 {
 		w = 1
 	}
@@ -565,20 +587,62 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 		return def
 	}
 	f := func(x, y float64) string {
-		return fmt.Sprintf("%.2f %.2f", x, y)
+		var buf [32]byte
+		return string(appendPt(buf[:0], x, y))
 	}
 
 	switch prst {
 	case "", "rect", "rectangle":
-		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
+		var buf [64]byte
+		b := append(buf[:0], "M 0 0 L "...)
+		b = appendPt(b, w, 0)
+		b = append(b, " L "...)
+		b = appendPt(b, w, h)
+		b = append(b, " L "...)
+		b = appendPt(b, 0, h)
+		b = append(b, " Z"...)
+		return string(b)
 	case "roundRect", "round-rectangle":
 		ratio := clamp01(adj("adj", 16667.0) / 100000.0)
 		r := math.Min(m*ratio, m*0.48)
 		if r == 0 {
-			return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
+			var buf [64]byte
+			b := append(buf[:0], "M 0 0 L "...)
+			b = appendPt(b, w, 0)
+			b = append(b, " L "...)
+			b = appendPt(b, w, h)
+			b = append(b, " L "...)
+			b = appendPt(b, 0, h)
+			b = append(b, " Z"...)
+			return string(b)
 		}
-		return fmt.Sprintf("M %.2f 0 L %.2f 0 Q %.2f 0 %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f L %.2f %.2f Q 0 %.2f 0 %.2f L 0 %.2f Q 0 0 %.2f 0 Z",
-			r, w-r, w, w, r, w, h-r, w, h, w-r, h, r, h, h, h-r, r, r)
+		var buf [192]byte
+		b := append(buf[:0], "M "...)
+		b = appendFloat2(b, r)
+		b = append(b, " 0 L "...)
+		b = appendFloat2(b, w-r)
+		b = append(b, " 0 Q "...)
+		b = appendFloat2(b, w)
+		b = append(b, " 0 "...)
+		b = appendPt(b, w, r)
+		b = append(b, " L "...)
+		b = appendPt(b, w, h-r)
+		b = append(b, " Q "...)
+		b = appendPt(b, w, h)
+		b = append(b, ' ')
+		b = appendPt(b, w-r, h)
+		b = append(b, " L "...)
+		b = appendPt(b, r, h)
+		b = append(b, " Q 0 "...)
+		b = appendFloat2(b, h)
+		b = append(b, " 0 "...)
+		b = appendFloat2(b, h-r)
+		b = append(b, " L 0 "...)
+		b = appendFloat2(b, r)
+		b = append(b, " Q 0 0 "...)
+		b = appendFloat2(b, r)
+		b = append(b, " 0 Z"...)
+		return string(b)
 	case "round2SameRect":
 		r1 := math.Min(m*clamp01(adj("adj1", 16667.0)/100000.0), m*0.48)
 		r2 := math.Min(m*clamp01(adj("adj2", 0.0)/100000.0), m*0.48)
@@ -608,8 +672,19 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 			r, f(w-s, 0), f(w, s), f(w, h), f(0, h), r, r)
 	case "ellipse":
 		rx, ry := w/2, h/2
-		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z",
-			rx, rx, ry, rx, h, rx, ry, rx)
+		var buf [128]byte
+		b := append(buf[:0], "M "...)
+		b = appendFloat2(b, rx)
+		b = append(b, " 0 A "...)
+		b = appendPt(b, rx, ry)
+		b = append(b, " 0 1 0 "...)
+		b = appendPt(b, rx, h)
+		b = append(b, " A "...)
+		b = appendPt(b, rx, ry)
+		b = append(b, " 0 1 0 "...)
+		b = appendFloat2(b, rx)
+		b = append(b, " 0 Z"...)
+		return string(b)
 	case "donut", "ring":
 		rx, ry := w/2, h/2
 		thickRatio := clamp01(adj("adj", 25000.0) / 100000.0)
@@ -967,29 +1042,59 @@ func regularPolyPath(sides int, w, h, startAngle float64) string {
 }
 
 func roundedCornersRectPath(w, h, rtl, rtr, rbr, rbl float64) string {
-	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("M %.2f 0 ", rtl))
+	var buf [192]byte
+	b := append(buf[:0], "M "...)
+	b = appendFloat2(b, rtl)
+	b = append(b, " 0 "...)
 	if rtr > 0 {
-		sb.WriteString(fmt.Sprintf("L %.2f 0 Q %.2f 0 %.2f %.2f ", w-rtr, w, w, rtr))
+		b = append(b, "L "...)
+		b = appendFloat2(b, w-rtr)
+		b = append(b, " 0 Q "...)
+		b = appendFloat2(b, w)
+		b = append(b, " 0 "...)
+		b = appendPt(b, w, rtr)
+		b = append(b, ' ')
 	} else {
-		sb.WriteString(fmt.Sprintf("L %.2f 0 ", w))
+		b = append(b, "L "...)
+		b = appendFloat2(b, w)
+		b = append(b, " 0 "...)
 	}
 	if rbr > 0 {
-		sb.WriteString(fmt.Sprintf("L %.2f %.2f Q %.2f %.2f %.2f %.2f ", w, h-rbr, w, h, w-rbr, h))
+		b = append(b, "L "...)
+		b = appendPt(b, w, h-rbr)
+		b = append(b, " Q "...)
+		b = appendPt(b, w, h)
+		b = append(b, ' ')
+		b = appendPt(b, w-rbr, h)
+		b = append(b, ' ')
 	} else {
-		sb.WriteString(fmt.Sprintf("L %.2f %.2f ", w, h))
+		b = append(b, "L "...)
+		b = appendPt(b, w, h)
+		b = append(b, ' ')
 	}
 	if rbl > 0 {
-		sb.WriteString(fmt.Sprintf("L %.2f %.2f Q 0 %.2f 0 %.2f ", rbl, h, h, h-rbl))
+		b = append(b, "L "...)
+		b = appendPt(b, rbl, h)
+		b = append(b, " Q 0 "...)
+		b = appendFloat2(b, h)
+		b = append(b, " 0 "...)
+		b = appendFloat2(b, h-rbl)
+		b = append(b, ' ')
 	} else {
-		sb.WriteString(fmt.Sprintf("L 0 %.2f ", h))
+		b = append(b, "L 0 "...)
+		b = appendFloat2(b, h)
+		b = append(b, ' ')
 	}
 	if rtl > 0 {
-		sb.WriteString(fmt.Sprintf("L 0 %.2f Q 0 0 %.2f 0 Z", rtl, rtl))
+		b = append(b, "L 0 "...)
+		b = appendFloat2(b, rtl)
+		b = append(b, " Q 0 0 "...)
+		b = appendFloat2(b, rtl)
+		b = append(b, " 0 Z"...)
 	} else {
-		sb.WriteString("L 0 0 Z")
+		b = append(b, "L 0 0 Z"...)
 	}
-	return sb.String()
+	return string(b)
 }
 
 func blockArcPath(w, h, stDeg, enDeg, thick float64) string {
@@ -1044,7 +1149,7 @@ func starPolyPath(points int, w, h, innerRatio float64) string {
 	cx, cy := w/2, h/2
 	rx, ry := w/2, h/2
 	total := points * 2
-	var sb strings.Builder
+	b := make([]byte, 0, total*16+2)
 	for i := 0; i < total; i++ {
 		rScale := 1.0
 		if i%2 == 1 {
@@ -1054,11 +1159,12 @@ func starPolyPath(points int, w, h, innerRatio float64) string {
 		x := cx + rx*rScale*math.Cos(ang)
 		y := cy + ry*rScale*math.Sin(ang)
 		if i == 0 {
-			sb.WriteString(fmt.Sprintf("M %.2f %.2f", x, y))
+			b = append(b, "M "...)
 		} else {
-			sb.WriteString(fmt.Sprintf(" L %.2f %.2f", x, y))
+			b = append(b, " L "...)
 		}
+		b = appendPt(b, x, y)
 	}
-	sb.WriteString(" Z")
-	return sb.String()
+	b = append(b, " Z"...)
+	return string(b)
 }

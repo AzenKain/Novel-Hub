@@ -136,7 +136,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 			"http://127.0.0.1:5173",
 		},
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Accept", "Authorization", "Content-Type", "Origin", "X-Requested-With", "X-CSRF-Token"},
+		AllowHeaders:     []string{"Accept", "Authorization", "Cache-Control", "Content-Type", "Origin", "Pragma", "X-Requested-With", "X-CSRF-Token"},
 		AllowCredentials: true,
 	}))
 

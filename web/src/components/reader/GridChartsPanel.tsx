@@ -14,10 +14,16 @@ export const GridChartsPanel: React.FC<GridChartsPanelProps> = ({
 }) => {
   const closeLabel = t("reader.grid.close_charts", "Close panel");
   return (
-    <aside
-      data-testid="grid-charts-panel"
-      className="grid-reader-charts w-80 border-l flex flex-col overflow-hidden shrink-0"
-    >
+    <>
+      <div
+        data-testid="grid-charts-backdrop"
+        className="fixed inset-0 z-30 bg-black/45 lg:hidden"
+        onClick={onClose}
+      />
+      <aside
+        data-testid="grid-charts-panel"
+        className="grid-reader-charts border-l flex flex-col overflow-hidden shrink-0 fixed inset-y-0 right-0 z-40 w-[min(22rem,92vw)] shadow-2xl lg:static lg:z-auto lg:w-80 lg:shadow-none"
+      >
       <div className="flex items-center justify-between px-3 py-2 border-b text-xs font-semibold">
         <span>{t("reader.grid.charts_and_media", "Charts & Media")}</span>
         <button
@@ -136,5 +142,6 @@ export const GridChartsPanel: React.FC<GridChartsPanelProps> = ({
         )}
       </div>
     </aside>
+    </>
   );
 };

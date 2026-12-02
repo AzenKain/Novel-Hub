@@ -171,21 +171,34 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
     const el = scrollRef.current;
     if (!el) return;
     const updateSize = () => {
-      if (el.clientHeight > 0) {
-        setViewportH(el.clientHeight);
+      const rect = el.getBoundingClientRect();
+      const w = el.clientWidth > 0 ? el.clientWidth : rect.width;
+      const h = el.clientHeight > 0 ? el.clientHeight : rect.height;
+      if (h > 0) {
+        setViewportH(h);
       }
-      if (el.clientWidth > 0) {
-        setViewportW(el.clientWidth);
+      if (w > 0) {
+        setViewportW(w);
       }
     };
     updateSize();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(updateSize);
-    ro.observe(el);
-    return () => ro.disconnect();
+    window.addEventListener("resize", updateSize);
+    window.addEventListener("orientationchange", updateSize);
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(updateSize)
+        : null;
+    ro?.observe(el);
+    return () => {
+      window.removeEventListener("resize", updateSize);
+      window.removeEventListener("orientationchange", updateSize);
+      ro?.disconnect();
+    };
   }, []);
 
-  const rowHeaderWidth = Math.round(BASE_ROW_HEADER_WIDTH * zoom);
+  const baseRowHeaderWidth =
+    viewportW > 0 && viewportW < 520 ? 36 : BASE_ROW_HEADER_WIDTH;
+  const rowHeaderWidth = Math.round(baseRowHeaderWidth * zoom);
   const colHeaderHeight = Math.round(BASE_COL_HEADER_HEIGHT * zoom);
 
   const colCount = Math.max(sheet.max_col, 1);
@@ -211,11 +224,59 @@ export const GridCanvas: React.FC<GridCanvasProps> = ({
     [colWidths],
   );
 
-  const freezeRowCount = Math.max(0, sheet.freeze?.rows ?? 0);
-  const freezeColCount = Math.min(
-    colCount,
-    Math.max(0, sheet.freeze?.cols ?? 0),
-  );
+  const rawFreezeRows = Math.max(0, sheet.freeze?.rows ?? 0);
+  const freezeRowCount = useMemo(() => {
+    if (rawFreezeRows <= 0 || viewportH <= 0) return rawFreezeRows;
+    const maxFreezeH = viewportH * 0.55;
+    const rowMap = new Map<number, GridRow>();
+    for (const r of sheet.frozen_rows || []) {
+      rowMap.set(r.r, r);
+    }
+    for (const r of rows) {
+      if (r.r < rawFreezeRows) {
+        rowMap.set(r.r, r);
+      }
+    }
+    let sum = 0;
+    let allowed = 0;
+    const defBase = sheet.default_row_height_px || 22;
+    for (let rIdx = 0; rIdx < rawFreezeRows; rIdx++) {
+      const rObj = rowMap.get(rIdx);
+      const h = rObj?.hidden
+        ? 0
+        : Math.round(
+            (wrapText ? Math.max(rObj?.h || defBase, 26) : rObj?.h || defBase) *
+              zoom,
+          );
+      if (sum + h > maxFreezeH && h > 0) break;
+      sum += h;
+      allowed++;
+    }
+    return allowed;
+  }, [
+    rawFreezeRows,
+    viewportH,
+    sheet.frozen_rows,
+    rows,
+    sheet.default_row_height_px,
+    wrapText,
+    zoom,
+  ]);
+
+  const rawFreezeCols = Math.min(colCount, Math.max(0, sheet.freeze?.cols ?? 0));
+  const freezeColCount = useMemo(() => {
+    if (rawFreezeCols <= 0 || viewportW <= 0) return rawFreezeCols;
+    const maxFreezeW = viewportW * 0.55;
+    let sum = rowHeaderWidth;
+    let allowed = 0;
+    for (let c = 0; c < rawFreezeCols; c++) {
+      const cw = colWidths[c] || 0;
+      if (sum + cw > maxFreezeW && cw > 0) break;
+      sum += cw;
+      allowed++;
+    }
+    return allowed;
+  }, [rawFreezeCols, viewportW, rowHeaderWidth, colWidths]);
   const autoFilter = useMemo(() => getSheetAutoFilterRange(sheet), [sheet]);
   const hasActiveFilters = Boolean(
     activeFilters && Object.keys(activeFilters).length > 0,

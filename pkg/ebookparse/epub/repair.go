@@ -220,13 +220,28 @@ func (ctx *BookContext) readText(p string) (string, error) {
 }
 
 var (
-	manifestRe    = regexp.MustCompile(`(?is)(<(?:\w+:)?manifest\b[^>]*>)(.*?)(</(?:\w+:)?manifest>)`)
-	spineRe       = regexp.MustCompile(`(?is)(<(?:\w+:)?spine\b[^>]*>)(.*?)(</(?:\w+:)?spine>)`)
-	attrRe        = regexp.MustCompile(`([\w:.-]+)\s*=\s*["']([^"']*)["']`)
-	hrefAttrRe    = regexp.MustCompile(`(?is)<a\b[^>]*[\s]href\s*=\s*["']([^"']+)["']`)
-	titleTextRe   = regexp.MustCompile(`(?is)<dc:title\b[^>]*>(.*?)</dc:title>`)
-	creatorTextRe = regexp.MustCompile(`(?is)<dc:creator\b[^>]*>(.*?)</dc:creator>`)
-	langTextRe    = regexp.MustCompile(`(?is)<dc:language\b[^>]*>(.*?)</dc:language>`)
+	manifestRe          = regexp.MustCompile(`(?is)(<(?:\w+:)?manifest\b[^>]*>)(.*?)(</(?:\w+:)?manifest>)`)
+	spineRe             = regexp.MustCompile(`(?is)(<(?:\w+:)?spine\b[^>]*>)(.*?)(</(?:\w+:)?spine>)`)
+	attrRe              = regexp.MustCompile(`([\w:.-]+)\s*=\s*["']([^"']*)["']`)
+	hrefAttrRe          = regexp.MustCompile(`(?is)<a\b[^>]*[\s]href\s*=\s*["']([^"']+)["']`)
+	titleTextRe         = regexp.MustCompile(`(?is)<dc:title\b[^>]*>(.*?)</dc:title>`)
+	creatorTextRe       = regexp.MustCompile(`(?is)<dc:creator\b[^>]*>(.*?)</dc:creator>`)
+	langTextRe          = regexp.MustCompile(`(?is)<dc:language\b[^>]*>(.*?)</dc:language>`)
+	repairStripTagsRe   = regexp.MustCompile(`<[^>]*>`)
+	repairBodyRe        = regexp.MustCompile(`(?i)<body[^>]*>`)
+	repairHeadingRe     = regexp.MustCompile(`(?i)<h[1-6]\b`)
+	repairRootfileRe    = regexp.MustCompile(`(?is)<rootfile\b[^>]*\bfull-path\s*=\s*["']([^"']+)["']`)
+	repairItemRe        = regexp.MustCompile(`(?is)<item\b([^>]*)>`)
+	repairItemrefRe     = regexp.MustCompile(`(?is)<itemref\b([^>]*)>`)
+	repairHeadingTextRe = regexp.MustCompile(`(?is)<h[1-6]\b[^>]*>(.*?)</h[1-6]>`)
+	repairTitleTagRe    = regexp.MustCompile(`(?is)<title\b[^>]*>(.*?)</title>`)
+	repairNavPointRe    = regexp.MustCompile(`(?is)<navPoint\b[^>]*>(.*?)</navPoint>`)
+	repairTextTagRe     = regexp.MustCompile(`(?is)<text\b[^>]*>(.*?)</text>`)
+	repairContentSrcRe  = regexp.MustCompile(`(?is)<content\b[^>]*\bsrc\s*=\s*["']([^"']+)["']`)
+	repairAnchorRe      = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a>`)
+	repairPackageTagRe  = regexp.MustCompile(`(?is)<package\b[^>]*>`)
+	repairDCIdentRe     = regexp.MustCompile(`(?is)<dc:identifier\b[^>]*>`)
+	repairDCModifiedRe  = regexp.MustCompile(`(?is)<meta\b[^>]*property\s*=\s*["']dcterms:modified["'][^>]*>`)
 )
 
 func parseAttrs(tag string) map[string]string {
@@ -308,8 +323,7 @@ func hasPropertyToken(properties, token string) bool {
 }
 
 func stripTags(s string) string {
-	re := regexp.MustCompile(`<[^>]*>`)
-	return re.ReplaceAllString(s, "")
+	return repairStripTagsRe.ReplaceAllString(s, "")
 }
 
 func cleanText(s string) string {
@@ -351,8 +365,7 @@ func validateXMLWellFormed(source string) error {
 }
 
 func isChapterTitleMissing(htmlStr string) bool {
-	reBody := regexp.MustCompile(`(?i)<body[^>]*>`)
-	bodyLoc := reBody.FindStringIndex(htmlStr)
+	bodyLoc := repairBodyRe.FindStringIndex(htmlStr)
 	var bodyContent string
 	if bodyLoc == nil {
 		bodyContent = htmlStr
@@ -360,8 +373,7 @@ func isChapterTitleMissing(htmlStr string) bool {
 		bodyContent = htmlStr[bodyLoc[1]:]
 	}
 
-	reHeading := regexp.MustCompile(`(?i)<h[1-6]\b`)
-	headingLoc := reHeading.FindStringIndex(bodyContent)
+	headingLoc := repairHeadingRe.FindStringIndex(bodyContent)
 	if headingLoc == nil {
 		return true
 	}
@@ -549,8 +561,7 @@ func LoadBookContext(epubPath string) (*BookContext, error) {
 
 	if cFile := ctx.Entries["META-INF/container.xml"]; cFile != nil {
 		if cText, err := ctx.readText("META-INF/container.xml"); err == nil {
-			reRoot := regexp.MustCompile(`(?is)<rootfile\b[^>]*\bfull-path\s*=\s*["']([^"']+)["']`)
-			if m := reRoot.FindStringSubmatch(cText); len(m) == 2 {
+			if m := repairRootfileRe.FindStringSubmatch(cText); len(m) == 2 {
 				ctx.OPFPath = normalizeZipPath(m[1])
 				ctx.OPFDir = posixDir(ctx.OPFPath)
 			}
@@ -573,8 +584,7 @@ func LoadBookContext(epubPath string) (*BookContext, error) {
 				ctx.Metadata.Language = strings.TrimSpace(m[1])
 			}
 
-			reItem := regexp.MustCompile(`(?is)<item\b([^>]*)>`)
-			for _, m := range reItem.FindAllStringSubmatch(opfText, -1) {
+			for _, m := range repairItemRe.FindAllStringSubmatch(opfText, -1) {
 				attrs := parseAttrs(m[0])
 				id := attrs["id"]
 				href := attrs["href"]
@@ -603,8 +613,7 @@ func LoadBookContext(epubPath string) (*BookContext, error) {
 				}
 			}
 
-			reItemref := regexp.MustCompile(`(?is)<itemref\b([^>]*)>`)
-			for _, m := range reItemref.FindAllStringSubmatch(opfText, -1) {
+			for _, m := range repairItemrefRe.FindAllStringSubmatch(opfText, -1) {
 				attrs := parseAttrs(m[0])
 				idref := attrs["idref"]
 				linear := strings.ToLower(attrs["linear"]) != "no"
@@ -644,12 +653,10 @@ func (ctx *BookContext) htmlTitle(filePath string) string {
 	if err != nil {
 		return ""
 	}
-	reH := regexp.MustCompile(`(?is)<h[1-6]\b[^>]*>(.*?)</h[1-6]>`)
-	if m := reH.FindStringSubmatch(text); len(m) == 2 {
+	if m := repairHeadingTextRe.FindStringSubmatch(text); len(m) == 2 {
 		return cleanText(stripTags(m[1]))
 	}
-	reTitle := regexp.MustCompile(`(?is)<title\b[^>]*>(.*?)</title>`)
-	if m := reTitle.FindStringSubmatch(text); len(m) == 2 {
+	if m := repairTitleTagRe.FindStringSubmatch(text); len(m) == 2 {
 		return cleanText(stripTags(m[1]))
 	}
 	return ""
@@ -741,18 +748,15 @@ func (ctx *BookContext) repairPageDir() string {
 
 func parseNCX(ncxText, ncxDir string) []TocPoint {
 	var points []TocPoint
-	rePoint := regexp.MustCompile(`(?is)<navPoint\b[^>]*>(.*?)</navPoint>`)
-	reLabel := regexp.MustCompile(`(?is)<text\b[^>]*>(.*?)</text>`)
-	reSrc := regexp.MustCompile(`(?is)<content\b[^>]*\bsrc\s*=\s*["']([^"']+)["']`)
 
-	for _, m := range rePoint.FindAllStringSubmatch(ncxText, -1) {
+	for _, m := range repairNavPointRe.FindAllStringSubmatch(ncxText, -1) {
 		block := m[1]
 		title := ""
-		if lm := reLabel.FindStringSubmatch(block); len(lm) == 2 {
+		if lm := repairTextTagRe.FindStringSubmatch(block); len(lm) == 2 {
 			title = cleanText(stripTags(lm[1]))
 		}
 		src := ""
-		if sm := reSrc.FindStringSubmatch(block); len(sm) == 2 {
+		if sm := repairContentSrcRe.FindStringSubmatch(block); len(sm) == 2 {
 			src = sm[1]
 		}
 		if src != "" {
@@ -770,8 +774,7 @@ func parseNCX(ncxText, ncxDir string) []TocPoint {
 func parseNavTOCPoints(navHTML, navDir string) []TocPoint {
 	tocBlock := extractPrimaryTOCNavHTML(navHTML)
 	var points []TocPoint
-	reA := regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a>`)
-	for _, m := range reA.FindAllStringSubmatch(tocBlock, -1) {
+	for _, m := range repairAnchorRe.FindAllStringSubmatch(tocBlock, -1) {
 		if len(m) >= 3 {
 			href := m[1]
 			title := cleanText(stripTags(m[2]))
@@ -864,7 +867,7 @@ func ValidateEPUB(epubPath string) (ValidationReport, error) {
 			addIssue("error", "OPF_XML", ctx.OPFPath, fmt.Sprintf("OPF is not well-formed XML: %v", err))
 		}
 
-		packageTag := regexp.MustCompile(`(?is)<package\b[^>]*>`).FindString(ctx.OPFXML)
+		packageTag := repairPackageTagRe.FindString(ctx.OPFXML)
 		attrs := parseAttrs(packageTag)
 		version := strings.TrimSpace(attrs["version"])
 		if version == "" {
@@ -881,10 +884,10 @@ func ValidateEPUB(epubPath string) (ValidationReport, error) {
 		if strings.TrimSpace(ctx.Metadata.Language) == "" {
 			addIssue("error", "METADATA_LANGUAGE_MISSING", ctx.OPFPath, "dc:language is required")
 		}
-		if !regexp.MustCompile(`(?is)<dc:identifier\b[^>]*>`).MatchString(ctx.OPFXML) {
+		if !repairDCIdentRe.MatchString(ctx.OPFXML) {
 			addIssue("error", "METADATA_IDENTIFIER_MISSING", ctx.OPFPath, "dc:identifier is required")
 		}
-		if version == "3.0" && !regexp.MustCompile(`(?is)<meta\b[^>]*property\s*=\s*["']dcterms:modified["'][^>]*>`).MatchString(ctx.OPFXML) {
+		if version == "3.0" && !repairDCModifiedRe.MatchString(ctx.OPFXML) {
 			addIssue("error", "METADATA_MODIFIED_MISSING", ctx.OPFPath, "EPUB 3 requires dcterms:modified metadata")
 		}
 	}

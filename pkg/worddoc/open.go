@@ -52,10 +52,10 @@ func ParseBytes(data []byte, formatHint string) (*Document, error) {
 		for _, f := range zr.File {
 			name := strings.ToLower(cleanZipMemberPath(f.Name))
 			if strings.HasPrefix(name, "word/") {
-				return ParseDOCXBytes(data)
+				return parseOOXMLPackage(newZipDocxPackage(zr), FormatDOCX)
 			}
 			if name == "content.xml" || name == "styles.xml" {
-				return ParseODTBytes(data)
+				return parseODTZipPackage(newZipDocxPackage(zr))
 			}
 		}
 	}

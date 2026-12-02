@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
 	"math"
 	"strings"
@@ -471,6 +470,83 @@ func pixelsToNRGBA(data []byte, w, h, bpc int, cs colorSpaceKind, dnComps int, p
 	}
 
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	pix := img.Pix
+	stride := img.Stride
+
+	// Integer fast-path for standard 8bpc images with default [0 1] Decode arrays.
+	isDefaultDecode := func(n int) bool {
+		if len(decodeArr) < n {
+			return false
+		}
+		for k := 0; k < n; k++ {
+			if decodeArr[k][0] != 0 || decodeArr[k][1] != 1 {
+				return false
+			}
+		}
+		return true
+	}
+	if bpc == 8 {
+		switch cs {
+		case csGray:
+			if isDefaultDecode(1) {
+				for y := 0; y < h; y++ {
+					src := data[y*rowBytes:]
+					dstOff := y * stride
+					aBase := y * w
+					for x := 0; x < w; x++ {
+						g := src[x]
+						pix[dstOff] = g
+						pix[dstOff+1] = g
+						pix[dstOff+2] = g
+						pix[dstOff+3] = alphaAt(alpha, aBase+x)
+						dstOff += 4
+					}
+				}
+				return img
+			}
+		case csIndexed:
+			if len(palette) > 0 && isDefaultDecode(1) {
+				maxP := len(palette)
+				for y := 0; y < h; y++ {
+					src := data[y*rowBytes:]
+					dstOff := y * stride
+					aBase := y * w
+					for x := 0; x < w; x++ {
+						pIdx := int(src[x])
+						if pIdx >= maxP {
+							pIdx = 0
+						}
+						p := palette[pIdx]
+						pix[dstOff] = p[0]
+						pix[dstOff+1] = p[1]
+						pix[dstOff+2] = p[2]
+						pix[dstOff+3] = alphaAt(alpha, aBase+x)
+						dstOff += 4
+					}
+				}
+				return img
+			}
+		case csRGB:
+			if isDefaultDecode(3) {
+				for y := 0; y < h; y++ {
+					src := data[y*rowBytes:]
+					dstOff := y * stride
+					aBase := y * w
+					sOff := 0
+					for x := 0; x < w; x++ {
+						pix[dstOff] = src[sOff]
+						pix[dstOff+1] = src[sOff+1]
+						pix[dstOff+2] = src[sOff+2]
+						pix[dstOff+3] = alphaAt(alpha, aBase+x)
+						dstOff += 4
+						sOff += 3
+					}
+				}
+				return img
+			}
+		}
+	}
+
 	maxSample := float64((uint32(1) << bpc) - 1)
 	if maxSample <= 0 {
 		maxSample = 1
@@ -479,22 +555,25 @@ func pixelsToNRGBA(data []byte, w, h, bpc int, cs colorSpaceKind, dnComps int, p
 	for y := 0; y < h; y++ {
 		row := data[y*rowBytes:]
 		bitPos := 0
+		dstOff := y * stride
+		aBase := y * w
 		for x := 0; x < w; x++ {
-			a := alphaAt(alpha, y*w+x)
+			a := alphaAt(alpha, aBase+x)
+			var r8, g8, b8 byte
 			switch cs {
 			case csGray:
 				s := readSampleBits(row, bitPos, bpc)
 				bitPos += bpc
 				v := decodeArr[0][0] + (float64(s)/maxSample)*(decodeArr[0][1]-decodeArr[0][0])
 				g := clampByte(v * 255.0)
-				img.SetNRGBA(x, y, color.NRGBA{R: g, G: g, B: g, A: a})
+				r8, g8, b8 = g, g, g
 
 			case csSeparation:
 				s := readSampleBits(row, bitPos, bpc)
 				bitPos += bpc
 				tint := decodeArr[0][0] + (float64(s)/maxSample)*(decodeArr[0][1]-decodeArr[0][0])
 				g := clampByte((1.0 - tint) * 255.0)
-				img.SetNRGBA(x, y, color.NRGBA{R: g, G: g, B: g, A: a})
+				r8, g8, b8 = g, g, g
 
 			case csDeviceN:
 				maxTint := 0.0
@@ -507,7 +586,7 @@ func pixelsToNRGBA(data []byte, w, h, bpc int, cs colorSpaceKind, dnComps int, p
 					}
 				}
 				g := clampByte((1.0 - maxTint) * 255.0)
-				img.SetNRGBA(x, y, color.NRGBA{R: g, G: g, B: g, A: a})
+				r8, g8, b8 = g, g, g
 
 			case csIndexed:
 				if len(palette) == 0 {
@@ -521,7 +600,7 @@ func pixelsToNRGBA(data []byte, w, h, bpc int, cs colorSpaceKind, dnComps int, p
 					pIdx = 0
 				}
 				p := palette[pIdx]
-				img.SetNRGBA(x, y, color.NRGBA{R: p[0], G: p[1], B: p[2], A: a})
+				r8, g8, b8 = p[0], p[1], p[2]
 
 			case csCMYK:
 				var cVal [4]float64
@@ -531,12 +610,9 @@ func pixelsToNRGBA(data []byte, w, h, bpc int, cs colorSpaceKind, dnComps int, p
 					cVal[k] = decodeArr[k][0] + (float64(s)/maxSample)*(decodeArr[k][1]-decodeArr[k][0])
 				}
 				rgb := cmykToRGB(cVal[0], cVal[1], cVal[2], cVal[3])
-				img.SetNRGBA(x, y, color.NRGBA{
-					R: clampByte(rgb[0] * 255.0),
-					G: clampByte(rgb[1] * 255.0),
-					B: clampByte(rgb[2] * 255.0),
-					A: a,
-				})
+				r8 = clampByte(rgb[0] * 255.0)
+				g8 = clampByte(rgb[1] * 255.0)
+				b8 = clampByte(rgb[2] * 255.0)
 
 			default: // csRGB
 				var rgb [3]float64
@@ -545,13 +621,15 @@ func pixelsToNRGBA(data []byte, w, h, bpc int, cs colorSpaceKind, dnComps int, p
 					bitPos += bpc
 					rgb[k] = decodeArr[k][0] + (float64(s)/maxSample)*(decodeArr[k][1]-decodeArr[k][0])
 				}
-				img.SetNRGBA(x, y, color.NRGBA{
-					R: clampByte(rgb[0] * 255.0),
-					G: clampByte(rgb[1] * 255.0),
-					B: clampByte(rgb[2] * 255.0),
-					A: a,
-				})
+				r8 = clampByte(rgb[0] * 255.0)
+				g8 = clampByte(rgb[1] * 255.0)
+				b8 = clampByte(rgb[2] * 255.0)
 			}
+			pix[dstOff] = r8
+			pix[dstOff+1] = g8
+			pix[dstOff+2] = b8
+			pix[dstOff+3] = a
+			dstOff += 4
 		}
 	}
 	return img

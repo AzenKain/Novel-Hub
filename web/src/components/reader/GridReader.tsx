@@ -492,9 +492,12 @@ export const GridReader: React.FC<GridReaderProps> = ({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       data-testid="grid-reader"
+      data-fullscreen={isFullscreen ? "true" : "false"}
       data-theme={theme}
       aria-label={title || workbook.title}
-      className={`grid-reader-root grid-theme-${theme} flex-1 flex flex-col w-full h-full overflow-hidden focus:outline-none relative`}
+      className={`grid-reader-root grid-theme-${theme} flex-1 flex flex-col w-full h-full overflow-hidden focus:outline-none ${
+        isFullscreen ? "fixed inset-0 z-50 w-screen h-dvh" : "relative"
+      }`}
     >
       <GridToolbar
         t={t}
@@ -577,7 +580,7 @@ export const GridReader: React.FC<GridReaderProps> = ({
         </div>
       )}
 
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
         <GridCanvas
           t={t}
           sheet={sheetData}

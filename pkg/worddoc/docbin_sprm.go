@@ -81,9 +81,8 @@ type sprmPrl struct {
 	operand []byte
 }
 
-// iterSprms decodes a grpprl stream using exact MS-DOC spra sizing rules (craft-libs/sprm.rs).
-func iterSprms(grpprl []byte) []sprmPrl {
-	var out []sprmPrl
+// walkSprms invokes fn for each SPRM in a grpprl stream without allocating a slice.
+func walkSprms(grpprl []byte, fn func(op uint16, operand []byte)) {
 	i := 0
 	for i+2 <= len(grpprl) {
 		op := binary.LittleEndian.Uint16(grpprl[i : i+2])
@@ -103,17 +102,17 @@ func iterSprms(grpprl []byte) []sprmPrl {
 			switch op {
 			case sprmPChgTabs:
 				if i >= len(grpprl) {
-					return out
+					return
 				}
 				cb := int(grpprl[i])
 				if cb == 255 {
 					if i+1 >= len(grpprl) {
-						return out
+						return
 					}
 					del := int(grpprl[i+1])
 					addOff := i + 2 + 4*del
 					if addOff >= len(grpprl) {
-						return out
+						return
 					}
 					add := int(grpprl[addOff])
 					opLen = 1 + 1 + 4*del + 1 + 3*add
@@ -122,13 +121,13 @@ func iterSprms(grpprl []byte) []sprmPrl {
 				}
 			case sprmTDefTbl:
 				if i+2 > len(grpprl) {
-					return out
+					return
 				}
 				cb := int(binary.LittleEndian.Uint16(grpprl[i : i+2]))
 				opLen = 1 + cb
 			default:
 				if i >= len(grpprl) {
-					return out
+					return
 				}
 				opLen = 1 + int(grpprl[i])
 				i++
@@ -138,9 +137,17 @@ func iterSprms(grpprl []byte) []sprmPrl {
 		if i+opLen > len(grpprl) {
 			break
 		}
-		out = append(out, sprmPrl{op: op, operand: grpprl[i : i+opLen]})
+		fn(op, grpprl[i:i+opLen])
 		i += opLen
 	}
+}
+
+// iterSprms decodes a grpprl stream using exact MS-DOC spra sizing rules (craft-libs/sprm.rs).
+func iterSprms(grpprl []byte) []sprmPrl {
+	var out []sprmPrl
+	walkSprms(grpprl, func(op uint16, operand []byte) {
+		out = append(out, sprmPrl{op: op, operand: operand})
+	})
 	return out
 }
 
@@ -148,11 +155,11 @@ func applyParaSprms(grpprl []byte, p *ParaProps) {
 	if p == nil || len(grpprl) == 0 {
 		return
 	}
-	for _, prl := range iterSprms(grpprl) {
-		switch prl.op {
+	walkSprms(grpprl, func(op uint16, operand []byte) {
+		switch op {
 		case sprmPJc, sprmPJc80:
-			if len(prl.operand) >= 1 {
-				switch prl.operand[0] {
+			if len(operand) >= 1 {
+				switch operand[0] {
 				case 0:
 					p.Align = AlignLeft
 				case 1:
@@ -164,39 +171,39 @@ func applyParaSprms(grpprl []byte, p *ParaProps) {
 				}
 			}
 		case sprmPOutLvl:
-			if len(prl.operand) >= 1 {
-				ol := int(prl.operand[0])
+			if len(operand) >= 1 {
+				ol := int(operand[0])
 				p.OutlineLevel = &ol
 			}
 		case sprmPDxaLeft, sprmPDxaLeft80:
-			if len(prl.operand) >= 2 {
-				v := float64(int16(binary.LittleEndian.Uint16(prl.operand[:2]))) / 20.0
+			if len(operand) >= 2 {
+				v := float64(int16(binary.LittleEndian.Uint16(operand[:2]))) / 20.0
 				p.IndentLeftPt = &v
 			}
 		case sprmPDxaRight, sprmPDxaRight80:
-			if len(prl.operand) >= 2 {
-				v := float64(int16(binary.LittleEndian.Uint16(prl.operand[:2]))) / 20.0
+			if len(operand) >= 2 {
+				v := float64(int16(binary.LittleEndian.Uint16(operand[:2]))) / 20.0
 				p.IndentRightPt = &v
 			}
 		case sprmPDxaLeft1, sprmPDxaLeft1_80:
-			if len(prl.operand) >= 2 {
-				v := float64(int16(binary.LittleEndian.Uint16(prl.operand[:2]))) / 20.0
+			if len(operand) >= 2 {
+				v := float64(int16(binary.LittleEndian.Uint16(operand[:2]))) / 20.0
 				p.FirstLinePt = &v
 			}
 		case sprmPDyaBefore:
-			if len(prl.operand) >= 2 {
-				v := float64(binary.LittleEndian.Uint16(prl.operand[:2])) / 20.0
+			if len(operand) >= 2 {
+				v := float64(binary.LittleEndian.Uint16(operand[:2])) / 20.0
 				p.SpaceBeforePt = &v
 			}
 		case sprmPDyaAfter:
-			if len(prl.operand) >= 2 {
-				v := float64(binary.LittleEndian.Uint16(prl.operand[:2])) / 20.0
+			if len(operand) >= 2 {
+				v := float64(binary.LittleEndian.Uint16(operand[:2])) / 20.0
 				p.SpaceAfterPt = &v
 			}
 		case sprmPDyaLine:
-			if len(prl.operand) >= 4 {
-				dya := int16(binary.LittleEndian.Uint16(prl.operand[0:2]))
-				fMult := binary.LittleEndian.Uint16(prl.operand[2:4])
+			if len(operand) >= 4 {
+				dya := int16(binary.LittleEndian.Uint16(operand[0:2]))
+				fMult := binary.LittleEndian.Uint16(operand[2:4])
 				if fMult == 1 && dya > 0 {
 					m := float64(dya) / 240.0
 					p.LineSpacingMult = &m
@@ -209,117 +216,117 @@ func applyParaSprms(grpprl []byte, p *ParaProps) {
 				}
 			}
 		case sprmPKeepFollow:
-			if len(prl.operand) >= 1 {
-				p.KeepNext = p.KeepNext.Toggle(prl.operand[0])
+			if len(operand) >= 1 {
+				p.KeepNext = p.KeepNext.Toggle(operand[0])
 			}
 		case sprmPPageBreak:
-			if len(prl.operand) >= 1 {
-				p.PageBreakBefore = p.PageBreakBefore.Toggle(prl.operand[0])
+			if len(operand) >= 1 {
+				p.PageBreakBefore = p.PageBreakBefore.Toggle(operand[0])
 			}
 		case sprmPIlvl:
-			if len(prl.operand) >= 1 {
-				lvl := int(prl.operand[0])
+			if len(operand) >= 1 {
+				lvl := int(operand[0])
 				p.NumLevel = &lvl
 			}
 		case sprmPIlfo:
-			if len(prl.operand) >= 2 {
-				ilfo := int(binary.LittleEndian.Uint16(prl.operand[:2]))
+			if len(operand) >= 2 {
+				ilfo := int(binary.LittleEndian.Uint16(operand[:2]))
 				p.NumID = &ilfo
 			}
 		case sprmPBrcLeft80, sprmPBrcLeft:
-			if len(prl.operand) >= 4 {
+			if len(operand) >= 4 {
 				// Non-zero border type indicates border present.
-				if prl.operand[1] != 0 && prl.operand[1] != 0xFF {
+				if operand[1] != 0 && operand[1] != 0xFF {
 					p.HasLeftBorder = true
 				}
 			}
 		case sprmPShd80:
-			if len(prl.operand) >= 2 {
-				icoBack := (binary.LittleEndian.Uint16(prl.operand[:2]) >> 5) & 0x1F
+			if len(operand) >= 2 {
+				icoBack := (binary.LittleEndian.Uint16(operand[:2]) >> 5) & 0x1F
 				if hex := docIcoHex(byte(icoBack)); hex != "" && hex != "FFFFFF" {
 					p.ShadingHex = hex
 				}
 			}
 		case sprmPShd:
-			if len(prl.operand) >= 8 {
-				cvBack := prl.operand[4:8]
+			if len(operand) >= 8 {
+				cvBack := operand[4:8]
 				if cvBack[3] == 0 {
-					hex := fmt.Sprintf("%02X%02X%02X", cvBack[0], cvBack[1], cvBack[2])
+					hex := rgbHex(cvBack[0], cvBack[1], cvBack[2])
 					if hex != "FFFFFF" {
 						p.ShadingHex = hex
 					}
 				}
 			}
 		}
-	}
+	})
 }
 
 func applyCharSprms(grpprl []byte, c *CharProps, fonts []string, istdStyle *uint16, picLoc *int32, isSpec *bool) {
 	if c == nil || len(grpprl) == 0 {
 		return
 	}
-	for _, prl := range iterSprms(grpprl) {
-		switch prl.op {
+	walkSprms(grpprl, func(op uint16, operand []byte) {
+		switch op {
 		case sprmCIstd:
-			if istdStyle != nil && len(prl.operand) >= 2 {
-				*istdStyle = binary.LittleEndian.Uint16(prl.operand[:2])
+			if istdStyle != nil && len(operand) >= 2 {
+				*istdStyle = binary.LittleEndian.Uint16(operand[:2])
 			}
 		case sprmCFBold:
-			if len(prl.operand) >= 1 {
-				c.Bold = c.Bold.Toggle(prl.operand[0])
+			if len(operand) >= 1 {
+				c.Bold = c.Bold.Toggle(operand[0])
 			}
 		case sprmCFItalic:
-			if len(prl.operand) >= 1 {
-				c.Italic = c.Italic.Toggle(prl.operand[0])
+			if len(operand) >= 1 {
+				c.Italic = c.Italic.Toggle(operand[0])
 			}
 		case sprmCFStrike, sprmCFDStrike:
-			if len(prl.operand) >= 1 {
-				c.Strike = c.Strike.Toggle(prl.operand[0])
+			if len(operand) >= 1 {
+				c.Strike = c.Strike.Toggle(operand[0])
 			}
 		case sprmCFSmallCaps:
-			if len(prl.operand) >= 1 {
-				c.SmallCaps = c.SmallCaps.Toggle(prl.operand[0])
+			if len(operand) >= 1 {
+				c.SmallCaps = c.SmallCaps.Toggle(operand[0])
 			}
 		case sprmCFCaps:
-			if len(prl.operand) >= 1 {
-				c.Caps = c.Caps.Toggle(prl.operand[0])
+			if len(operand) >= 1 {
+				c.Caps = c.Caps.Toggle(operand[0])
 			}
 		case sprmCFVanish:
-			if len(prl.operand) >= 1 {
-				c.Hidden = c.Hidden.Toggle(prl.operand[0])
+			if len(operand) >= 1 {
+				c.Hidden = c.Hidden.Toggle(operand[0])
 			}
 		case sprmCKul:
-			if len(prl.operand) >= 1 {
-				if prl.operand[0] == 0 {
+			if len(operand) >= 1 {
+				if operand[0] == 0 {
 					c.Underline = "none"
 				} else {
 					c.Underline = "single"
 				}
 			}
 		case sprmCIco:
-			if len(prl.operand) >= 1 {
-				if hex := docIcoHex(prl.operand[0]); hex != "" {
+			if len(operand) >= 1 {
+				if hex := docIcoHex(operand[0]); hex != "" {
 					c.ColorHex = hex
 				}
 			}
 		case sprmCCv:
-			if len(prl.operand) >= 4 {
-				if prl.operand[3] != 0xFF {
-					c.ColorHex = fmt.Sprintf("%02X%02X%02X", prl.operand[0], prl.operand[1], prl.operand[2])
+			if len(operand) >= 4 {
+				if operand[3] != 0xFF {
+					c.ColorHex = rgbHex(operand[0], operand[1], operand[2])
 				} else {
 					c.ColorHex = "auto"
 				}
 			}
 		case sprmCHps:
-			if len(prl.operand) >= 2 {
-				sz := float64(binary.LittleEndian.Uint16(prl.operand[:2])) / 2.0
+			if len(operand) >= 2 {
+				sz := float64(binary.LittleEndian.Uint16(operand[:2])) / 2.0
 				if sz > 0 && sz < 400 {
 					c.FontSizePt = &sz
 				}
 			}
 		case sprmCHpsPos:
-			if len(prl.operand) >= 2 {
-				pos := int16(binary.LittleEndian.Uint16(prl.operand[:2]))
+			if len(operand) >= 2 {
+				pos := int16(binary.LittleEndian.Uint16(operand[:2]))
 				if pos > 0 {
 					c.VertAlign = "superscript"
 				} else if pos < 0 {
@@ -329,35 +336,35 @@ func applyCharSprms(grpprl []byte, c *CharProps, fonts []string, istdStyle *uint
 				}
 			}
 		case sprmCFtc0, sprmCFtc1, sprmCFtcBi:
-			if len(prl.operand) >= 2 && prl.op == sprmCFtc0 {
-				ftc := int(binary.LittleEndian.Uint16(prl.operand[:2]))
+			if len(operand) >= 2 && op == sprmCFtc0 {
+				ftc := int(binary.LittleEndian.Uint16(operand[:2]))
 				if ftc >= 0 && ftc < len(fonts) && fonts[ftc] != "" {
 					c.FontFamily = fonts[ftc]
 				}
-			} else if len(prl.operand) >= 2 && c.FontFamily == "" {
-				ftc := int(binary.LittleEndian.Uint16(prl.operand[:2]))
+			} else if len(operand) >= 2 && c.FontFamily == "" {
+				ftc := int(binary.LittleEndian.Uint16(operand[:2]))
 				if ftc >= 0 && ftc < len(fonts) && fonts[ftc] != "" {
 					c.FontFamily = fonts[ftc]
 				}
 			}
 		case sprmCHighlight:
-			if len(prl.operand) >= 1 {
-				if prl.operand[0] == 0 {
+			if len(operand) >= 1 {
+				if operand[0] == 0 {
 					c.HighlightHex = "none"
-				} else if hex := docIcoHex(prl.operand[0]); hex != "" {
+				} else if hex := docIcoHex(operand[0]); hex != "" {
 					c.HighlightHex = hex
 				}
 			}
 		case sprmCFSpec:
-			if isSpec != nil && len(prl.operand) >= 1 {
-				*isSpec = prl.operand[0] != 0
+			if isSpec != nil && len(operand) >= 1 {
+				*isSpec = operand[0] != 0
 			}
 		case sprmCPicLoc:
-			if picLoc != nil && len(prl.operand) >= 4 {
-				*picLoc = int32(binary.LittleEndian.Uint32(prl.operand[:4]))
+			if picLoc != nil && len(operand) >= 4 {
+				*picLoc = int32(binary.LittleEndian.Uint32(operand[:4]))
 			}
 		}
-	}
+	})
 }
 
 func docIcoHex(ico byte) string {

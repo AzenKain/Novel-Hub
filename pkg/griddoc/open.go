@@ -61,7 +61,7 @@ func ParseBytes(data []byte, filename string) (*Workbook, error) {
 			if fmtName != "ots" {
 				fmtName = "ods"
 			}
-			return parseODSBytes(data, fmtName)
+			return parseODSZipIndex(idx, fmtName)
 		}
 		if _, hasWbBin := idx.files["xl/workbook.bin"]; hasWbBin {
 			return parseXLSBZip(zr)
@@ -77,7 +77,7 @@ func ParseBytes(data []byte, filename string) (*Workbook, error) {
 		}
 		switch ext {
 		case "ods", "ots":
-			return parseODSBytes(data, ext)
+			return parseODSZipIndex(idx, ext)
 		case "xlsb":
 			return parseXLSBZip(zr)
 		default:

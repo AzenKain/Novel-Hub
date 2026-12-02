@@ -146,6 +146,7 @@ type Document struct {
 	Footnotes    map[string][]Block
 	Endnotes     map[string][]Block
 	Images       []EmbeddedImage
+	imageIdx     map[string]struct{}
 }
 
 // NewDocument initializes an empty Document with initialized maps and defaults.
@@ -188,11 +189,19 @@ func (d *Document) AddImage(img EmbeddedImage) {
 	if d == nil || img.Path == "" || len(img.Data) == 0 || len(img.Data) > MaxImageBytes {
 		return
 	}
-	for _, existing := range d.Images {
-		if strings.EqualFold(existing.Path, img.Path) {
-			return
+	if d.imageIdx == nil {
+		d.imageIdx = make(map[string]struct{}, len(d.Images)+4)
+	}
+	if len(d.imageIdx) < len(d.Images) {
+		for _, existing := range d.Images {
+			d.imageIdx[strings.ToLower(existing.Path)] = struct{}{}
 		}
 	}
+	key := strings.ToLower(img.Path)
+	if _, exists := d.imageIdx[key]; exists {
+		return
+	}
+	d.imageIdx[key] = struct{}{}
 	d.Images = append(d.Images, img)
 }
 

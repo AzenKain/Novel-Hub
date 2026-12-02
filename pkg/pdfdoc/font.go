@@ -48,11 +48,51 @@ type fontDecoder struct {
 	singleByteMap      [256]string
 	singleByteUnmapped [256]bool
 	widths             map[uint32]float64
+	fastWidths         [256]float64
+	hasFastWidth       [256]bool
 	defaultWidth       float64
 	verticalWidths     map[uint32]float64
 	verticalDefaultW   float64
 	spaceCode          uint32
 	hasSpaceCode       bool
+}
+
+var (
+	winAnsiStrTable     [256]string
+	macRomanStrTable    [256]string
+	macExpertStrTable   [256]string
+	pdfDocStrTable      [256]string
+	standardStrTable    [256]string
+	symbolStrTable      [256]string
+	zapfDingbatsStrTbl  [256]string
+)
+
+func init() {
+	for i := 0; i < 256; i++ {
+		if r := winAnsiEncoding[i]; r != 0 {
+			winAnsiStrTable[i] = string(r)
+		}
+		if r := macRomanEncoding[i]; r != 0 {
+			macRomanStrTable[i] = string(r)
+		} else if i >= 0x20 && i < 0x7f {
+			macRomanStrTable[i] = string(rune(i))
+		}
+		if r := macExpertEncoding[i]; r != 0 {
+			macExpertStrTable[i] = string(r)
+		}
+		if r := pdfDocEncoding[i]; r != 0 {
+			pdfDocStrTable[i] = string(r)
+		}
+		if r := standardEncoding[i]; r != 0 {
+			standardStrTable[i] = string(r)
+		}
+		if r := symbolEncoding[i]; r != 0 {
+			symbolStrTable[i] = string(r)
+		}
+		if r := zapfDingbatsEncoding[i]; r != 0 {
+			zapfDingbatsStrTbl[i] = string(r)
+		}
+	}
 }
 
 func newFontDecoder(doc *Document, fontObj Object) *fontDecoder {
@@ -108,6 +148,12 @@ func newFontDecoder(doc *Document, fontObj Object) *fontDecoder {
 			fd.codeByteLens = []int{2}
 		} else {
 			fd.codeByteLens = []int{1}
+		}
+	}
+	for code, w := range fd.widths {
+		if code < 256 {
+			fd.fastWidths[code] = w
+			fd.hasFastWidth[code] = true
 		}
 	}
 	return fd
@@ -346,53 +392,22 @@ func (fd *fontDecoder) parseEncoding(doc *Document, dict Dict) {
 }
 
 func (fd *fontDecoder) initSingleByteEncoding(encName string) {
-	clear(fd.singleByteMap[:])
 	clear(fd.singleByteUnmapped[:])
 	switch encName {
 	case "MacRomanEncoding":
-		for i := 0; i < 256; i++ {
-			if r := macRomanEncoding[i]; r != 0 {
-				fd.singleByteMap[i] = string(r)
-			} else if i >= 0x20 && i < 0x7f {
-				fd.singleByteMap[i] = string(rune(i))
-			}
-		}
+		fd.singleByteMap = macRomanStrTable
 	case "PDFDocEncoding":
-		for i := 0; i < 256; i++ {
-			if r := pdfDocEncoding[i]; r != 0 {
-				fd.singleByteMap[i] = string(r)
-			}
-		}
+		fd.singleByteMap = pdfDocStrTable
 	case "StandardEncoding":
-		for i := 0; i < 256; i++ {
-			if r := standardEncoding[i]; r != 0 {
-				fd.singleByteMap[i] = string(r)
-			}
-		}
+		fd.singleByteMap = standardStrTable
 	case "SymbolEncoding":
-		for i := 0; i < 256; i++ {
-			if r := symbolEncoding[i]; r != 0 {
-				fd.singleByteMap[i] = string(r)
-			}
-		}
+		fd.singleByteMap = symbolStrTable
 	case "ZapfDingbatsEncoding":
-		for i := 0; i < 256; i++ {
-			if r := zapfDingbatsEncoding[i]; r != 0 {
-				fd.singleByteMap[i] = string(r)
-			}
-		}
+		fd.singleByteMap = zapfDingbatsStrTbl
 	case "MacExpertEncoding":
-		for i := 0; i < 256; i++ {
-			if r := macExpertEncoding[i]; r != 0 {
-				fd.singleByteMap[i] = string(r)
-			}
-		}
+		fd.singleByteMap = macExpertStrTable
 	default: // WinAnsiEncoding
-		for i := 0; i < 256; i++ {
-			if r := winAnsiEncoding[i]; r != 0 {
-				fd.singleByteMap[i] = string(r)
-			}
-		}
+		fd.singleByteMap = winAnsiStrTable
 	}
 }
 
@@ -635,42 +650,59 @@ func decodeCMapTarget(b []byte) string {
 	return string(utf16.Decode(u16))
 }
 
-func (fd *fontDecoder) matchNextCodeLen(raw []byte, pos int) int {
+func (fd *fontDecoder) matchNextCode(raw []byte, pos int) (int, uint32, string, bool) {
 	rem := raw[pos:]
 	if len(fd.codespaces) > 0 {
 		for _, cs := range fd.codespaces {
 			if cs.matches(rem) {
 				n := len(cs.low)
+				code := bytesToUint32(rem[:n])
 				// When both a shorter and longer range could apply, confirm direct map hit if needed.
-				if _, ok := fd.toUnicode[cmapKey{byteLen: uint8(n), code: bytesToUint32(rem[:n])}]; ok {
-					return n
+				if u, ok := fd.toUnicode[cmapKey{byteLen: uint8(n), code: code}]; ok {
+					return n, code, u, true
 				}
 			}
 		}
 		for _, cs := range fd.codespaces {
 			if cs.matches(rem) {
-				return len(cs.low)
+				n := len(cs.low)
+				return n, bytesToUint32(rem[:n]), "", false
 			}
 		}
 	}
 	if len(fd.codeByteLens) > 1 {
 		for _, n := range fd.codeByteLens {
 			if n <= len(rem) {
-				key := cmapKey{byteLen: uint8(n), code: bytesToUint32(rem[:n])}
-				if _, ok := fd.toUnicode[key]; ok {
-					return n
+				code := bytesToUint32(rem[:n])
+				if u, ok := fd.toUnicode[cmapKey{byteLen: uint8(n), code: code}]; ok {
+					return n, code, u, true
 				}
 			}
 		}
-		return fd.codeByteLens[0]
+		n := fd.codeByteLens[0]
+		if n > len(rem) {
+			n = len(rem)
+		}
+		code := bytesToUint32(rem[:n])
+		u, ok := fd.toUnicode[cmapKey{byteLen: uint8(n), code: code}]
+		return n, code, u, ok
 	}
+	n := 1
 	if len(fd.codeByteLens) == 1 {
-		return fd.codeByteLens[0]
+		n = fd.codeByteLens[0]
+	} else if fd.isTwoByte {
+		n = 2
 	}
-	if fd.isTwoByte {
-		return 2
+	if n > len(rem) {
+		n = len(rem)
 	}
-	return 1
+	code := bytesToUint32(rem[:n])
+	if len(fd.toUnicode) > 0 {
+		if u, ok := fd.toUnicode[cmapKey{byteLen: uint8(n), code: code}]; ok {
+			return n, code, u, true
+		}
+	}
+	return n, code, "", false
 }
 
 // DecodeStringDetailed decodes PDF character codes and returns:
@@ -704,7 +736,9 @@ func (fd *fontDecoder) DecodeStringDetailed(raw []byte, charSpace, wordSpace, fo
 			glyphCount++
 			b.WriteRune(r)
 			w := fd.defaultWidth
-			if gw, ok := fd.widths[uint32(r)]; ok {
+			if r >= 0 && r < 256 && fd.hasFastWidth[r] {
+				w = fd.fastWidths[r]
+			} else if gw, ok := fd.widths[uint32(r)]; ok {
 				w = gw
 			}
 			ws := 0.0
@@ -717,18 +751,13 @@ func (fd *fontDecoder) DecodeStringDetailed(raw []byte, charSpace, wordSpace, fo
 	}
 
 	for i := 0; i < len(raw); {
-		codeLen := fd.matchNextCodeLen(raw, i)
-		if i+codeLen > len(raw) {
-			codeLen = len(raw) - i
-		}
-		code := bytesToUint32(raw[i : i+codeLen])
+		codeLen, code, uniStr, hasUni := fd.matchNextCode(raw, i)
 		i += codeLen
 		glyphCount++
 
-		key := cmapKey{byteLen: uint8(codeLen), code: code}
-		if s, ok := fd.toUnicode[key]; ok {
+		if hasUni {
 			flushSurrogate()
-			b.WriteString(s)
+			b.WriteString(uniStr)
 		} else if fd.isTwoByte {
 			if fd.predefinedUTF16 && codeLen == 2 {
 				u := uint16(code)
@@ -763,6 +792,8 @@ func (fd *fontDecoder) DecodeStringDetailed(raw []byte, charSpace, wordSpace, fo
 			if vw, ok := fd.verticalWidths[code]; ok {
 				w = vw
 			}
+		} else if code < 256 && fd.hasFastWidth[code] {
+			w = fd.fastWidths[code]
 		} else if gw, ok := fd.widths[code]; ok {
 			w = gw
 		}

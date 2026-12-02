@@ -44,12 +44,15 @@ export const GridToolbar: React.FC<GridToolbarProps> = ({
   onToggleFullscreen,
 }) => {
   return (
-    <div className="grid-reader-toolbar flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b text-xs">
-      <div className="flex items-center gap-2 min-w-0">
+    <div
+      data-testid="grid-toolbar"
+      className="grid-reader-toolbar flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 border-b text-xs"
+    >
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
         <span className="px-2 py-0.5 rounded font-semibold uppercase tracking-wide bg-emerald-600 text-white">
           {format || "GRID"}
         </span>
-        <span className="opacity-75 whitespace-nowrap">
+        <span className="opacity-75 whitespace-nowrap hidden min-[420px]:inline">
           {t("reader.grid.rows_cols", "{{rows}} × {{cols}}", {
             rows: maxRow,
             cols: maxCol,
@@ -69,7 +72,7 @@ export const GridToolbar: React.FC<GridToolbarProps> = ({
       </div>
 
       {/* In-sheet search */}
-      <div className="flex items-center gap-1 flex-1 max-w-sm min-w-[180px]">
+      <div className="flex items-center gap-1 flex-1 max-w-sm min-w-27.5 sm:min-w-45">
         <div className="relative flex-1">
           <Search className="w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 opacity-50 pointer-events-none" />
           <input
@@ -119,7 +122,7 @@ export const GridToolbar: React.FC<GridToolbarProps> = ({
       </div>
 
       {/* View & display toggles */}
-      <div className="flex items-center gap-1 flex-wrap">
+      <div className="flex items-center gap-1 flex-nowrap sm:flex-wrap overflow-x-auto no-scrollbar max-w-full">
         <button
           type="button"
           onClick={onToggleFormulas}

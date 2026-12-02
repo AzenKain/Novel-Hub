@@ -139,6 +139,58 @@ var (
 	tocHrefAnchorRegex = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a>`)
 )
 
+type zipEntryIndex struct {
+	files       []*zip.File
+	byExact     map[string]*zip.File
+	byNorm      map[string]*zip.File
+	byNormLower map[string]*zip.File
+}
+
+func newZipEntryIndex(r *zip.ReadCloser) *zipEntryIndex {
+	idx := &zipEntryIndex{
+		files:       r.File,
+		byExact:     make(map[string]*zip.File, len(r.File)),
+		byNorm:      make(map[string]*zip.File, len(r.File)),
+		byNormLower: make(map[string]*zip.File, len(r.File)),
+	}
+	for _, f := range r.File {
+		if _, exists := idx.byExact[f.Name]; !exists {
+			idx.byExact[f.Name] = f
+		}
+		if nf, ok := ebookparse.NormalizeArchiveEntryPath(f.Name); ok {
+			if _, exists := idx.byNorm[nf]; !exists {
+				idx.byNorm[nf] = f
+			}
+			low := strings.ToLower(nf)
+			if _, exists := idx.byNormLower[low]; !exists {
+				idx.byNormLower[low] = f
+			}
+		}
+	}
+	return idx
+}
+
+func (idx *zipEntryIndex) lookup(name string) (*zip.File, error) {
+	if decoded, err := url.PathUnescape(name); err == nil {
+		name = decoded
+	}
+	if f, ok := idx.byExact[name]; ok {
+		return f, nil
+	}
+	if normTarget, ok := ebookparse.NormalizeArchiveEntryPath(name); ok {
+		if f, exists := idx.byExact[normTarget]; exists {
+			return f, nil
+		}
+		if f, exists := idx.byNorm[normTarget]; exists {
+			return f, nil
+		}
+		if f, exists := idx.byNormLower[strings.ToLower(normTarget)]; exists {
+			return f, nil
+		}
+	}
+	return nil, errors.New("file not found in zip: " + name)
+}
+
 func openEPUBArchive(filePath string) (*zip.ReadCloser, error) {
 	r, err := zip.OpenReader(filePath)
 	if err != nil {
@@ -163,15 +215,20 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 		return nil, err
 	}
 	defer r.Close()
-	return parseMetadataFromZip(r, filePath)
+	idx := newZipEntryIndex(r)
+	opfPath, pkg, err := parsePackageFromIndex(idx)
+	if err != nil {
+		return nil, err
+	}
+	return buildMetadataFromPackage(idx, opfPath, pkg, filePath), nil
 }
 
-func parsePackageFromZip(r *zip.ReadCloser) (string, Package, error) {
-	opfPath, err := findOPFPath(r)
+func parsePackageFromIndex(idx *zipEntryIndex) (string, Package, error) {
+	opfPath, err := findOPFPath(idx)
 	if err != nil {
 		return "", Package{}, err
 	}
-	opfFile, err := getZipFile(r, opfPath)
+	opfFile, err := idx.lookup(opfPath)
 	if err != nil {
 		return "", Package{}, err
 	}
@@ -188,12 +245,7 @@ func parsePackageFromZip(r *zip.ReadCloser) (string, Package, error) {
 	return opfPath, pkg, nil
 }
 
-func parseMetadataFromZip(r *zip.ReadCloser, filePath string) (*ebookparse.BookMetadata, error) {
-	opfPath, pkg, err := parsePackageFromZip(r)
-	if err != nil {
-		return nil, err
-	}
-
+func buildMetadataFromPackage(idx *zipEntryIndex, opfPath string, pkg Package, filePath string) *ebookparse.BookMetadata {
 	normalized := normalizeMetadata(pkg.Metadata)
 	title := normalized.Title
 	if strings.TrimSpace(title) == "" {
@@ -214,7 +266,7 @@ func parseMetadataFromZip(r *zip.ReadCloser, filePath string) (*ebookparse.BookM
 	meta.MetadataJSON, _ = jsonx.MarshalString(normalized)
 
 	baseDir := posixDir(opfPath)
-	coverData, coverType := resolveEPUBCover(r, baseDir, pkg)
+	coverData, coverType := resolveEPUBCover(idx, baseDir, pkg)
 	if len(coverData) > 0 {
 		meta.CoverData = coverData
 		meta.CoverType = ebookparse.NormalizeImageMIME(coverType, coverData)
@@ -226,10 +278,10 @@ func parseMetadataFromZip(r *zip.ReadCloser, filePath string) (*ebookparse.BookM
 		meta.CoverType = "image/svg+xml"
 	}
 
-	return meta, nil
+	return meta
 }
 
-func resolveEPUBCover(r *zip.ReadCloser, baseDir string, pkg Package) ([]byte, string) {
+func resolveEPUBCover(idx *zipEntryIndex, baseDir string, pkg Package) ([]byte, string) {
 	var coverID string
 	for _, m := range pkg.Metadata.Meta {
 		if strings.EqualFold(m.Name, "cover") || strings.EqualFold(m.Property, "cover") {
@@ -245,7 +297,7 @@ func resolveEPUBCover(r *zip.ReadCloser, baseDir string, pkg Package) ([]byte, s
 
 	tryReadCoverImage := func(itemHref, mediaType string) ([]byte, string, bool) {
 		coverPath := resolveEPUBHref(baseDir, itemHref)
-		f, err := getZipFile(r, coverPath)
+		f, err := idx.lookup(coverPath)
 		if err != nil {
 			return nil, "", false
 		}
@@ -258,7 +310,7 @@ func resolveEPUBCover(r *zip.ReadCloser, baseDir string, pkg Package) ([]byte, s
 
 	tryCoverHTMLPage := func(htmlHref string) ([]byte, string, bool) {
 		pagePath := resolveEPUBHref(baseDir, htmlHref)
-		f, err := getZipFile(r, pagePath)
+		f, err := idx.lookup(pagePath)
 		if err != nil {
 			return nil, "", false
 		}
@@ -276,7 +328,7 @@ func resolveEPUBCover(r *zip.ReadCloser, baseDir string, pkg Package) ([]byte, s
 				continue
 			}
 			imgPath := resolveEPUBHref(pageDir, imgHref)
-			if imgFile, err := getZipFile(r, imgPath); err == nil {
+			if imgFile, err := idx.lookup(imgPath); err == nil {
 				if imgData, rerr := ebookparse.ReadZIPFileLimit(imgFile, constants.MaxCoverBytes); rerr == nil && len(imgData) > 0 {
 					return imgData, ebookparse.NormalizeImageMIME(imgPath, imgData), true
 				}
@@ -617,9 +669,9 @@ type NCXContent struct {
 	Src string `xml:"src,attr"`
 }
 
-func parseNCXTOCEntries(r *zip.ReadCloser, ncxPath string) []TOCItem {
+func parseNCXTOCEntries(idx *zipEntryIndex, ncxPath string) []TOCItem {
 	var items []TOCItem
-	ncxFile, err := getZipFile(r, ncxPath)
+	ncxFile, err := idx.lookup(ncxPath)
 	if err != nil {
 		return items
 	}
@@ -723,9 +775,9 @@ func extractPrimaryTOCNavHTML(doc string) string {
 	return ""
 }
 
-func parseEPUB3NavTOCEntries(r *zip.ReadCloser, navPath string) []TOCItem {
+func parseEPUB3NavTOCEntries(idx *zipEntryIndex, navPath string) []TOCItem {
 	var items []TOCItem
-	navFile, err := getZipFile(r, navPath)
+	navFile, err := idx.lookup(navPath)
 	if err != nil {
 		return items
 	}
@@ -761,15 +813,15 @@ func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
 		return nil, err
 	}
 	defer r.Close()
-	return parseSpineFromZip(r)
-}
-
-func parseSpineFromZip(r *zip.ReadCloser) ([]ebookparse.ChapterData, error) {
-	opfPath, pkg, err := parsePackageFromZip(r)
+	idx := newZipEntryIndex(r)
+	opfPath, pkg, err := parsePackageFromIndex(idx)
 	if err != nil {
 		return nil, err
 	}
+	return buildSpineFromPackage(idx, opfPath, pkg)
+}
 
+func buildSpineFromPackage(idx *zipEntryIndex, opfPath string, pkg Package) ([]ebookparse.ChapterData, error) {
 	baseDir := posixDir(opfPath)
 	itemsMap := make(map[string]Item)
 	var ncxPath string
@@ -790,10 +842,10 @@ func parseSpineFromZip(r *zip.ReadCloser) ([]ebookparse.ChapterData, error) {
 
 	var tocEntries []TOCItem
 	if ncxPath != "" {
-		tocEntries = parseNCXTOCEntries(r, ncxPath)
+		tocEntries = parseNCXTOCEntries(idx, ncxPath)
 	}
 	if len(tocEntries) == 0 && navPath != "" {
-		tocEntries = parseEPUB3NavTOCEntries(r, navPath)
+		tocEntries = parseEPUB3NavTOCEntries(idx, navPath)
 	}
 
 	coverHrefs := make(map[string]struct{})
@@ -863,7 +915,7 @@ func parseSpineFromZip(r *zip.ReadCloser) ([]ebookparse.ChapterData, error) {
 			if coveredPaths[chPath] {
 				continue
 			}
-			title := extractChapterTitleFromZip(r, chPath, item, coverHrefs, index)
+			title := extractChapterTitleFromIndex(idx, chPath, item, coverHrefs, index)
 			chapters = append(chapters, ebookparse.ChapterData{
 				Title:       title,
 				ContentPath: chPath,
@@ -882,7 +934,7 @@ func parseSpineFromZip(r *zip.ReadCloser) ([]ebookparse.ChapterData, error) {
 			continue
 		}
 		chPath := resolveEPUBHref(baseDir, item.Href)
-		title := extractChapterTitleFromZip(r, chPath, item, coverHrefs, index)
+		title := extractChapterTitleFromIndex(idx, chPath, item, coverHrefs, index)
 		chapters = append(chapters, ebookparse.ChapterData{
 			Title:       title,
 			ContentPath: chPath,
@@ -894,12 +946,12 @@ func parseSpineFromZip(r *zip.ReadCloser) ([]ebookparse.ChapterData, error) {
 	return chapters, nil
 }
 
-func extractChapterTitleFromZip(r *zip.ReadCloser, chPath string, item Item, coverHrefs map[string]struct{}, index int) string {
+func extractChapterTitleFromIndex(idx *zipEntryIndex, chPath string, item Item, coverHrefs map[string]struct{}, index int) string {
 	var title string
 	if _, isCover := coverHrefs[chPath]; isCover || strings.Contains(strings.ToLower(item.ID), "titlepage") || strings.Contains(strings.ToLower(item.Href), "titlepage") {
 		title = "Cover"
 	} else {
-		title = extractTitleFromZip(r, chPath)
+		title = extractTitleFromIndex(idx, chPath)
 	}
 	if title == "" {
 		base := strings.TrimSuffix(filepath.Base(item.Href), filepath.Ext(item.Href))
@@ -914,8 +966,8 @@ func extractChapterTitleFromZip(r *zip.ReadCloser, chPath string, item Item, cov
 	return ebookparse.CleanChapterTitle(title)
 }
 
-func extractTitleFromZip(r *zip.ReadCloser, filePath string) string {
-	f, err := getZipFile(r, filePath)
+func extractTitleFromIndex(idx *zipEntryIndex, filePath string) string {
+	f, err := idx.lookup(filePath)
 	if err != nil {
 		return ""
 	}
@@ -976,18 +1028,20 @@ func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
 		return nil, err
 	}
 	defer r.Close()
+	idx := newZipEntryIndex(r)
 
-	meta, err := parseMetadataFromZip(r, filePath)
+	opfPath, pkg, err := parsePackageFromIndex(idx)
 	if err != nil {
 		return nil, err
 	}
-	spine, err := parseSpineFromZip(r)
+	meta := buildMetadataFromPackage(idx, opfPath, pkg, filePath)
+	spine, err := buildSpineFromPackage(idx, opfPath, pkg)
 	if err != nil {
 		return nil, err
 	}
 
 	for i := range spine {
-		if data, aerr := getAssetFromZip(r, spine[i].ContentPath); aerr == nil {
+		if data, aerr := getAssetFromIndex(idx, spine[i].ContentPath); aerr == nil {
 			spine[i].Content = string(data)
 		}
 	}
@@ -1006,19 +1060,35 @@ func (p *Parser) GetChapterContent(filePath, contentPath string) (string, error)
 	return string(data), nil
 }
 
+func (p *Parser) GetAssets(filePath string, assetPaths []string) (map[string][]byte, error) {
+	r, err := openEPUBArchive(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	idx := newZipEntryIndex(r)
+	out := make(map[string][]byte, len(assetPaths))
+	for _, ap := range assetPaths {
+		if data, aerr := getAssetFromIndex(idx, ap); aerr == nil {
+			out[ap] = data
+		}
+	}
+	return out, nil
+}
+
 func (p *Parser) GetAsset(filePath, assetPath string) ([]byte, error) {
 	r, err := openEPUBArchive(filePath)
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
-	return getAssetFromZip(r, assetPath)
+	return getAssetFromIndex(newZipEntryIndex(r), assetPath)
 }
 
-func getAssetFromZip(r *zip.ReadCloser, assetPath string) ([]byte, error) {
+func getAssetFromIndex(idx *zipEntryIndex, assetPath string) ([]byte, error) {
 	assetPathClean, _, _ := strings.Cut(assetPath, "#")
 	assetPathClean, _, _ = strings.Cut(assetPathClean, "?")
-	f, err := getZipFile(r, assetPathClean)
+	f, err := idx.lookup(assetPathClean)
 	if err != nil {
 		return nil, err
 	}
@@ -1031,8 +1101,9 @@ func (p *Parser) ListImages(filePath string) ([]string, error) {
 		return nil, err
 	}
 	defer r.Close()
+	idx := newZipEntryIndex(r)
 
-	opfPath, pkg, err := parsePackageFromZip(r)
+	opfPath, pkg, err := parsePackageFromIndex(idx)
 	if err != nil {
 		return nil, err
 	}
@@ -1041,7 +1112,7 @@ func (p *Parser) ListImages(filePath string) ([]string, error) {
 	var images []string
 	seen := make(map[string]bool)
 	for _, item := range pkg.Manifest.Items {
-		if isImageManifestItem(r, baseDir, item) {
+		if isImageManifestItem(idx, baseDir, item) {
 			imgPath := resolveEPUBHref(baseDir, item.Href)
 			if imgPath != "" && !seen[imgPath] {
 				seen[imgPath] = true
@@ -1053,7 +1124,7 @@ func (p *Parser) ListImages(filePath string) ([]string, error) {
 	return images, nil
 }
 
-func isImageManifestItem(r *zip.ReadCloser, baseDir string, item Item) bool {
+func isImageManifestItem(idx *zipEntryIndex, baseDir string, item Item) bool {
 	if strings.HasPrefix(strings.ToLower(item.MediaType), "image/") {
 		return true
 	}
@@ -1061,7 +1132,7 @@ func isImageManifestItem(r *zip.ReadCloser, baseDir string, item Item) bool {
 		return false
 	}
 	p := resolveEPUBHref(baseDir, item.Href)
-	f, err := getZipFile(r, p)
+	f, err := idx.lookup(p)
 	if err != nil {
 		return false
 	}
@@ -1075,8 +1146,8 @@ func isImageManifestItem(r *zip.ReadCloser, baseDir string, item Item) bool {
 	return strings.HasPrefix(http.DetectContentType(buf[:n]), "image/")
 }
 
-func findOPFPath(r *zip.ReadCloser) (string, error) {
-	containerFile, err := getZipFile(r, "META-INF/container.xml")
+func findOPFPath(idx *zipEntryIndex) (string, error) {
+	containerFile, err := idx.lookup("META-INF/container.xml")
 	if err == nil {
 		rc, oerr := containerFile.Open()
 		if oerr == nil {
@@ -1102,7 +1173,7 @@ func findOPFPath(r *zip.ReadCloser) (string, error) {
 	}
 
 	// Fallback: scan archive for any .opf file if container.xml is missing or malformed.
-	for _, f := range r.File {
+	for _, f := range idx.files {
 		if strings.HasSuffix(strings.ToLower(f.Name), ".opf") {
 			if norm, ok := ebookparse.NormalizeArchiveEntryPath(f.Name); ok {
 				return norm, nil
@@ -1113,23 +1184,7 @@ func findOPFPath(r *zip.ReadCloser) (string, error) {
 }
 
 func getZipFile(r *zip.ReadCloser, name string) (*zip.File, error) {
-	if decoded, err := url.PathUnescape(name); err == nil {
-		name = decoded
-	}
-	normTarget, ok := ebookparse.NormalizeArchiveEntryPath(name)
-	for _, f := range r.File {
-		if f.Name == name || (ok && f.Name == normTarget) {
-			return f, nil
-		}
-	}
-	if ok {
-		for _, f := range r.File {
-			if nf, nok := ebookparse.NormalizeArchiveEntryPath(f.Name); nok && (nf == normTarget || strings.EqualFold(nf, normTarget)) {
-				return f, nil
-			}
-		}
-	}
-	return nil, errors.New("file not found in zip: " + name)
+	return newZipEntryIndex(r).lookup(name)
 }
 
 func looksLikeImagePath(href string) bool {

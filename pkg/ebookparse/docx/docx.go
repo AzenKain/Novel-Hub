@@ -194,6 +194,29 @@ func (p *Parser) GetChapterContent(filePath, contentPath string) (string, error)
 	}), nil
 }
 
+func (p *Parser) GetAssets(filePath string, assetPaths []string) (map[string][]byte, error) {
+	doc, err := worddoc.OpenDOCX(filePath)
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[string][]byte, len(doc.Images)*2)
+	for _, img := range doc.Images {
+		pSlash := strings.TrimLeft(filepath.ToSlash(img.Path), "/")
+		byKey[strings.ToLower(pSlash)] = img.Data
+		byKey[strings.ToLower(strings.TrimPrefix(pSlash, "word/"))] = img.Data
+	}
+	out := make(map[string][]byte, len(assetPaths))
+	for _, ap := range assetPaths {
+		clean := strings.ToLower(strings.TrimLeft(filepath.ToSlash(strings.SplitN(ap, "?", 2)[0]), "/"))
+		if data, ok := byKey[clean]; ok {
+			out[ap] = data
+		} else if data, ok := byKey["word/"+clean]; ok {
+			out[ap] = data
+		}
+	}
+	return out, nil
+}
+
 func (p *Parser) GetAsset(filePath, assetPath string) ([]byte, error) {
 	doc, err := worddoc.OpenDOCX(filePath)
 	if err != nil {

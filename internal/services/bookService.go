@@ -105,6 +105,11 @@ type cachedGridWorkbook struct {
 	wb  *griddoc.Workbook
 }
 
+type cachedPresentationDeck struct {
+	key string
+	dto *response.DeckDocumentResponse
+}
+
 type bookService struct {
 	bookRepo       repositories.BookDBRepository
 	featureRepo    repositories.FeatureRepository
@@ -120,6 +125,9 @@ type bookService struct {
 	gridWbMu       sync.Mutex
 	gridWbLRU      []cachedGridWorkbook
 	gridWbSFG      singleflight.Group
+	deckMu         sync.Mutex
+	deckLRU        []cachedPresentationDeck
+	deckSFG        singleflight.Group
 	convertMu      sync.Map
 }
 

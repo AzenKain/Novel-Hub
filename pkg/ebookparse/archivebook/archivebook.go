@@ -340,6 +340,15 @@ func (p *Parser) readNamedEntryForFile(filePath, name string) ([]byte, error) {
 	}
 }
 
+func formatPriority(fmtName string) int {
+	for idx, w := range readableArchiveFormats {
+		if w == fmtName {
+			return idx
+		}
+	}
+	return -1
+}
+
 func readPrimaryEntry(filePath string) (*entryData, error) {
 	reader, err := zip.OpenReader(filePath)
 	if err != nil {
@@ -349,23 +358,37 @@ func readPrimaryEntry(filePath string) (*entryData, error) {
 	if err := ebookparse.ValidateZIPBudget(reader.File); err != nil {
 		return nil, err
 	}
-	for _, wanted := range readableArchiveFormats {
-		for _, file := range reader.File {
-			if file.FileInfo().IsDir() {
-				continue
+	bestPriority := len(readableArchiveFormats) + 1
+	var bestFile *zip.File
+	var bestName, bestFormat string
+	for _, file := range reader.File {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		norm, ok := ebookparse.NormalizeArchiveEntryPath(file.Name)
+		if !ok {
+			continue
+		}
+		f := entryFormat(norm)
+		prio := formatPriority(f)
+		if prio >= 0 && prio < bestPriority {
+			bestPriority = prio
+			bestFile = file
+			bestName = norm
+			bestFormat = f
+			if prio == 0 {
+				break
 			}
-			norm, ok := ebookparse.NormalizeArchiveEntryPath(file.Name)
-			if !ok || entryFormat(norm) != wanted {
-				continue
-			}
-			data, err := readZipFile(file)
-			if err != nil {
-				return nil, err
-			}
-			return &entryData{name: norm, format: wanted, data: data}, nil
 		}
 	}
-	return nil, fmt.Errorf("archive does not contain a readable book file")
+	if bestFile == nil {
+		return nil, fmt.Errorf("archive does not contain a readable book file")
+	}
+	data, err := readZipFile(bestFile)
+	if err != nil {
+		return nil, err
+	}
+	return &entryData{name: bestName, format: bestFormat, data: data}, nil
 }
 
 func readPrimaryRAREntry(filePath string) (*entryData, error) {
@@ -440,31 +463,45 @@ func readPrimary7zEntry(filePath string) (*entryData, error) {
 	if len(reader.File) > constants.MaxArchiveEntries {
 		return nil, fmt.Errorf("archive has too many entries")
 	}
-	for _, wanted := range readableArchiveFormats {
-		for _, file := range reader.File {
-			if file.FileInfo().IsDir() {
-				continue
+	bestPriority := len(readableArchiveFormats) + 1
+	var bestFile *sevenzip.File
+	var bestName, bestFormat string
+	for _, file := range reader.File {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		norm, ok := ebookparse.NormalizeArchiveEntryPath(file.Name)
+		if !ok {
+			continue
+		}
+		f := entryFormat(norm)
+		prio := formatPriority(f)
+		if prio >= 0 && prio < bestPriority {
+			bestPriority = prio
+			bestFile = file
+			bestName = norm
+			bestFormat = f
+			if prio == 0 {
+				break
 			}
-			norm, ok := ebookparse.NormalizeArchiveEntryPath(file.Name)
-			if !ok || entryFormat(norm) != wanted {
-				continue
-			}
-			if file.UncompressedSize > constants.MaxArchiveAssetSize {
-				return nil, fmt.Errorf("archive entry exceeds size limit")
-			}
-			rc, err := file.Open()
-			if err != nil {
-				return nil, err
-			}
-			data, rerr := ebookparse.ReadAllLimit(rc, constants.MaxArchiveAssetSize)
-			_ = rc.Close()
-			if rerr != nil {
-				return nil, rerr
-			}
-			return &entryData{name: norm, format: wanted, data: data}, nil
 		}
 	}
-	return nil, fmt.Errorf("archive does not contain a readable book file")
+	if bestFile == nil {
+		return nil, fmt.Errorf("archive does not contain a readable book file")
+	}
+	if bestFile.UncompressedSize > constants.MaxArchiveAssetSize {
+		return nil, fmt.Errorf("archive entry exceeds size limit")
+	}
+	rc, err := bestFile.Open()
+	if err != nil {
+		return nil, err
+	}
+	data, rerr := ebookparse.ReadAllLimit(rc, constants.MaxArchiveAssetSize)
+	_ = rc.Close()
+	if rerr != nil {
+		return nil, rerr
+	}
+	return &entryData{name: bestName, format: bestFormat, data: data}, nil
 }
 
 func readNamedEntry(filePath string, name string) ([]byte, error) {

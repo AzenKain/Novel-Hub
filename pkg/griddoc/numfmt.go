@@ -5,8 +5,53 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+var excelSectionColorMap = map[string]string{
+	"black":   "#000000",
+	"blue":    "#0000FF",
+	"cyan":    "#00FFFF",
+	"green":   "#00FF00",
+	"magenta": "#FF00FF",
+	"red":     "#FF0000",
+	"white":   "#FFFFFF",
+	"yellow":  "#FFFF00",
+}
+
+type cachedSecMeta struct {
+	colorHex string
+	cleanSec string
+	isDate   bool
+}
+
+var (
+	numFmtCacheMu       sync.RWMutex
+	numFmtIsDateCache   = make(map[string]bool, 128)
+	numFmtSectionsCache = make(map[string][]string, 128)
+	numFmtSecMetaCache  = make(map[string]cachedSecMeta, 128)
+)
+
+const maxNumFmtCacheEntries = 4096
+
+func writeFixedDigits(b *strings.Builder, val int64, width int) {
+	if val < 0 {
+		val = 0
+	}
+	var buf [20]byte
+	i := len(buf)
+	for val > 0 {
+		i--
+		buf[i] = byte('0' + val%10)
+		val /= 10
+	}
+	for len(buf)-i < width {
+		i--
+		buf[i] = '0'
+	}
+	b.Write(buf[i:])
+}
 
 // BuiltinNumFmt returns the canonical Excel format code for standard built-in IDs (0..49).
 func BuiltinNumFmt(id int) string {
@@ -146,6 +191,22 @@ func IsDateFormat(code string) bool {
 	if code == "" || strings.EqualFold(code, "General") || code == "@" {
 		return false
 	}
+	numFmtCacheMu.RLock()
+	cached, ok := numFmtIsDateCache[code]
+	numFmtCacheMu.RUnlock()
+	if ok {
+		return cached
+	}
+	isDate := computeIsDateFormat(code)
+	numFmtCacheMu.Lock()
+	if len(numFmtIsDateCache) < maxNumFmtCacheEntries {
+		numFmtIsDateCache[code] = isDate
+	}
+	numFmtCacheMu.Unlock()
+	return isDate
+}
+
+func computeIsDateFormat(code string) bool {
 	sec := firstNumSection(code)
 	_, strippedTagFree := extractSectionColor(stripLocalePrefix(sec))
 	stripped := stripQuotedAndBrackets(strippedTagFree)
@@ -292,13 +353,14 @@ func FormatNumber(val float64, code string, date1904 bool) (string, string) {
 		return formatGeneralFloat(val), ""
 	}
 
-	sections := splitFormatSections(trimmed)
+	sections := getCachedFormatSections(trimmed)
 	sec, useAbs, outOfCond := pickNumericSection(sections, val)
 	if outOfCond {
 		return "########", ""
 	}
-	colorHex, sec := extractSectionColor(sec)
-	sec = stripLocalePrefix(sec)
+	meta := getCachedSectionMeta(sec)
+	colorHex := meta.colorHex
+	cleanSec := meta.cleanSec
 
 	num := val
 	explicitNegLiteral := false
@@ -309,11 +371,49 @@ func FormatNumber(val float64, code string, date1904 bool) (string, string) {
 		explicitNegLiteral = true
 	}
 
-	if IsDateFormat(sec) {
-		return formatDateCode(num, sec, date1904), colorHex
+	if meta.isDate {
+		return formatDateCode(num, cleanSec, date1904), colorHex
 	}
 
-	return formatNumericSection(num, sec, explicitNegLiteral), colorHex
+	return formatNumericSection(num, cleanSec, explicitNegLiteral), colorHex
+}
+
+func getCachedFormatSections(trimmed string) []string {
+	numFmtCacheMu.RLock()
+	secs, ok := numFmtSectionsCache[trimmed]
+	numFmtCacheMu.RUnlock()
+	if ok {
+		return secs
+	}
+	secs = splitFormatSections(trimmed)
+	numFmtCacheMu.Lock()
+	if len(numFmtSectionsCache) < maxNumFmtCacheEntries {
+		numFmtSectionsCache[trimmed] = secs
+	}
+	numFmtCacheMu.Unlock()
+	return secs
+}
+
+func getCachedSectionMeta(sec string) cachedSecMeta {
+	numFmtCacheMu.RLock()
+	meta, ok := numFmtSecMetaCache[sec]
+	numFmtCacheMu.RUnlock()
+	if ok {
+		return meta
+	}
+	colorHex, s := extractSectionColor(sec)
+	s = stripLocalePrefix(s)
+	meta = cachedSecMeta{
+		colorHex: colorHex,
+		cleanSec: s,
+		isDate:   computeIsDateFormat(s),
+	}
+	numFmtCacheMu.Lock()
+	if len(numFmtSecMetaCache) < maxNumFmtCacheEntries {
+		numFmtSecMetaCache[sec] = meta
+	}
+	numFmtCacheMu.Unlock()
+	return meta
 }
 
 func formatGeneralFloat(val float64) string {
@@ -512,15 +612,8 @@ func stripConditionBracket(sec string) string {
 }
 
 func extractSectionColor(sec string) (string, string) {
-	colorMap := map[string]string{
-		"black":   "#000000",
-		"blue":    "#0000FF",
-		"cyan":    "#00FFFF",
-		"green":   "#00FF00",
-		"magenta": "#FF00FF",
-		"red":     "#FF0000",
-		"white":   "#FFFFFF",
-		"yellow":  "#FFFF00",
+	if !strings.ContainsRune(sec, '[') {
+		return "", sec
 	}
 	var out strings.Builder
 	colorHex := ""
@@ -533,7 +626,7 @@ func extractSectionColor(sec string) (string, string) {
 			if end := strings.IndexByte(sec[i:], ']'); end >= 0 {
 				tag := strings.TrimSpace(sec[i+1 : i+end])
 				low := strings.ToLower(tag)
-				if c, ok := colorMap[low]; ok {
+				if c, ok := excelSectionColorMap[low]; ok {
 					colorHex = c
 					i += end
 					continue
@@ -657,7 +750,23 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 	lower := strings.ToLower(sec)
 	hasAMPM := strings.Contains(lower, "am/pm") || strings.Contains(lower, "a/p")
 
+	yearVal := t.Year()
+	dayVal := t.Day()
+	monthVal := int(t.Month())
+	monthName := t.Month().String()
+	if is1900Jan0 {
+		yearVal = 1900
+		monthVal = 1
+		monthName = "January"
+		dayVal = 0
+	} else if is1900Feb29 {
+		dayVal = 29
+		monthVal = 2
+		monthName = "February"
+	}
+
 	var out strings.Builder
+	out.Grow(len(sec) + 8)
 	inQuote := false
 	lastWasHour := false
 
@@ -691,12 +800,12 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 		}
 		if ch == '[' {
 			if end := strings.IndexByte(sec[i:], ']'); end >= 0 {
-				tag := strings.ToLower(sec[i+1 : i+end])
+				tag := lower[i+1 : i+end]
 				switch tag {
 				case "h", "hh":
 					hours := totalMS / 3600000
 					if tag == "hh" && hours < 10 {
-						fmt.Fprintf(&out, "%02d", hours)
+						writeFixedDigits(&out, hours, 2)
 					} else {
 						out.WriteString(strconv.FormatInt(hours, 10))
 					}
@@ -704,7 +813,7 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 				case "m", "mm":
 					mins := totalMS / 60000
 					if tag == "mm" && mins < 10 {
-						fmt.Fprintf(&out, "%02d", mins)
+						writeFixedDigits(&out, mins, 2)
 					} else {
 						out.WriteString(strconv.FormatInt(mins, 10))
 					}
@@ -719,23 +828,7 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 			}
 		}
 
-		rest := sec[i:]
-		lowRest := strings.ToLower(rest)
-
-		yearVal := t.Year()
-		dayVal := t.Day()
-		monthVal := int(t.Month())
-		monthName := t.Month().String()
-		if is1900Jan0 {
-			yearVal = 1900
-			monthVal = 1
-			monthName = "January"
-			dayVal = 0
-		} else if is1900Feb29 {
-			dayVal = 29
-			monthVal = 2
-			monthName = "February"
-		}
+		lowRest := lower[i:]
 
 		switch {
 		case strings.HasPrefix(lowRest, "am/pm"):
@@ -755,12 +848,12 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 			i += 3
 			continue
 		case strings.HasPrefix(lowRest, "yyyy"):
-			fmt.Fprintf(&out, "%04d", yearVal)
+			writeFixedDigits(&out, int64(yearVal), 4)
 			lastWasHour = false
 			i += 4
 			continue
 		case strings.HasPrefix(lowRest, "yy"):
-			fmt.Fprintf(&out, "%02d", yearVal%100)
+			writeFixedDigits(&out, int64(yearVal%100), 2)
 			lastWasHour = false
 			i += 2
 			continue
@@ -785,7 +878,7 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 			i += 3
 			continue
 		case strings.HasPrefix(lowRest, "dd"):
-			fmt.Fprintf(&out, "%02d", dayVal)
+			writeFixedDigits(&out, int64(dayVal), 2)
 			lastWasHour = false
 			i += 2
 			continue
@@ -802,7 +895,7 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 					hr = 12
 				}
 			}
-			fmt.Fprintf(&out, "%02d", hr)
+			writeFixedDigits(&out, int64(hr), 2)
 			lastWasHour = true
 			i += 2
 			continue
@@ -819,7 +912,7 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 			i++
 			continue
 		case strings.HasPrefix(lowRest, "ss"):
-			fmt.Fprintf(&out, "%02d", t.Second())
+			writeFixedDigits(&out, int64(t.Second()), 2)
 			i += 2
 			i = appendSubSeconds(&out, sec, i, t.Nanosecond())
 			lastWasHour = false
@@ -833,9 +926,9 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 		case strings.HasPrefix(lowRest, "mm"):
 			isMinute := lastWasHour || nextNonSepIsSec(sec, i+2)
 			if isMinute {
-				fmt.Fprintf(&out, "%02d", t.Minute())
+				writeFixedDigits(&out, int64(t.Minute()), 2)
 			} else {
-				fmt.Fprintf(&out, "%02d", monthVal)
+				writeFixedDigits(&out, int64(monthVal), 2)
 			}
 			lastWasHour = false
 			i += 2

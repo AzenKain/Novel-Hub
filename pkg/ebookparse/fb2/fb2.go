@@ -794,6 +794,37 @@ func renderFB2SectionHTML(book *fictionBook, sections []fb2Section, sectionIndex
 	return out.String()
 }
 
+func (p *Parser) GetAssets(filePath string, assetPaths []string) (map[string][]byte, error) {
+	book, err := readFB2(filePath)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(assetPaths))
+	byID := make(map[string]*fb2Binary, len(book.Binaries))
+	for i := range book.Binaries {
+		b := &book.Binaries[i]
+		byID[strings.ToLower(b.ID)] = b
+	}
+	for _, ap := range assetPaths {
+		id := strings.TrimPrefix(ap, "images/")
+		id = strings.TrimPrefix(id, "#")
+		b := byID[strings.ToLower(id)]
+		if b == nil {
+			continue
+		}
+		raw := b.Data
+		if strings.ContainsAny(raw, " \t\r\n") {
+			raw = strings.Join(strings.Fields(raw), "")
+		}
+		data, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil || int64(len(data)) > constants.MaxArchiveAssetSize {
+			continue
+		}
+		out[ap] = data
+	}
+	return out, nil
+}
+
 func (p *Parser) GetAsset(filePath, assetPath string) ([]byte, error) {
 	book, err := readFB2(filePath)
 	if err != nil {
@@ -1207,6 +1238,9 @@ func inlineXMLToHTML(paragraph fb2Paragraph, currentTopIndex int, sectionIndexBy
 	if value == "" {
 		return html.EscapeString(clean(paragraph.Text))
 	}
+	if !strings.ContainsAny(value, "<&") {
+		return html.EscapeString(value)
+	}
 	decoder := xml.NewDecoder(strings.NewReader("<root>" + value + "</root>"))
 	decoder.CharsetReader = ebookparse.XMLCharsetReader
 	var out strings.Builder
@@ -1364,6 +1398,9 @@ func stripXML(paragraph fb2Paragraph) string {
 	if strings.TrimSpace(paragraph.InnerXML) == "" {
 		return paragraph.Text
 	}
+	if !strings.ContainsAny(paragraph.InnerXML, "<&") {
+		return paragraph.InnerXML
+	}
 	decoder := xml.NewDecoder(strings.NewReader("<root>" + paragraph.InnerXML + "</root>"))
 	decoder.CharsetReader = ebookparse.XMLCharsetReader
 	var out strings.Builder
@@ -1432,7 +1469,10 @@ func findBinary(book *fictionBook, id string) ([]byte, string, bool) {
 		if binary.ID != id && !strings.EqualFold(binary.ID, id) {
 			continue
 		}
-		raw := strings.Join(strings.Fields(binary.Data), "")
+		raw := binary.Data
+		if strings.ContainsAny(raw, " \t\r\n") {
+			raw = strings.Join(strings.Fields(raw), "")
+		}
 		data, err := base64.StdEncoding.DecodeString(raw)
 		if err != nil {
 			return nil, "", false

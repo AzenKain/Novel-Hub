@@ -46,35 +46,43 @@ func newLexer(data []byte, pos int) *lexer {
 	return &lexer{data: data, pos: pos}
 }
 
-func isPDFWhitespace(b byte) bool {
-	switch b {
-	case 0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20:
-		return true
-	default:
-		return false
+var (
+	pdfCharClass [256]uint8 // 1 = whitespace, 2 = delimiter
+	hexNibbleLUT [256]int8
+)
+
+func init() {
+	for _, b := range []byte{0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20} {
+		pdfCharClass[b] = 1
 	}
+	for _, b := range []byte{'(', ')', '<', '>', '[', ']', '{', '}', '/', '%'} {
+		pdfCharClass[b] = 2
+	}
+	for i := range hexNibbleLUT {
+		hexNibbleLUT[i] = -1
+	}
+	for b := byte('0'); b <= '9'; b++ {
+		hexNibbleLUT[b] = int8(b - '0')
+	}
+	for b := byte('a'); b <= 'f'; b++ {
+		hexNibbleLUT[b] = int8(b - 'a' + 10)
+	}
+	for b := byte('A'); b <= 'F'; b++ {
+		hexNibbleLUT[b] = int8(b - 'A' + 10)
+	}
+}
+
+func isPDFWhitespace(b byte) bool {
+	return pdfCharClass[b] == 1
 }
 
 func isPDFDelimiter(b byte) bool {
-	switch b {
-	case '(', ')', '<', '>', '[', ']', '{', '}', '/', '%':
-		return true
-	default:
-		return false
-	}
+	return pdfCharClass[b] == 2
 }
 
 func hexNibble(b byte) (byte, bool) {
-	switch {
-	case b >= '0' && b <= '9':
-		return b - '0', true
-	case b >= 'a' && b <= 'f':
-		return b - 'a' + 10, true
-	case b >= 'A' && b <= 'F':
-		return b - 'A' + 10, true
-	default:
-		return 0, false
-	}
+	v := hexNibbleLUT[b]
+	return byte(v), v >= 0
 }
 
 func (l *lexer) skipWSAndComments() {
@@ -134,26 +142,26 @@ func (l *lexer) nextToken() token {
 	}
 
 	// Regular token (number or keyword)
-	for l.pos < len(l.data) && !isPDFWhitespace(l.data[l.pos]) && !isPDFDelimiter(l.data[l.pos]) {
+	for l.pos < len(l.data) && pdfCharClass[l.data[l.pos]] == 0 {
 		l.pos++
 	}
-	word := string(l.data[start:l.pos])
-	if normalized, ok := parsePDFNumericToken(word); ok {
-		if !strings.ContainsAny(normalized, ".eE") {
-			if iv, err := strconv.ParseInt(normalized, 10, 64); err == nil {
-				return token{kind: tokInt, str: word, intVal: iv, pos: start, endPos: l.pos}
+	rawWord := l.data[start:l.pos]
+	if normalized, isFloat, ok := parsePDFNumericBytes(rawWord); ok {
+		if !isFloat {
+			if iv, err := strconv.ParseInt(string(normalized), 10, 64); err == nil {
+				return token{kind: tokInt, intVal: iv, pos: start, endPos: l.pos}
 			}
 		}
-		if fv, err := strconv.ParseFloat(normalized, 64); err == nil {
-			return token{kind: tokFloat, str: word, fltVal: fv, pos: start, endPos: l.pos}
+		if fv, err := strconv.ParseFloat(string(normalized), 64); err == nil {
+			return token{kind: tokFloat, fltVal: fv, pos: start, endPos: l.pos}
 		}
 	}
-	return token{kind: tokKeyword, str: word, pos: start, endPos: l.pos}
+	return token{kind: tokKeyword, str: string(rawWord), pos: start, endPos: l.pos}
 }
 
-func parsePDFNumericToken(s string) (string, bool) {
-	if s == "" {
-		return "", false
+func parsePDFNumericBytes(s []byte) ([]byte, bool, bool) {
+	if len(s) == 0 {
+		return nil, false, false
 	}
 	// Tolerate buggy doubled leading signs like "--123" or "++12" -> "-123" / "+12".
 	if len(s) >= 2 && ((s[0] == '-' && s[1] == '-') || (s[0] == '+' && s[1] == '+')) {
@@ -164,7 +172,7 @@ func parsePDFNumericToken(s string) (string, bool) {
 		i++
 	}
 	if i >= len(s) {
-		return "", false
+		return nil, false, false
 	}
 	digits := 0
 	dots := 0
@@ -181,38 +189,51 @@ func parsePDFNumericToken(s string) (string, bool) {
 				i++
 			}
 			if i+1 >= len(s) || s[i+1] < '0' || s[i+1] > '9' {
-				return "", false
+				return nil, false, false
 			}
 		} else {
-			return "", false
+			return nil, false, false
 		}
 	}
 	if digits == 0 {
-		return "", false
+		return nil, false, false
 	}
-	return s, true
+	return s, dots > 0 || hasExp, true
 }
 
 func (l *lexer) readName() token {
 	start := l.pos
 	l.pos++ // skip '/'
-	var out strings.Builder
+	nameStart := l.pos
+	hasEscape := false
 	for l.pos < len(l.data) {
 		c := l.data[l.pos]
-		if isPDFWhitespace(c) || isPDFDelimiter(c) {
+		if pdfCharClass[c] != 0 {
 			break
 		}
-		if c == '#' && l.pos+2 < len(l.data) {
-			h1, ok1 := hexNibble(l.data[l.pos+1])
-			h2, ok2 := hexNibble(l.data[l.pos+2])
+		if c == '#' {
+			hasEscape = true
+		}
+		l.pos++
+	}
+	if !hasEscape {
+		return token{kind: tokName, str: string(l.data[nameStart:l.pos]), pos: start, endPos: l.pos}
+	}
+	var out strings.Builder
+	out.Grow(l.pos - nameStart)
+	for p := nameStart; p < l.pos; {
+		c := l.data[p]
+		if c == '#' && p+2 < l.pos {
+			h1, ok1 := hexNibble(l.data[p+1])
+			h2, ok2 := hexNibble(l.data[p+2])
 			if ok1 && ok2 {
 				out.WriteByte((h1 << 4) | h2)
-				l.pos += 3
+				p += 3
 				continue
 			}
 		}
 		out.WriteByte(c)
-		l.pos++
+		p++
 	}
 	return token{kind: tokName, str: out.String(), pos: start, endPos: l.pos}
 }

@@ -2,6 +2,7 @@ package griddoc
 
 import (
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -16,14 +17,36 @@ type cellCoord struct {
 	col   int
 }
 
+type lookupRangeKey struct {
+	sheetIdx int
+	r1       int
+	c1       int
+	r2       int
+	c2       int
+	byRow    bool
+}
+
+type cachedRangeLookup struct {
+	nums  map[float64]int
+	bools [2]int // index+1 (0 = not present) for [false, true]
+	strs  map[string]int
+}
+
 type formulaEvalCtx struct {
-	wb            *Workbook
-	sheetByLC     map[string]int
-	cellMaps      []map[[2]int]*Cell
-	visiting      map[cellCoord]bool
-	visitingNames map[string]bool
-	globalNames   map[string]string
-	sheetNames    map[int]map[string]string
+	wb              *Workbook
+	sheetByLC       map[string]int
+	cellMaps        []map[[2]int]*Cell
+	sheetSorted     []bool
+	maxRowIdx       []int
+	maxColIdx       []int
+	blankMemo       map[cellCoord]struct{}
+	visiting        map[cellCoord]bool
+	visitingNames   map[string]bool
+	globalNames     map[string]string
+	sheetNames      map[int]map[string]string
+	exactLookups    map[lookupRangeKey]*cachedRangeLookup
+	buildingLookups map[lookupRangeKey]bool
+	sawCycle        bool
 }
 
 // evaluateUncachedFormulas evaluates formulas for cells that have a Formula
@@ -57,26 +80,56 @@ func evaluateUncachedFormulas(wb *Workbook) {
 	}
 
 	ctx := &formulaEvalCtx{
-		wb:            wb,
-		sheetByLC:     make(map[string]int, len(wb.Sheets)),
-		cellMaps:      make([]map[[2]int]*Cell, len(wb.Sheets)),
-		visiting:      make(map[cellCoord]bool),
-		visitingNames: make(map[string]bool),
-		globalNames:   make(map[string]string, len(wb.DefinedNames)),
-		sheetNames:    make(map[int]map[string]string),
+		wb:              wb,
+		sheetByLC:       make(map[string]int, len(wb.Sheets)),
+		cellMaps:        make([]map[[2]int]*Cell, len(wb.Sheets)),
+		sheetSorted:     make([]bool, len(wb.Sheets)),
+		maxRowIdx:       make([]int, len(wb.Sheets)),
+		maxColIdx:       make([]int, len(wb.Sheets)),
+		blankMemo:       make(map[cellCoord]struct{}),
+		visiting:        make(map[cellCoord]bool),
+		visitingNames:   make(map[string]bool),
+		globalNames:     make(map[string]string, len(wb.DefinedNames)),
+		sheetNames:      make(map[int]map[string]string),
+		exactLookups:    make(map[lookupRangeKey]*cachedRangeLookup),
+		buildingLookups: make(map[lookupRangeKey]bool),
 	}
 	for si := range wb.Sheets {
 		sh := &wb.Sheets[si]
 		ctx.sheetByLC[strings.ToLower(strings.TrimSpace(sh.Name))] = si
 		m := make(map[[2]int]*Cell, len(sh.Rows)*4)
+		sorted := true
+		maxR := sh.MaxRow - 1
+		maxC := sh.MaxCol - 1
 		for ri := range sh.Rows {
 			r := &sh.Rows[ri]
+			if r.Index > maxR {
+				maxR = r.Index
+			}
+			if ri > 0 && r.Index <= sh.Rows[ri-1].Index {
+				sorted = false
+			}
 			for ci := range r.Cells {
 				c := &r.Cells[ci]
+				if c.Col > maxC {
+					maxC = c.Col
+				}
+				if ci > 0 && c.Col <= r.Cells[ci-1].Col {
+					sorted = false
+				}
 				m[[2]int{r.Index, c.Col}] = c
 			}
 		}
+		if maxR < 0 {
+			maxR = 0
+		}
+		if maxC < 0 {
+			maxC = 0
+		}
 		ctx.cellMaps[si] = m
+		ctx.sheetSorted[si] = sorted
+		ctx.maxRowIdx[si] = maxR
+		ctx.maxColIdx[si] = maxC
 	}
 	for _, dn := range wb.DefinedNames {
 		key := strings.ToLower(strings.TrimSpace(dn.Name))
@@ -107,6 +160,137 @@ func evaluateUncachedFormulas(wb *Workbook) {
 				}
 			}
 		}
+	}
+}
+
+func (ctx *formulaEvalCtx) forEachPopulatedCell(sheetIdx, r1, c1, r2, c2, depth int, fn func(r, c int, v evalVal) bool) (visited int, sparseOK bool) {
+	if ctx == nil || sheetIdx < 0 || sheetIdx >= len(ctx.sheetSorted) || !ctx.sheetSorted[sheetIdx] {
+		return 0, false
+	}
+	if r2 < r1 || c2 < c1 {
+		return 0, true
+	}
+	rows := ctx.wb.Sheets[sheetIdx].Rows
+	riStart := sort.Search(len(rows), func(i int) bool {
+		return rows[i].Index >= r1
+	})
+	for ri := riStart; ri < len(rows) && rows[ri].Index <= r2; ri++ {
+		row := &rows[ri]
+		cells := row.Cells
+		ciStart := sort.Search(len(cells), func(j int) bool {
+			return cells[j].Col >= c1
+		})
+		for ci := ciStart; ci < len(cells) && cells[ci].Col <= c2; ci++ {
+			colIdx := cells[ci].Col
+			v, ok := ctx.resolveCell(sheetIdx, row.Index, colIdx, depth)
+			if !ok {
+				v = evalVal{kind: evalBlank}
+			}
+			visited++
+			if !fn(row.Index, colIdx, v) {
+				return visited, true
+			}
+		}
+	}
+	return visited, true
+}
+
+func (ctx *formulaEvalCtx) exactLookupMatch(sheetIdx, r1, c1, r2, c2 int, byRow bool, length int, key evalVal, wildcardExact bool, depth int) (idx int, usedFast bool) {
+	if ctx == nil || length < 8 {
+		return -1, false
+	}
+	if key.kind == evalErr || key.kind == evalBlank {
+		return -1, true
+	}
+	if wildcardExact && key.kind == evalStr && strings.ContainsAny(key.str, "*?~") {
+		return -1, false
+	}
+	rk := lookupRangeKey{sheetIdx: sheetIdx, r1: r1, c1: c1, r2: r2, c2: c2, byRow: byRow}
+	idxMap, ok := ctx.exactLookups[rk]
+	if !ok {
+		if ctx.buildingLookups[rk] {
+			return -1, false
+		}
+		ctx.buildingLookups[rk] = true
+		idxMap = &cachedRangeLookup{}
+		for i := 0; i < length; i++ {
+			rr, cc := r1+i, c1
+			if byRow {
+				rr, cc = r1, c1+i
+			}
+			cand, resOK := ctx.resolveCell(sheetIdx, rr, cc, depth)
+			if !resOK || cand.kind == evalErr || cand.kind == evalBlank {
+				continue
+			}
+			switch cand.kind {
+			case evalNum:
+				if cand.isBool {
+					bIdx := 0
+					if cand.num != 0 {
+						bIdx = 1
+					}
+					if idxMap.bools[bIdx] == 0 {
+						idxMap.bools[bIdx] = i + 1
+					}
+				} else {
+					num := cand.num
+					if num == 0 {
+						num = 0
+					}
+					if idxMap.nums == nil {
+						idxMap.nums = make(map[float64]int, length)
+					}
+					if _, exists := idxMap.nums[num]; !exists {
+						idxMap.nums[num] = i
+					}
+				}
+			case evalStr:
+				low := strings.ToLower(cand.str)
+				if idxMap.strs == nil {
+					idxMap.strs = make(map[string]int, length)
+				}
+				if _, exists := idxMap.strs[low]; !exists {
+					idxMap.strs[low] = i
+				}
+			}
+		}
+		delete(ctx.buildingLookups, rk)
+		ctx.exactLookups[rk] = idxMap
+	}
+
+	switch key.kind {
+	case evalNum:
+		if key.isBool {
+			bIdx := 0
+			if key.num != 0 {
+				bIdx = 1
+			}
+			if pos := idxMap.bools[bIdx]; pos > 0 {
+				return pos - 1, true
+			}
+			return -1, true
+		}
+		if idxMap.nums == nil {
+			return -1, true
+		}
+		k := key.num
+		if k == 0 {
+			k = 0
+		}
+		if pos, ok := idxMap.nums[k]; ok {
+			return pos, true
+		}
+		return -1, true
+	case evalStr:
+		if idxMap.strs == nil {
+			return -1, true
+		}
+		if pos, ok := idxMap.strs[strings.ToLower(key.str)]; ok {
+			return pos, true
+		}
+		return -1, true
+	default:
+		return -1, true
 	}
 }
 
@@ -161,13 +345,24 @@ func (ctx *formulaEvalCtx) resolveCell(sheetIdx, row, col, depth int) (evalVal, 
 		return evalVal{kind: evalBlank}, true
 	}
 	coord := cellCoord{sheet: sheetIdx, row: row, col: col}
-	if ctx.visiting[coord] {
+	if _, blank := ctx.blankMemo[coord]; blank {
 		return evalVal{}, false
 	}
+	if ctx.visiting[coord] {
+		ctx.sawCycle = true
+		return evalVal{}, false
+	}
+	prevCycle := ctx.sawCycle
+	ctx.sawCycle = false
 	ctx.visiting[coord] = true
 	val, valid := ctx.evalExprAt(fml, sheetIdx, row, col, depth+1)
 	delete(ctx.visiting, coord)
+	innerCycle := ctx.sawCycle
+	ctx.sawCycle = prevCycle || innerCycle
 	if !valid || val.kind == evalBlank {
+		if !innerCycle {
+			ctx.blankMemo[coord] = struct{}{}
+		}
 		return evalVal{}, false
 	}
 
@@ -1325,7 +1520,7 @@ func (p *formulaParser) tryParseRangeArg() (funcArgItem, bool) {
 		if isCol1 && isCol2 {
 			c1, c2 = col1, col2
 			r1 = 0
-			r2 = sheetMaxRowIdx(p.ctx.wb, si)
+			r2 = p.ctx.maxRowIdx[si]
 		} else {
 			row1, isRow1 := parseRowTokenOnly(left)
 			row2, isRow2 := parseRowTokenOnly(right)
@@ -1334,7 +1529,7 @@ func (p *formulaParser) tryParseRangeArg() (funcArgItem, bool) {
 			}
 			r1, r2 = row1, row2
 			c1 = 0
-			c2 = sheetMaxColIdx(p.ctx.wb, si)
+			c2 = p.ctx.maxColIdx[si]
 		}
 	}
 

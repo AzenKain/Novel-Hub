@@ -580,4 +580,206 @@ describe("DeckReader", () => {
     });
     expect(container.querySelectorAll("[data-deck-grid-placeholder]").length).toBeGreaterThan(0);
   });
+
+  it("prevents last-line text clipping, avoids 16px strut inflation, clamps sub-1px connector viewBox, and applies evenodd on custGeom", async () => {
+    const deck = buildSampleDeck();
+    deck.slides = [
+      {
+        index: 0,
+        number: 1,
+        title: "Regression Slide",
+        elements: [
+          {
+            kind: "shape",
+            name: "BodyBox",
+            x: 20,
+            y: 20,
+            width: 240,
+            height: 44,
+            preset_geom: "rect",
+            svg_path: "M 0 0 L 240 0 L 240 44 L 0 44 Z",
+            view_box_w: 240,
+            view_box_h: 44,
+            text: {
+              wrap: true,
+              paragraphs: [
+                {
+                  runs: [{ text: "Last line must remain visible", font_size_pt: 12 }],
+                },
+              ],
+            },
+          },
+          {
+            kind: "connector",
+            name: "ThinLine",
+            x: 300,
+            y: 100,
+            width: 85,
+            height: 0.00008,
+            preset_geom: "line",
+            svg_path: "M 0 0 L 85.00 0.00",
+            view_box_w: 85,
+            view_box_h: 0.00008,
+            stroke: { color: "#BFBFBF", width_pt: 1.5, opacity: 1 },
+          },
+          {
+            kind: "shape",
+            name: "GearRing",
+            x: 420,
+            y: 80,
+            width: 50,
+            height: 50,
+            preset_geom: "",
+            svg_path: "M 0 0 L 50 0 L 50 50 L 0 50 Z M 15 15 L 35 15 L 35 35 L 15 35 Z",
+            view_box_w: 50,
+            view_box_h: 50,
+            fill: { kind: "solid", color: "#FFFFFF", opacity: 1 },
+          },
+        ],
+      },
+    ];
+    mockDeckState.data = deck;
+
+    await act(async () => {
+      root.render(<DeckReader bookId="b-fix" title="Regression" theme="light" />);
+    });
+
+    // 1. Text box uses overflow-visible and paragraph sets exact fontSize 12px + 1.15 line-height
+    const textSpan = Array.from(container.querySelectorAll("span")).find(
+      (s) => s.textContent === "Last line must remain visible",
+    );
+    expect(textSpan).toBeTruthy();
+    const paraDiv = textSpan!.parentElement as HTMLElement;
+    const textContainer = paraDiv.parentElement as HTMLElement;
+    expect(textContainer.className).toContain("overflow-visible");
+    expect(textContainer.className).not.toContain("overflow-hidden");
+    expect(paraDiv.style.fontSize).toBe("12px");
+    expect(paraDiv.style.lineHeight).toBe("1.15");
+
+    // 2. Degenerate connector viewBox clamps height >= 1 instead of blowing up stroke by 12,700x
+    const svgs = Array.from(container.querySelectorAll(".deck-slide-frame svg"));
+    const lineSvg = svgs.find((s) =>
+      (s.getAttribute("viewBox") || "").startsWith("0 0 85 "),
+    );
+    expect(lineSvg).toBeTruthy();
+    const vbParts = (lineSvg!.getAttribute("viewBox") || "").split(" ").map(Number);
+    expect(vbParts[3]).toBeGreaterThanOrEqual(1);
+
+    // 3. Custom geometry shape with cutouts renders fill-rule="evenodd"
+    const gearSvg = svgs.find((s) => s.getAttribute("viewBox") === "0 0 50 50");
+    expect(gearSvg).toBeTruthy();
+    const gearPath = gearSvg!.querySelector("path");
+    expect(gearPath?.getAttribute("fill-rule")).toBe("evenodd");
+  });
+
+  it("renders compact doughnut charts with full ring radius and ltDnDiag pattern fills", async () => {
+    const deck = buildSampleDeck();
+    deck.slides = [
+      {
+        index: 0,
+        number: 1,
+        title: "Mini KPI",
+        elements: [
+          {
+            id: "d1",
+            name: "Chart 7",
+            kind: "chart",
+            x: 49.6,
+            y: 195.4,
+            width: 72.8,
+            height: 78.4,
+            chart: {
+              chart_type: "doughnut",
+              hole_size_pct: 84,
+              categories: ["colored", "blank"],
+              series: [
+                {
+                  name: "%",
+                  color: "#0680C3",
+                  point_colors: ["#FBA200", "#A6A6A6"],
+                  point_patterns: [
+                    { preset: "" },
+                    { preset: "ltDnDiag", fg_color: "#A6A6A6", bg_color: "#F2F2F2" },
+                  ],
+                  values: [80, 20],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+    mockDeckState.data = deck;
+
+    await act(async () => {
+      root.render(<DeckReader bookId="b-donut" title="Mini Donut" theme="light" />);
+    });
+
+    const chartSvg = container.querySelector('.deck-slide-frame svg[viewBox="0 0 72.8 78.4"]');
+    expect(chartSvg).toBeTruthy();
+    const pat = chartSvg!.querySelector("defs pattern");
+    expect(pat).toBeTruthy();
+    const patPaths = Array.from(chartSvg!.querySelectorAll("path")).filter(
+      (p) => !p.closest("defs"),
+    );
+    expect(patPaths).toHaveLength(2);
+    expect(patPaths[0].getAttribute("fill")).toBe("#FBA200");
+    expect(patPaths[1].getAttribute("fill")).toBe(`url(#${pat!.id})`);
+    // Thin KPI ring avoids 1px white slice borders eating the hatched arc
+    expect(patPaths[0].getAttribute("stroke-width")).toBe("0");
+  });
+
+  it("syncs filmstrip scroll and mounts visible thumbnails immediately when opening a distant slide", async () => {
+    const base = buildSampleDeck();
+    const deck = {
+      ...base,
+      slide_count: 40,
+      slides: Array.from({ length: 40 }, (_, idx) => ({
+        index: idx,
+        number: idx + 1,
+        title: `Slide ${idx + 1}`,
+        elements: [
+          {
+            kind: "shape" as const,
+            x: 20,
+            y: 20,
+            width: 200,
+            height: 40,
+            text: { wrap: true, paragraphs: [{ runs: [{ text: `Slide Body ${idx + 1}` }] }] },
+          },
+        ],
+      })),
+    };
+    mockDeckState.data = deck;
+
+    const scrolledItems: string[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function () {
+      const id = this.getAttribute?.("data-deck-filmstrip-item");
+      if (id) scrolledItems.push(id);
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          <DeckReader
+            bookId="b-deep"
+            title="Deep Deck"
+            theme="light"
+            initialSlide={35}
+          />,
+        );
+      });
+
+      expect(scrolledItems).toContain("35");
+      // With jsdom scrollTop=0, visible top thumbnails (Slide 1) are synced instead of stuck blank white
+      const slide1Btn = container.querySelector('[data-deck-filmstrip-item="1"]');
+      expect(slide1Btn?.textContent).toContain("Slide Body 1");
+      expect(
+        slide1Btn?.querySelector('[data-deck-filmstrip-placeholder="1"]'),
+      ).toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
 });

@@ -166,8 +166,7 @@ func resolveODrawColor(raw uint32, scheme [8]string) (string, bool) {
 	}
 }
 
-func parseODrawOptProps(payload []byte, recInst uint16) map[uint16]uint32 {
-	out := make(map[uint16]uint32)
+func parseODrawOptPropsInto(payload []byte, recInst uint16, out map[uint16]uint32) {
 	n := int(recInst)
 	if n*6 > len(payload) {
 		n = len(payload) / 6
@@ -183,7 +182,24 @@ func parseODrawOptProps(payload []byte, recInst uint16) map[uint16]uint32 {
 			out[pid] = val
 		}
 	}
+}
+
+func parseODrawOptProps(payload []byte, recInst uint16) map[uint16]uint32 {
+	out := make(map[uint16]uint32)
+	parseODrawOptPropsInto(payload, recInst, out)
 	return out
+}
+
+func utf16CodeUnitLen(s string) int {
+	units := 0
+	for _, r := range s {
+		if r >= 0x10000 {
+			units += 2
+		} else {
+			units++
+		}
+	}
+	return units
 }
 
 func msosptToPreset(spType uint16) string {
@@ -813,7 +829,7 @@ func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txM
 	}
 
 	// Count MS-PPT UTF-16 code units BEFORE CRLF collapsing so StyleTextPropAtom character counts never drift.
-	totalUnits := len(utf16.Encode([]rune(fullText))) + 1
+	totalUnits := utf16CodeUnitLen(fullText) + 1
 
 	// Normalize CRLF / CR / VT to \n
 	fullText = strings.ReplaceAll(fullText, "\r\n", "\n")
@@ -888,23 +904,35 @@ func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txM
 		}
 	}
 
+	pIdx, pEnd := 0, 0
+	if len(pRuns) > 0 {
+		pEnd = pRuns[0].count
+	}
 	paraAt := func(charPos int) pptParaStyle {
-		cur := 0
-		for _, p := range pRuns {
-			if charPos < cur+p.count {
-				return p
+		for pIdx < len(pRuns) && charPos >= pEnd {
+			pIdx++
+			if pIdx < len(pRuns) {
+				pEnd += pRuns[pIdx].count
 			}
-			cur += p.count
+		}
+		if pIdx < len(pRuns) {
+			return pRuns[pIdx]
 		}
 		return pptParaStyle{}
 	}
+	cIdx, cEnd := 0, 0
+	if len(cRuns) > 0 {
+		cEnd = cRuns[0].count
+	}
 	charAt := func(charPos int) pptCharStyle {
-		cur := 0
-		for _, c := range cRuns {
-			if charPos < cur+c.count {
-				return c
+		for cIdx < len(cRuns) && charPos >= cEnd {
+			cIdx++
+			if cIdx < len(cRuns) {
+				cEnd += cRuns[cIdx].count
 			}
-			cur += c.count
+		}
+		if cIdx < len(cRuns) {
+			return cRuns[cIdx]
 		}
 		return pptCharStyle{}
 	}
@@ -1236,9 +1264,7 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 				spType = h.recInst
 			}
 		case odrawRecOpt, odrawRecTertiaryOpt:
-			for k, v := range parseODrawOptProps(h.payload, h.recInst) {
-				props[k] = v
-			}
+			parseODrawOptPropsInto(h.payload, h.recInst, props)
 		case odrawRecClientAnchor:
 			if x, y, w, hi, ok := parsePPTClientAnchor(h.payload); ok {
 				el.X, el.Y, el.Width, el.Height = x, y, w, hi
@@ -1467,8 +1493,8 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 			geomName = "officeTrapezoid"
 		}
 		el.SVGPath = PresetGeomSVGPath(geomName, el.Width, el.Height, nil)
-		el.ViewBoxW = el.Width
-		el.ViewBoxH = el.Height
+		el.ViewBoxW = math.Max(1, el.Width)
+		el.ViewBoxH = math.Max(1, el.Height)
 	}
 	return nil, el, true
 }

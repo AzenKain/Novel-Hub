@@ -63,15 +63,33 @@ func openZipReaderBounded(data []byte) (*zip.Reader, error) {
 
 // Open reads and auto-detects a presentation file (.pptx, .pptm, .potx, .potm, .ppsx, .ppsm, .ppt, .pot, .pps, .odp, .otp, .fodp).
 func Open(filePath string) (*Deck, error) {
+	return openWithOpts(filePath, false)
+}
+
+// OpenForRender reads a presentation optimized for slide rendering DTO generation (skips eager binary media asset decompression).
+func OpenForRender(filePath string) (*Deck, error) {
+	return openWithOpts(filePath, true)
+}
+
+func openWithOpts(filePath string, skipAssets bool) (*Deck, error) {
 	data, err := readFileBounded(filePath, MaxFileBytes)
 	if err != nil {
 		return nil, fmt.Errorf("read presentation %q: %w", filePath, err)
 	}
-	return ParseBytes(data, filePath)
+	return parseBytesWithOpts(data, filePath, skipAssets)
 }
 
 // ParseBytes detects format by magic signature (falling back to filename extension) and parses the deck.
 func ParseBytes(data []byte, filename string) (*Deck, error) {
+	return parseBytesWithOpts(data, filename, false)
+}
+
+// ParseBytesForRender parses presentation bytes optimized for slide rendering DTO generation without eager binary media asset extraction.
+func ParseBytesForRender(data []byte, filename string) (*Deck, error) {
+	return parseBytesWithOpts(data, filename, true)
+}
+
+func parseBytesWithOpts(data []byte, filename string, skipAssets bool) (*Deck, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("empty presentation data")
 	}
@@ -95,25 +113,23 @@ func ParseBytes(data []byte, filename string) (*Deck, error) {
 		if err != nil {
 			return nil, err
 		}
-			for _, f := range zr.File {
-				low := strings.ToLower(strings.ReplaceAll(f.Name, "\\", "/"))
-				if low == "ppt/presentation.xml" {
-					return parsePPTXZip(zr)
-				}
-				if low == "content.xml" || low == "mimetype" {
-					if low == "content.xml" {
-						return ParseODPBytes(data)
-					}
-				}
+		for _, f := range zr.File {
+			low := strings.ToLower(strings.ReplaceAll(f.Name, "\\", "/"))
+			if low == "ppt/presentation.xml" {
+				return parsePPTXZipWithOpts(zr, skipAssets)
 			}
-			// Fallback: inspect mimetype content or default by extension
-			ext := strings.ToLower(filepath.Ext(filename))
-			switch ext {
-			case ".odp", ".otp":
-				return ParseODPBytes(data)
-			default:
-				return ParsePPTXBytes(data)
+			if low == "content.xml" {
+				return parseODPZipWithOpts(zr, skipAssets)
 			}
+		}
+		// Fallback: inspect mimetype content or default by extension
+		ext := strings.ToLower(filepath.Ext(filename))
+		switch ext {
+		case ".odp", ".otp":
+			return parseODPZipWithOpts(zr, skipAssets)
+		default:
+			return parsePPTXZipWithOpts(zr, skipAssets)
+		}
 	}
 
 	// Flat XML (.fodp)
@@ -127,6 +143,9 @@ func ParseBytes(data []byte, filename string) (*Deck, error) {
 	ext := strings.ToLower(filepath.Ext(filename))
 	switch ext {
 	case ".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".ppsm":
+		if skipAssets {
+			return ParsePPTXBytesForRender(data)
+		}
 		return ParsePPTXBytes(data)
 	case ".ppt", ".pot", ".pps":
 		return ParsePPTBytes(data)

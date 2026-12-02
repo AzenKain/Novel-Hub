@@ -115,19 +115,36 @@ func IsSourceConvertible(format string) bool {
 func collectImages(ctx context.Context, parser ebookparse.Parser, path string, meta ebookparse.BookMetadata) []Image {
 	names, _ := parser.ListImages(path)
 	seen := make(map[string]bool, len(names))
-	out := make([]Image, 0, len(names)+1)
+	unique := make([]string, 0, len(names))
 	for _, src := range names {
-		if ctx.Err() != nil {
-			break
-		}
 		key := normAssetKey(src)
 		if key == "" || seen[key] {
 			continue
 		}
 		seen[key] = true
-		data, err := parser.GetAsset(path, src)
-		if err != nil || len(data) == 0 {
-			continue
+		unique = append(unique, src)
+	}
+	var preloaded map[string][]byte
+	if batch, ok := parser.(ebookparse.BatchAssetExtractor); ok && len(unique) > 1 && ctx.Err() == nil {
+		if m, err := batch.GetAssets(path, unique); err == nil {
+			preloaded = m
+		}
+	}
+	out := make([]Image, 0, len(unique)+1)
+	for _, src := range unique {
+		if ctx.Err() != nil {
+			break
+		}
+		var data []byte
+		if preloaded != nil {
+			data = preloaded[src]
+		}
+		if len(data) == 0 {
+			var err error
+			data, err = parser.GetAsset(path, src)
+			if err != nil || len(data) == 0 {
+				continue
+			}
 		}
 		sum := sha256.Sum256(data)
 		out = append(out, Image{

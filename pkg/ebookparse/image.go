@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -97,9 +96,7 @@ func IsBlankImage(data []byte) bool {
 		for x := bounds.Min.X; x < bounds.Max.X; x += stepX {
 			r, g, b, a := img.At(x, y).RGBA()
 			r8, g8, b8, a8 := r>>8, g>>8, b>>8, a>>8
-
-			gray, _, _, _ := color.GrayModel.Convert(img.At(x, y)).RGBA()
-			gray8 := gray >> 8
+			gray8 := ((19595*r + 38470*g + 7471*b + 1<<15) >> 16) >> 8
 
 			if a8 < 16 || (r8 > 245 && g8 > 245 && b8 > 245) || gray8 > 245 {
 				nearWhite++
@@ -115,6 +112,54 @@ done:
 		return true
 	}
 	return float64(nearWhite)/float64(total) > 0.97
+}
+
+// IsSuitableNonBlankPDFCover checks blankness and PDF cover suitability in a single image decode.
+func IsSuitableNonBlankPDFCover(data []byte) bool {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width < 100 || cfg.Height < 120 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return false
+	}
+	if cfg.Width > cfg.Height*2 || cfg.Height > cfg.Width*3 {
+		return false
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w < 1 || h < 1 {
+		return false
+	}
+
+	const maxSamples = 2500
+	stepX, stepY := max(w/50, 1), max(h/50, 1)
+	blankNearWhite, coverNearWhite, transparent, total := 0, 0, 0, 0
+	for y := bounds.Min.Y; y < bounds.Max.Y && total < maxSamples; y += stepY {
+		for x := bounds.Min.X; x < bounds.Max.X && total < maxSamples; x += stepX {
+			r, g, b, a := img.At(x, y).RGBA()
+			r8, g8, b8, a8 := r>>8, g>>8, b>>8, a>>8
+			gray8 := ((19595*r + 38470*g + 7471*b + 1<<15) >> 16) >> 8
+
+			if a8 < 16 || (r8 > 245 && g8 > 245 && b8 > 245) || gray8 > 245 {
+				blankNearWhite++
+			}
+			if a8 < 32 {
+				transparent++
+			} else if r8 > 240 && g8 > 240 && b8 > 240 {
+				coverNearWhite++
+			}
+			total++
+		}
+	}
+	if total == 0 || float64(blankNearWhite)/float64(total) > 0.97 {
+		return false
+	}
+	if float64(transparent)/float64(total) > 0.35 {
+		return false
+	}
+	return float64(coverNearWhite+transparent)/float64(total) < 0.85
 }
 
 func IsSuitablePDFCover(data []byte) bool {

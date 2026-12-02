@@ -14,20 +14,32 @@ func (d *Deck) ToRenderDTO(assetURLPrefix string, fileID string) *RenderDeckDTO 
 	if d == nil {
 		return nil
 	}
+	trimmedPrefix := strings.TrimRight(assetURLPrefix, "/")
+	querySuffix := ""
+	if fileID != "" {
+		querySuffix = "?file_id=" + url.QueryEscape(fileID)
+	}
 	resolveURL := func(assetPath string) string {
 		if assetPath == "" {
 			return ""
 		}
 		clean := strings.TrimLeft(filepath.ToSlash(assetPath), "/")
+		needsEscape := false
+		for i := 0; i < len(clean); i++ {
+			c := clean[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~' || c == '/') {
+				needsEscape = true
+				break
+			}
+		}
+		if !needsEscape {
+			return trimmedPrefix + "/" + clean + querySuffix
+		}
 		parts := strings.Split(clean, "/")
 		for i, seg := range parts {
 			parts[i] = url.PathEscape(seg)
 		}
-		u := strings.TrimRight(assetURLPrefix, "/") + "/" + strings.Join(parts, "/")
-		if fileID != "" {
-			u += "?file_id=" + url.QueryEscape(fileID)
-		}
-		return u
+		return trimmedPrefix + "/" + strings.Join(parts, "/") + querySuffix
 	}
 
 	var resolveFill func(f *Fill) *Fill

@@ -290,19 +290,156 @@ func ResolveParagraph(doc *Document, p *Paragraph) ResolvedParagraph {
 	return res
 }
 
+func rgbHex(r, g, b byte) string {
+	const digits = "0123456789ABCDEF"
+	var buf [6]byte
+	buf[0] = digits[r>>4]
+	buf[1] = digits[r&0x0F]
+	buf[2] = digits[g>>4]
+	buf[3] = digits[g&0x0F]
+	buf[4] = digits[b>>4]
+	buf[5] = digits[b&0x0F]
+	return string(buf[:])
+}
+
+type resolvedStylePair struct {
+	para ParaProps
+	char CharProps
+}
+
+type styleCache struct {
+	doc            *Document
+	bodySizePt     float64
+	defaultStyleID string
+	styles         map[string]resolvedStylePair
+	charDiffs      map[string]CharProps
+}
+
+func newStyleCache(doc *Document) *styleCache {
+	defID := ""
+	if doc != nil {
+		if findStyle(doc, "Normal") != nil {
+			defID = "Normal"
+		} else if findStyle(doc, "Standard") != nil {
+			defID = "Standard"
+		}
+	}
+	return &styleCache{
+		doc:            doc,
+		bodySizePt:     EffectiveBodyFontSize(doc),
+		defaultStyleID: defID,
+		styles:         make(map[string]resolvedStylePair, 16),
+		charDiffs:      make(map[string]CharProps, 16),
+	}
+}
+
+func (sc *styleCache) resolveStyle(styleID string) (ParaProps, CharProps) {
+	if sc == nil || sc.doc == nil {
+		return ParaProps{}, CharProps{}
+	}
+	if pair, ok := sc.styles[styleID]; ok {
+		return pair.para, pair.char
+	}
+	para, char := ResolveStyle(sc.doc, styleID)
+	sc.styles[styleID] = resolvedStylePair{para: para, char: char}
+	return para, char
+}
+
+func (sc *styleCache) resolveParagraph(p *Paragraph) ResolvedParagraph {
+	if sc == nil || p == nil {
+		return ResolveParagraph(nil, p)
+	}
+	styleID := p.Props.StyleID
+	if (styleID == "" || findStyle(sc.doc, styleID) == nil) && sc.defaultStyleID != "" {
+		styleID = sc.defaultStyleID
+	}
+	stylePara, styleChar := sc.resolveStyle(styleID)
+
+	preMerged := mergeParaProps(stylePara, p.Props)
+	lvl := lookupListLevel(sc.doc, preMerged.NumID, preMerged.NumLevel)
+	isStyledHeading := stylePara.OutlineLevel != nil || stylePara.HeadingRole == "title"
+	if lvl != nil && (!isStyledHeading || lvl.Format != "none") {
+		stylePara = mergeParaProps(stylePara, lvl.Para)
+	}
+
+	effPara := mergeParaProps(stylePara, p.Props)
+	res := ResolvedParagraph{
+		Para:     effPara,
+		BaseChar: styleChar,
+	}
+
+	if !p.InTOC && effPara.HeadingRole != "toc" {
+		if effPara.OutlineLevel != nil {
+			ol := *effPara.OutlineLevel
+			if ol >= 0 && ol <= 8 {
+				lvlOut := ol + 1
+				if lvlOut > 6 {
+					lvlOut = 6
+				}
+				res.HeadingLevel = lvlOut
+			}
+		} else if effPara.HeadingRole == "title" {
+			res.HeadingLevel = 1
+			res.IsTitle = true
+		}
+	}
+
+	if !effPara.SuppressNum && effPara.NumID != nil && *effPara.NumID > 0 {
+		lvlIdx := 0
+		if effPara.NumLevel != nil && *effPara.NumLevel >= 0 && *effPara.NumLevel <= 8 {
+			lvlIdx = *effPara.NumLevel
+		}
+		res.ListNumID = intPtr(*effPara.NumID)
+		res.ListLevel = lvlIdx
+		if lvl != nil {
+			res.ListFormat = lvl.Format
+			if lvl.Format != "none" {
+				res.IsListItem = true
+			}
+		} else {
+			res.ListFormat = "bullet"
+			res.IsListItem = true
+		}
+	} else if !effPara.SuppressNum && effPara.NumID == nil && effPara.NumLevel != nil {
+		res.ListLevel = *effPara.NumLevel
+		res.ListFormat = "bullet"
+		res.ListMarker = "•"
+		res.IsListItem = true
+	}
+
+	return res
+}
+
+func (sc *styleCache) resolveRun(paraChar CharProps, r *Run) ResolvedChar {
+	eff := paraChar
+	if r != nil {
+		if r.Props.StyleID != "" {
+			diff, ok := sc.charDiffs[r.Props.StyleID]
+			if !ok {
+				diff = explicitCharStyleDiff(sc.doc, r.Props.StyleID, CharProps{})
+				sc.charDiffs[r.Props.StyleID] = diff
+			}
+			eff = mergeCharProps(eff, diff)
+		}
+		eff = mergeCharProps(eff, r.Props)
+	}
+	return finalizeResolvedChar(eff, r, sc.bodySizePt)
+}
+
 // ResolveRun cascades paragraph base character props -> character style chain -> direct run props.
 func ResolveRun(doc *Document, paraChar CharProps, r *Run) ResolvedChar {
 	eff := paraChar
 	if r != nil {
 		if r.Props.StyleID != "" {
-			_, cStyle := ResolveStyle(doc, r.Props.StyleID)
 			// Only apply explicit properties set by character style chain over paraChar.
-			eff = mergeCharProps(eff, explicitCharStyleDiff(doc, r.Props.StyleID, cStyle))
+			eff = mergeCharProps(eff, explicitCharStyleDiff(doc, r.Props.StyleID, CharProps{}))
 		}
 		eff = mergeCharProps(eff, r.Props)
 	}
+	return finalizeResolvedChar(eff, r, EffectiveBodyFontSize(doc))
+}
 
-	bodySize := EffectiveBodyFontSize(doc)
+func finalizeResolvedChar(eff CharProps, r *Run, bodySize float64) ResolvedChar {
 	fontSize := bodySize
 	hasSizeDiff := false
 	if eff.FontSizePt != nil && *eff.FontSizePt > 0 {
@@ -632,17 +769,30 @@ func CleanOfficeArtifacts(s string) string {
 	return strings.Join(lines, "\n")
 }
 
+func hexNibble(b byte) byte {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0'
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10
+	default:
+		return 0xFF
+	}
+}
+
 func isNearBlackHex(c string) bool {
 	if len(c) != 6 {
 		return false
 	}
-	r, err1 := strconv.ParseUint(c[0:2], 16, 8)
-	g, err2 := strconv.ParseUint(c[2:4], 16, 8)
-	b, err3 := strconv.ParseUint(c[4:6], 16, 8)
-	if err1 != nil || err2 != nil || err3 != nil {
+	r0, r1 := hexNibble(c[0]), hexNibble(c[1])
+	g0, g1 := hexNibble(c[2]), hexNibble(c[3])
+	b0, b1 := hexNibble(c[4]), hexNibble(c[5])
+	if (r0|r1|g0|g1|b0|b1)&0xF0 != 0 {
 		return false
 	}
-	return r <= 0x1A && g <= 0x1A && b <= 0x1A
+	return (r0<<4|r1) <= 0x1A && (g0<<4|g1) <= 0x1A && (b0<<4|b1) <= 0x1A
 }
 
 // normalizeHexColor strictly accepts 6-digit (or 3-digit shorthand) RGB hex strings
@@ -654,10 +804,20 @@ func normalizeHexColor(c string) string {
 	}
 	switch len(c) {
 	case 6:
+		hasLower := false
 		for i := 0; i < 6; i++ {
-			if !isHex(c[i]) {
-				return ""
+			b := c[i]
+			if b >= '0' && b <= '9' || b >= 'A' && b <= 'F' {
+				continue
 			}
+			if b >= 'a' && b <= 'f' {
+				hasLower = true
+				continue
+			}
+			return ""
+		}
+		if !hasLower {
+			return c
 		}
 		return strings.ToUpper(c)
 	case 3:

@@ -80,6 +80,7 @@ type odpContext struct {
 	assetOrder    *[]string
 	inlineAssets  []EmbeddedAsset
 	defaultColors []string
+	resolvedCache map[string]*odpStyleDef
 }
 
 func (ctx *odpContext) putStyle(st *odpStyleDef) {
@@ -103,15 +104,43 @@ type odpListLvl struct {
 
 // ParseODPBytes parses an ODF presentation (.odp, .otp, or flat .fodp).
 func ParseODPBytes(data []byte) (*Deck, error) {
+	return parseODPBytesWithOpts(data, false)
+}
+
+func parseODPBytesWithOpts(data []byte, skipAssets bool) (*Deck, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("empty odp data")
 	}
 	if int64(len(data)) > MaxFileBytes {
 		return nil, fmt.Errorf("odp data %d bytes exceeds maximum (%d)", len(data), MaxFileBytes)
 	}
+	trimmed := bytes.TrimSpace(data)
+	if bytes.HasPrefix(trimmed, []byte("<?xml")) || bytes.HasPrefix(trimmed, []byte("<office:document")) {
+		return parseODPContentSet(nil, data, data, data, skipAssets)
+	}
+	zr, err := openZipReaderBounded(data)
+	if err != nil {
+		return nil, fmt.Errorf("open odp zip: %w", err)
+	}
+	return parseODPZipWithOpts(zr, skipAssets)
+}
+
+func parseODPZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
+	files := readZipFileMap(zr)
+	stylesXML, _ := readZipEntry(files, "styles.xml")
+	contentXML, _ := readZipEntry(files, "content.xml")
+	metaXML, _ := readZipEntry(files, "meta.xml")
+	if len(contentXML) == 0 {
+		return nil, fmt.Errorf("odp archive missing content.xml")
+	}
+	return parseODPContentSet(files, stylesXML, contentXML, metaXML, skipAssets)
+}
+
+func parseODPContentSet(files map[string]*zip.File, stylesXML, contentXML, metaXML []byte, skipAssets bool) (*Deck, error) {
 	deck := NewDeck(FormatODP)
 	assetOrder := make([]string, 0)
 	ctx := &odpContext{
+		files:         files,
 		fontFaces:     make(map[string]string),
 		pageLayouts:   make(map[string][2]float64),
 		gradients:     make(map[string]odpGradient),
@@ -123,27 +152,7 @@ func ParseODPBytes(data []byte) (*Deck, error) {
 		docAssets:     make(map[string]struct{}),
 		assetOrder:    &assetOrder,
 		defaultColors: []string{"#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47"},
-	}
-
-	var stylesXML, contentXML, metaXML []byte
-	trimmed := bytes.TrimSpace(data)
-	if bytes.HasPrefix(trimmed, []byte("<?xml")) || bytes.HasPrefix(trimmed, []byte("<office:document")) {
-		// Flat ODP (.fodp): single XML containing styles, master-styles, meta, and presentation body
-		stylesXML = data
-		contentXML = data
-		metaXML = data
-	} else {
-		zr, err := openZipReaderBounded(data)
-		if err != nil {
-			return nil, fmt.Errorf("open odp zip: %w", err)
-		}
-		ctx.files = readZipFileMap(zr)
-		stylesXML, _ = readZipEntry(ctx.files, "styles.xml")
-		contentXML, _ = readZipEntry(ctx.files, "content.xml")
-		metaXML, _ = readZipEntry(ctx.files, "meta.xml")
-		if len(contentXML) == 0 {
-			return nil, fmt.Errorf("odp archive missing content.xml")
-		}
+		resolvedCache: make(map[string]*odpStyleDef),
 	}
 
 	if len(metaXML) > 0 {
@@ -184,44 +193,46 @@ func ParseODPBytes(data []byte) (*Deck, error) {
 		parseODPPresentationBody(contentXML, ctx, deck)
 	}
 
-	// Register encountered + archive raster/media assets cleanly (ignoring non-web .svm files)
-	seen := make(map[string]struct{})
-	addODPAsset := func(ap string) {
-		norm := strings.TrimLeft(path.Clean(strings.ReplaceAll(strings.TrimPrefix(ap, "./"), "\\", "/")), "/")
-		if norm == "" || ClassifyMediaExt(norm) == "" {
-			return
-		}
-		if _, dup := seen[norm]; dup {
-			return
-		}
-		seen[norm] = struct{}{}
-		if b, ok := readZipEntry(ctx.files, norm); ok {
-			deck.AddAsset(EmbeddedAsset{Path: norm, MediaType: MediaTypeForExt(norm), Data: b})
-		}
-	}
-	for _, ap := range assetOrder {
-		addODPAsset(ap)
-	}
-	if ctx.files != nil {
-		var extras []string
-		for k := range ctx.files {
-			low := strings.ToLower(k)
-			if (strings.HasPrefix(low, "pictures/") || strings.HasPrefix(low, "media/") || low == "thumbnails/thumbnail.png") && ClassifyMediaExt(low) != "" {
-				if _, dup := seen[k]; !dup {
-					extras = append(extras, k)
-				}
+	if !skipAssets {
+		// Register encountered + archive raster/media assets cleanly (ignoring non-web .svm files)
+		seen := make(map[string]struct{})
+		addODPAsset := func(ap string) {
+			norm := strings.TrimLeft(path.Clean(strings.ReplaceAll(strings.TrimPrefix(ap, "./"), "\\", "/")), "/")
+			if norm == "" || ClassifyMediaExt(norm) == "" {
+				return
+			}
+			if _, dup := seen[norm]; dup {
+				return
+			}
+			seen[norm] = struct{}{}
+			if b, ok := readZipEntry(ctx.files, norm); ok {
+				deck.AddAsset(EmbeddedAsset{Path: norm, MediaType: MediaTypeForExt(norm), Data: b})
 			}
 		}
-		sort.Strings(extras)
-		for _, k := range extras {
-			addODPAsset(k)
+		for _, ap := range assetOrder {
+			addODPAsset(ap)
 		}
-	}
+		if ctx.files != nil {
+			var extras []string
+			for k := range ctx.files {
+				low := strings.ToLower(k)
+				if (strings.HasPrefix(low, "pictures/") || strings.HasPrefix(low, "media/") || low == "thumbnails/thumbnail.png") && ClassifyMediaExt(low) != "" {
+					if _, dup := seen[k]; !dup {
+						extras = append(extras, k)
+					}
+				}
+			}
+			sort.Strings(extras)
+			for _, k := range extras {
+				addODPAsset(k)
+			}
+		}
 
-	for _, a := range ctx.inlineAssets {
-		if a.Path != "" && len(a.Data) > 0 {
-			deck.AddAsset(a)
-			seen[a.Path] = struct{}{}
+		for _, a := range ctx.inlineAssets {
+			if a.Path != "" && len(a.Data) > 0 {
+				deck.AddAsset(a)
+				seen[a.Path] = struct{}{}
+			}
 		}
 	}
 
@@ -250,6 +261,9 @@ func parseODPMetaXML(data []byte, meta *Metadata) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if t.Name.Local == "body" {
+				return
+			}
 			if t.Name.Local == "meta" {
 				inMeta = true
 				continue
@@ -259,7 +273,7 @@ func parseODPMetaXML(data []byte, meta *Metadata) {
 			}
 		case xml.EndElement:
 			if t.Name.Local == "meta" {
-				inMeta = false
+				return
 			}
 			cur = ""
 		case xml.CharData:
@@ -372,6 +386,8 @@ func parseODPStylesAndMasters(data []byte, ctx *odpContext) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "body":
+				return
 			case "document", "document-styles", "document-content":
 				if ver := xAttr(t.Attr, "version"); ver != "" && ctx.version == "" {
 					ctx.version = ver
@@ -466,6 +482,8 @@ func parseODPAutomaticStyles(data []byte, ctx *odpContext) {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "body":
+				return
 			case "document", "document-styles", "document-content":
 				if ver := xAttr(t.Attr, "version"); ver != "" && ctx.version == "" {
 					ctx.version = ver
@@ -689,6 +707,13 @@ func (ctx *odpContext) resolveStyle(name string) *odpStyleDef {
 }
 
 func (ctx *odpContext) resolveStyleFamily(family, name string) *odpStyleDef {
+	var cacheKey string
+	if ctx.resolvedCache != nil {
+		cacheKey = family + "\x00" + name
+		if cached, ok := ctx.resolvedCache[cacheKey]; ok {
+			return cached
+		}
+	}
 	lookup := func(fam, nm string) (*odpStyleDef, bool) {
 		if fam != "" {
 			if st, ok := ctx.styles[fam+":"+nm]; ok {
@@ -722,7 +747,11 @@ func (ctx *odpContext) resolveStyleFamily(family, name string) *odpStyleDef {
 			chain = append(chain, defSt)
 		}
 	} else if family == "" && len(chain) == 0 && name == "" {
-		return &odpStyleDef{Opacity: 1}
+		def := &odpStyleDef{Opacity: 1}
+		if ctx.resolvedCache != nil {
+			ctx.resolvedCache[cacheKey] = def
+		}
+		return def
 	}
 
 	out := &odpStyleDef{Opacity: 1}
@@ -825,6 +854,9 @@ func (ctx *odpContext) resolveStyleFamily(family, name string) *odpStyleDef {
 		if s.TextColor != "" {
 			out.TextColor = s.TextColor
 		}
+	}
+	if ctx.resolvedCache != nil {
+		ctx.resolvedCache[cacheKey] = out
 	}
 	return out
 }
@@ -1237,8 +1269,8 @@ func parseODPFrame(dec *xml.Decoder, start xml.StartElement, ctx *odpContext) (E
 		Opacity:         1,
 		PresetGeom:      "rect",
 		SVGPath:         PresetGeomSVGPath("rect", w, h, nil),
-		ViewBoxW:        w,
-		ViewBoxH:        h,
+		ViewBoxW:        math.Max(1, w),
+		ViewBoxH:        math.Max(1, h),
 	}
 
 	var hasRasterImg, hasChart, hasTbl, hasPlugin bool
@@ -1401,7 +1433,7 @@ func parseODPCustomShape(dec *xml.Decoder, start xml.StartElement, ctx *odpConte
 		el.Text = buildODPTextBody(paras, st)
 	}
 	el.SVGPath = PresetGeomSVGPath(el.PresetGeom, w, h, nil)
-	el.ViewBoxW, el.ViewBoxH = w, h
+	el.ViewBoxW, el.ViewBoxH = math.Max(1, w), math.Max(1, h)
 	return el, (w > 0 || h > 0) && (el.Text != nil || el.Fill != nil || el.Stroke != nil)
 }
 
@@ -1471,8 +1503,8 @@ func parseODPBasicShape(dec *xml.Decoder, start xml.StartElement, ctx *odpContex
 		Opacity:     1,
 		PresetGeom:  prst,
 		SVGPath:     PresetGeomSVGPath(prst, w, h, nil),
-		ViewBoxW:    w,
-		ViewBoxH:    h,
+		ViewBoxW:    math.Max(1, w),
+		ViewBoxH:    math.Max(1, h),
 	}
 	if kind == ElementConnector && el.Stroke == nil && st.StrokeKind != "none" {
 		el.Stroke = &Stroke{Color: "#000000", WidthPt: 1, Opacity: 1, Dash: "solid"}

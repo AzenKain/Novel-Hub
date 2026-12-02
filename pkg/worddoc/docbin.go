@@ -123,6 +123,63 @@ func ParseDOCStreams(streams *docOLEStreams) (*Document, error) {
 	return doc, nil
 }
 
+type docCachedChpx struct {
+	props   CharProps
+	istd    uint16
+	picLoc  int32
+	isSpec  bool
+	decoded bool
+}
+
+var istdStringLUT = func() [128]string {
+	var t [128]string
+	for i := range t {
+		t[i] = fmt.Sprintf("istd:%d", i)
+	}
+	return t
+}()
+
+func istdString(istd uint16) string {
+	if int(istd) < len(istdStringLUT) {
+		return istdStringLUT[istd]
+	}
+	return fmt.Sprintf("istd:%d", istd)
+}
+
+func lookupChpxIdxHint(runs []docChpxRun, fc uint32, hint *int) int {
+	n := len(runs)
+	if n == 0 {
+		return -1
+	}
+	if h := *hint; h >= 0 && h < n {
+		r := &runs[h]
+		if fc >= r.fcStart && fc < r.fcEnd {
+			return h
+		}
+		if h+1 < n {
+			nxt := &runs[h+1]
+			if fc >= nxt.fcStart && fc < nxt.fcEnd {
+				*hint = h + 1
+				return h + 1
+			}
+		}
+	}
+	lo, hi := 0, n-1
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		r := &runs[mid]
+		if fc < r.fcStart {
+			hi = mid - 1
+		} else if fc >= r.fcEnd {
+			lo = mid + 1
+		} else {
+			*hint = mid
+			return mid
+		}
+	}
+	return -1
+}
+
 type docFieldFrame struct {
 	inInstr   bool
 	inResult  bool
@@ -155,6 +212,8 @@ func buildDocBlocks(
 	pendingNewCell := false
 	var fieldStack []*docFieldFrame
 	referencedPics := make(map[string]bool)
+	chpxCache := make([]docCachedChpx, len(chpxRuns))
+	chpHint := 0
 
 	flushParagraphInto := func(p *Paragraph, target *[]Block) {
 		if p == nil {
@@ -216,7 +275,7 @@ func buildDocBlocks(
 		var paraProps ParaProps
 		var rowMeta docRowMeta
 		if pap := lookupPapxRun(papxRuns, markFC); pap != nil {
-			paraProps.StyleID = fmt.Sprintf("istd:%d", pap.istd)
+			paraProps.StyleID = istdString(pap.istd)
 			applyParaSprms(pap.grpprl, &paraProps)
 			rowMeta = decodeDocRowMeta(pap.grpprl)
 		}
@@ -315,8 +374,18 @@ func buildDocBlocks(
 			var istdChar uint16 = 0xFFFF
 			var picLoc int32 = -1
 			var isSpec bool
-			if chp := lookupChpxRun(chpxRuns, fcs[j]); chp != nil {
-				applyCharSprms(chp.grpprl, &runProps, fonts, &istdChar, &picLoc, &isSpec)
+			if chpIdx := lookupChpxIdxHint(chpxRuns, fcs[j], &chpHint); chpIdx >= 0 {
+				cached := &chpxCache[chpIdx]
+				if !cached.decoded {
+					cached.istd = 0xFFFF
+					cached.picLoc = -1
+					applyCharSprms(chpxRuns[chpIdx].grpprl, &cached.props, fonts, &cached.istd, &cached.picLoc, &cached.isSpec)
+					cached.decoded = true
+				}
+				runProps = cached.props
+				istdChar = cached.istd
+				picLoc = cached.picLoc
+				isSpec = cached.isSpec
 			}
 			if j < len(prms) && prms[j] != 0 {
 				if pieceSprms := docPieceGrpprl(pt, prms[j]); len(pieceSprms) > 0 {
@@ -324,7 +393,7 @@ func buildDocBlocks(
 				}
 			}
 			if istdChar != 0xFFFF && istdChar != 10 && istdChar != 0x0FFF {
-				runProps.StyleID = fmt.Sprintf("istd:%d", istdChar)
+				runProps.StyleID = istdString(istdChar)
 			}
 			if rCh >= 0xD800 && rCh <= 0xDBFF && j+1 < idx {
 				next := runes[j+1]
@@ -448,39 +517,38 @@ type docRowMeta struct {
 }
 
 func decodeDocRowMeta(grpprl []byte) docRowMeta {
-	rm := docRowMeta{
-		vmerge:  make(map[uint8]string),
-		shading: make(map[uint8]string),
-		valign:  make(map[uint8]string),
+	var rm docRowMeta
+	if len(grpprl) == 0 {
+		return rm
 	}
-	for _, prl := range iterSprms(grpprl) {
-		switch prl.op {
+	walkSprms(grpprl, func(op uint16, operand []byte) {
+		switch op {
 		case sprmPFInTable:
-			if len(prl.operand) >= 1 && prl.operand[0] != 0 {
+			if len(operand) >= 1 && operand[0] != 0 {
 				rm.inTable = true
 			}
 		case sprmPFTtp:
-			if len(prl.operand) >= 1 && prl.operand[0] != 0 {
+			if len(operand) >= 1 && operand[0] != 0 {
 				rm.ttp = true
 			}
 		case sprmPItap:
-			if len(prl.operand) >= 4 {
-				rm.depth = int(int32(binary.LittleEndian.Uint32(prl.operand[:4])))
+			if len(operand) >= 4 {
+				rm.depth = int(int32(binary.LittleEndian.Uint32(operand[:4])))
 			}
 		case sprmTTableHeader:
-			if len(prl.operand) >= 1 && prl.operand[0] != 0 {
+			if len(operand) >= 1 && operand[0] != 0 {
 				rm.isHeader = true
 			}
 		case sprmTDefTbl:
 			// [MS-DOC] TDefTableOperand: cb(2B), itcMac(1B), rgdxaCenter((itcMac+1)*2B), rgtc(itcMac*20B)
-			if len(prl.operand) >= 3 {
-				itcMac := int(prl.operand[2])
+			if len(operand) >= 3 {
+				itcMac := int(operand[2])
 				if itcMac > 0 && itcMac <= MaxTableCols {
 					rgtcOff := 3 + (itcMac+1)*2
 					inMerge := false
 					mergeStart := uint8(0)
-					for c := 0; c < itcMac && rgtcOff+c*20+20 <= len(prl.operand); c++ {
-						tc := prl.operand[rgtcOff+c*20 : rgtcOff+c*20+20]
+					for c := 0; c < itcMac && rgtcOff+c*20+20 <= len(operand); c++ {
+						tc := operand[rgtcOff+c*20 : rgtcOff+c*20+20]
 						grf := binary.LittleEndian.Uint16(tc[0:2])
 						fFirstMerged := grf&0x0001 != 0
 						fMerged := grf&0x0002 != 0
@@ -488,19 +556,28 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 						fVertRestart := grf&0x0040 != 0
 						va := (grf >> 7) & 0x03
 						col := uint8(c)
-						if _, exists := rm.valign[col]; !exists {
-							switch va {
-							case 1:
-								rm.valign[col] = "center"
-							case 2:
-								rm.valign[col] = "bottom"
+						if va == 1 || va == 2 {
+							if rm.valign == nil {
+								rm.valign = make(map[uint8]string, 4)
+							}
+							if _, exists := rm.valign[col]; !exists {
+								if va == 1 {
+									rm.valign[col] = "center"
+								} else {
+									rm.valign[col] = "bottom"
+								}
 							}
 						}
-						if _, exists := rm.vmerge[col]; !exists {
-							if fVertRestart {
-								rm.vmerge[col] = "restart"
-							} else if fVertMerge {
-								rm.vmerge[col] = "continue"
+						if fVertRestart || fVertMerge {
+							if rm.vmerge == nil {
+								rm.vmerge = make(map[uint8]string, 4)
+							}
+							if _, exists := rm.vmerge[col]; !exists {
+								if fVertRestart {
+									rm.vmerge[col] = "restart"
+								} else {
+									rm.vmerge[col] = "continue"
+								}
 							}
 						}
 						if fFirstMerged {
@@ -527,22 +604,31 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 				}
 			}
 		case sprmTMerge:
-			if len(prl.operand) >= 2 {
-				rm.merges = append(rm.merges, [2]uint8{prl.operand[0], prl.operand[1]})
+			if len(operand) >= 2 {
+				rm.merges = append(rm.merges, [2]uint8{operand[0], operand[1]})
 			}
 		case sprmTVertMerge:
-			if len(prl.operand) >= 2 {
-				c := prl.operand[0]
-				if prl.operand[1]&0x02 != 0 {
+			if len(operand) >= 2 {
+				c := operand[0]
+				if operand[1]&0x02 != 0 {
+					if rm.vmerge == nil {
+						rm.vmerge = make(map[uint8]string, 4)
+					}
 					rm.vmerge[c] = "restart"
-				} else if prl.operand[1]&0x01 != 0 {
+				} else if operand[1]&0x01 != 0 {
+					if rm.vmerge == nil {
+						rm.vmerge = make(map[uint8]string, 4)
+					}
 					rm.vmerge[c] = "continue"
 				}
 			}
 		case sprmTVertAlign:
-			if len(prl.operand) >= 2 {
-				c := prl.operand[0]
-				switch prl.operand[1] {
+			if len(operand) >= 2 {
+				if rm.valign == nil {
+					rm.valign = make(map[uint8]string, 4)
+				}
+				c := operand[0]
+				switch operand[1] {
 				case 1:
 					rm.valign[c] = "center"
 				case 2:
@@ -552,35 +638,44 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 				}
 			}
 		case sprmTSetShd:
-			if len(prl.operand) >= 10 {
-				if hex, ok := parseDocShd10RGB(prl.operand[2:]); ok && hex != "FFFFFF" {
-					for c := prl.operand[0]; c < prl.operand[1]; c++ {
+			if len(operand) >= 10 {
+				if hex, ok := parseDocShd10RGB(operand[2:]); ok && hex != "FFFFFF" {
+					if rm.shading == nil {
+						rm.shading = make(map[uint8]string, 4)
+					}
+					for c := operand[0]; c < operand[1]; c++ {
 						rm.shading[c] = hex
 					}
 				}
 			}
 		case sprmTDefTableShd80:
-			for c := 0; c*2+2 <= len(prl.operand); c++ {
-				icoBack := (binary.LittleEndian.Uint16(prl.operand[c*2:c*2+2]) >> 5) & 0x1F
+			for c := 0; c*2+2 <= len(operand); c++ {
+				icoBack := (binary.LittleEndian.Uint16(operand[c*2:c*2+2]) >> 5) & 0x1F
 				if hex := docIcoHex(byte(icoBack)); hex != "" && hex != "FFFFFF" && hex != "auto" {
+					if rm.shading == nil {
+						rm.shading = make(map[uint8]string, 4)
+					}
 					rm.shading[uint8(c)] = hex
 				}
 			}
 		case sprmTDefTableShd, sprmTDefTableShd2, sprmTDefTableShd3, sprmTDefTableRaw, sprmTDefTableRaw2, sprmTDefTableRaw3:
 			baseCell := 0
-			switch prl.op {
+			switch op {
 			case sprmTDefTableShd2, sprmTDefTableRaw2:
 				baseCell = 22
 			case sprmTDefTableShd3, sprmTDefTableRaw3:
 				baseCell = 44
 			}
-			for k := 0; k*10+10 <= len(prl.operand); k++ {
-				if hex, ok := parseDocShd10RGB(prl.operand[k*10 : k*10+10]); ok && hex != "FFFFFF" {
+			for k := 0; k*10+10 <= len(operand); k++ {
+				if hex, ok := parseDocShd10RGB(operand[k*10 : k*10+10]); ok && hex != "FFFFFF" {
+					if rm.shading == nil {
+						rm.shading = make(map[uint8]string, 4)
+					}
 					rm.shading[uint8(baseCell+k)] = hex
 				}
 			}
 		}
-	}
+	})
 	return rm
 }
 
@@ -601,7 +696,7 @@ func parseDocShd10RGB(shd []byte) (string, bool) {
 	if cv[3] == 0xFF {
 		return "", false
 	}
-	return fmt.Sprintf("%02X%02X%02X", cv[0], cv[1], cv[2]), true
+	return rgbHex(cv[0], cv[1], cv[2]), true
 }
 
 func applyRowMetaToCells(row *TableRow, rm docRowMeta) {
@@ -861,10 +956,15 @@ func extractDocImages(doc *Document, streams *docOLEStreams) docImageIndex {
 	counter := 0
 
 	scanStream := func(buf []byte, isData bool, isWord bool) {
-		if len(buf) < 8 {
+		if len(buf) < 12 {
 			return
 		}
-		for i := 0; i < len(buf)-8; i++ {
+		limit := len(buf) - 12
+		for i := 0; i <= limit; i++ {
+			b := buf[i]
+			if b != 0x89 && b != 0xFF && b != 'G' {
+				continue
+			}
 			ext, size := detectRasterImageAt(buf[i:])
 			if ext == "" || size <= 32 {
 				continue

@@ -125,14 +125,16 @@ type GradientStop struct {
 
 // Fill describes background, shape, or table cell fill styling.
 type Fill struct {
-	Kind      string         `json:"kind"` // "none" | "solid" | "linear" | "radial" | "picture"
-	Color     string         `json:"color,omitempty"`
-	Opacity   float64        `json:"opacity"`
-	AngleDeg  float64        `json:"angle_deg,omitempty"`
-	Stops     []GradientStop `json:"stops,omitempty"`
-	AssetPath string         `json:"asset_path,omitempty"`
-	AssetURL  string         `json:"asset_url,omitempty"`
-	Tile      bool           `json:"tile,omitempty"`
+	Kind           string         `json:"kind"` // "none" | "solid" | "linear" | "radial" | "picture"
+	Color          string         `json:"color,omitempty"`
+	PatternPreset  string         `json:"pattern_preset,omitempty"`
+	PatternBgColor string         `json:"pattern_bg_color,omitempty"`
+	Opacity        float64        `json:"opacity"`
+	AngleDeg       float64        `json:"angle_deg,omitempty"`
+	Stops          []GradientStop `json:"stops,omitempty"`
+	AssetPath      string         `json:"asset_path,omitempty"`
+	AssetURL       string         `json:"asset_url,omitempty"`
+	Tile           bool           `json:"tile,omitempty"`
 }
 
 // Stroke describes outline / border / connector stroke styling.
@@ -307,12 +309,21 @@ type Table struct {
 }
 
 // ChartSeries represents a single data series inside a native chart.
+// ChartPattern captures DrawingML <a:pattFill> preset and foreground/background colors for chart points.
+type ChartPattern struct {
+	Preset  string `json:"preset"`
+	FgColor string `json:"fg_color,omitempty"`
+	BgColor string `json:"bg_color,omitempty"`
+}
+
+// ChartSeries stores a single data series inside a Chart.
 type ChartSeries struct {
-	Name        string    `json:"name,omitempty"`
-	Color       string    `json:"color,omitempty"`
-	PointColors []string  `json:"point_colors,omitempty"`
-	XValues     []float64 `json:"x_values,omitempty"`
-	Values      []float64 `json:"values"`
+	Name          string         `json:"name,omitempty"`
+	Color         string         `json:"color,omitempty"`
+	PointColors   []string       `json:"point_colors,omitempty"`
+	PointPatterns []ChartPattern `json:"point_patterns,omitempty"`
+	XValues       []float64      `json:"x_values,omitempty"`
+	Values        []float64      `json:"values"`
 }
 
 // Chart represents an extracted native presentation chart.

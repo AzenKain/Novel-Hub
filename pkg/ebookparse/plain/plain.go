@@ -25,10 +25,11 @@ type plainSection struct {
 }
 
 var (
-	mdImageRegex     = regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
-	pgFieldRegex     = regexp.MustCompile(`(?im)^(Title|Author|Language|Release date|Posting date|Translator):\s*(.+)$`)
-	txtChapterLineRe = regexp.MustCompile(`^(?:CHAPTER|Chapter|CHƯƠNG|Chương|PART|Part|BOOK|Book|PROLOGUE|EPILOGUE|INTRODUCTION|APPENDIX)\b.*$`)
-	romanLineRe      = regexp.MustCompile(`^[IVXLCDM]+\.?$`)
+	mdImageRegex      = regexp.MustCompile(`!\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
+	pgFieldRegex      = regexp.MustCompile(`(?im)^(Title|Author|Language|Release date|Posting date|Translator):\s*(.+)$`)
+	txtChapterLineRe  = regexp.MustCompile(`^(?:CHAPTER|Chapter|CHƯƠNG|Chương|PART|Part|BOOK|Book|PROLOGUE|EPILOGUE|INTRODUCTION|APPENDIX)\b.*$`)
+	romanLineRe       = regexp.MustCompile(`^[IVXLCDM]+\.?$`)
+	trailingPageNumRe = regexp.MustCompile(`\s{3,}\d+\s*$`)
 )
 
 func NewParser() *Parser {
@@ -53,7 +54,10 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 	if err != nil {
 		return nil, err
 	}
+	return p.buildMetadataFromText(filePath, text), nil
+}
 
+func (p *Parser) buildMetadataFromText(filePath, text string) *ebookparse.BookMetadata {
 	meta := extractPlainMetadata(filePath, text)
 	format := ebookparse.FormatFromPath(filePath)
 	metaJSON, _ := jsonx.MarshalString(map[string]any{
@@ -87,7 +91,7 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 		merged.IsDefaultCover = true
 		merged.CoverType = "image/svg+xml"
 	}
-	return merged, nil
+	return merged
 }
 
 func extractPlainMetadata(filePath, text string) *ebookparse.BookMetadata {
@@ -188,10 +192,7 @@ func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
 	if err != nil {
 		return nil, err
 	}
-	meta, err := p.ParseMetadata(filePath)
-	if err != nil {
-		return nil, err
-	}
+	meta := p.buildMetadataFromText(filePath, text)
 	sections := splitPlainSections(filePath, text, meta.Title)
 	if len(sections) <= 1 {
 		content := ""
@@ -345,7 +346,6 @@ func splitPlainTextChapters(text, bookTitle string) []plainSection {
 		title string
 	}
 	var hits []txtChapter
-	trailingPageNumRe := regexp.MustCompile(`\s{3,}\d+\s*$`)
 
 	for i := 0; i < len(lines); i++ {
 		trim := strings.TrimSpace(lines[i])

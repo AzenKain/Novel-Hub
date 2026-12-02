@@ -33,11 +33,7 @@ func fragmentNodes(content string) []*nethtml.Node {
 	return nodes
 }
 
-func rebaseChapterLinks(content, basePath string, chapters []ebookparse.ChapterData, keyFor func(ebookparse.ChapterData) string) string {
-	nodes := fragmentNodes(content)
-	if len(nodes) == 0 {
-		return content
-	}
+func buildChapterLinkKeys(chapters []ebookparse.ChapterData, keyFor func(ebookparse.ChapterData) string) map[string]string {
 	keys := make(map[string]string, len(chapters)*2)
 	for i, ch := range chapters {
 		if ch.Index == 0 && i > 0 {
@@ -51,6 +47,13 @@ func rebaseChapterLinks(content, basePath string, chapters []ebookparse.ChapterD
 				}
 			}
 		}
+	}
+	return keys
+}
+
+func rewriteChapterLinkNodes(nodes []*nethtml.Node, basePath string, keys map[string]string) {
+	if len(nodes) == 0 || len(keys) == 0 {
+		return
 	}
 	baseDir := path.Dir(normAssetKey(basePath))
 	if baseDir == "." {
@@ -106,6 +109,15 @@ func rebaseChapterLinks(content, basePath string, chapters []ebookparse.ChapterD
 	for _, n := range nodes {
 		rewrite(n)
 	}
+}
+
+func rebaseChapterLinks(content, basePath string, chapters []ebookparse.ChapterData, keyFor func(ebookparse.ChapterData) string) string {
+	nodes := fragmentNodes(content)
+	if len(nodes) == 0 {
+		return content
+	}
+	keys := buildChapterLinkKeys(chapters, keyFor)
+	rewriteChapterLinkNodes(nodes, basePath, keys)
 	return renderXHTMLNodes(nodes)
 }
 

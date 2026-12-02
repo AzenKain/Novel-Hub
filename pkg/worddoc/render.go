@@ -36,11 +36,12 @@ func (d *Document) resolveTopBlocks() []resolvedBlock {
 	if d == nil {
 		return nil
 	}
+	cache := newStyleCache(d)
 	tracker := newListTracker(d)
 	out := make([]resolvedBlock, 0, len(d.Blocks))
 	for _, blk := range d.Blocks {
 		if blk.Kind == BlockParagraph && blk.Paragraph != nil {
-			rp := ResolveParagraph(d, blk.Paragraph)
+			rp := cache.resolveParagraph(blk.Paragraph)
 			if rp.ListNumID != nil && *rp.ListNumID > 0 {
 				rp.ListMarker, rp.ListCounter = tracker.nextMarkerWithCount(*rp.ListNumID, rp.ListLevel)
 			}
@@ -286,6 +287,7 @@ type listFrame struct {
 
 type renderContext struct {
 	doc          *Document
+	cache        *styleCache
 	opts         RenderOptions
 	bodySizePt   float64
 	bodyFamily   string
@@ -298,10 +300,12 @@ type renderContext struct {
 }
 
 func renderResolvedBlocksHTML(doc *Document, blocks []resolvedBlock, opts RenderOptions) string {
+	cache := newStyleCache(doc)
 	rc := &renderContext{
 		doc:        doc,
+		cache:      cache,
 		opts:       opts,
-		bodySizePt: EffectiveBodyFontSize(doc),
+		bodySizePt: cache.bodySizePt,
 		bodyFamily: EffectiveBodyFontFamily(doc),
 		tracker:    newListTracker(doc),
 		seenFN:     make(map[string]bool),
@@ -530,9 +534,26 @@ func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagra
 		out.WriteString(`"`)
 	}
 
-	var styles []string
+	var css strings.Builder
+	var numBuf [32]byte
+	addProp := func(prefix string, val string) {
+		if css.Len() > 0 {
+			css.WriteString("; ")
+		}
+		css.WriteString(prefix)
+		css.WriteString(val)
+	}
+	addFloatProp := func(prefix string, val float64, prec int, unit string) {
+		if css.Len() > 0 {
+			css.WriteString("; ")
+		}
+		css.WriteString(prefix)
+		css.Write(strconv.AppendFloat(numBuf[:0], val, 'f', prec, 64))
+		css.WriteString(unit)
+	}
+
 	if customListMarker {
-		styles = append(styles, "list-style-type: none")
+		addProp("list-style-type: ", "none")
 	}
 	bodySz := rc.bodySizePt
 	if bodySz <= 0 {
@@ -562,19 +583,19 @@ func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagra
 		if leftPt > 1.0 {
 			em := clampFloat(leftPt/bodySz, 0, 12)
 			if em >= 0.1 {
-				styles = append(styles, fmt.Sprintf("margin-left: %.2fem", em))
+				addFloatProp("margin-left: ", em, 2, "em")
 			}
 		}
 		if rp.Para.IndentRightPt != nil && *rp.Para.IndentRightPt > 1.0 {
 			em := clampFloat(*rp.Para.IndentRightPt/bodySz, 0, 10)
 			if em >= 0.1 {
-				styles = append(styles, fmt.Sprintf("margin-right: %.2fem", em))
+				addFloatProp("margin-right: ", em, 2, "em")
 			}
 		}
 		if firstPt > 2.0 || firstPt < -2.0 {
 			em := clampFloat(firstPt/bodySz, -4, 6)
 			if em >= 0.15 || em <= -0.15 {
-				styles = append(styles, fmt.Sprintf("text-indent: %.2fem", em))
+				addFloatProp("text-indent: ", em, 2, "em")
 			}
 		}
 	}
@@ -583,29 +604,29 @@ func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagra
 		if rp.Para.SpaceBeforePt != nil && *rp.Para.SpaceBeforePt > 1.0 {
 			em := clampFloat(*rp.Para.SpaceBeforePt/bodySz, 0, 4)
 			if em >= 0.15 {
-				styles = append(styles, fmt.Sprintf("margin-top: %.2fem", em))
+				addFloatProp("margin-top: ", em, 2, "em")
 			}
 		}
 		if rp.Para.SpaceAfterPt != nil && *rp.Para.SpaceAfterPt > 1.0 {
 			em := clampFloat(*rp.Para.SpaceAfterPt/bodySz, 0, 4)
 			if em >= 0.15 {
-				styles = append(styles, fmt.Sprintf("margin-bottom: %.2fem", em))
+				addFloatProp("margin-bottom: ", em, 2, "em")
 			}
 		}
 	}
 
 	if shd := normalizeHexColor(rp.Para.ShadingHex); shd != "" && !strings.EqualFold(shd, "auto") && !strings.EqualFold(shd, "FFFFFF") {
-		styles = append(styles, "background-color: #"+shd)
+		addProp("background-color: #", shd)
 	}
 	if rp.Para.LineSpacingPt != nil && *rp.Para.LineSpacingPt > 0 {
-		styles = append(styles, fmt.Sprintf("line-height: %.1fpt", clampFloat(*rp.Para.LineSpacingPt, 6, 120)))
+		addFloatProp("line-height: ", clampFloat(*rp.Para.LineSpacingPt, 6, 120), 1, "pt")
 	} else if rp.Para.LineSpacingMult != nil && *rp.Para.LineSpacingMult > 0 && math.Abs(*rp.Para.LineSpacingMult-1.0) > 0.05 {
-		styles = append(styles, fmt.Sprintf("line-height: %.2f", clampFloat(*rp.Para.LineSpacingMult, 0.8, 3.0)))
+		addFloatProp("line-height: ", clampFloat(*rp.Para.LineSpacingMult, 0.8, 3.0), 2, "")
 	}
 
-	if len(styles) > 0 {
+	if css.Len() > 0 {
 		out.WriteString(` style="`)
-		out.WriteString(strings.Join(styles, "; "))
+		out.WriteString(css.String())
 		out.WriteString(`"`)
 	}
 }
@@ -616,9 +637,12 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 	if bodySize <= 0 {
 		bodySize = 11.0
 	}
+	var cssBuf strings.Builder
+	var numBuf [32]byte
 
-	for _, r := range p.Runs {
-		res := ResolveRun(rc.doc, rp.BaseChar, &r)
+	for i := range p.Runs {
+		r := &p.Runs[i]
+		res := rc.cache.resolveRun(rp.BaseChar, r)
 		if res.Hidden {
 			continue
 		}
@@ -645,11 +669,13 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 		if r.ImagePath != "" {
 			src := rc.formatImageSrc(r.ImagePath)
 			if src != "" {
+				out.WriteString(`<img src="`)
+				out.WriteString(html.EscapeString(src))
 				if r.ImageAlt != "" {
-					out.WriteString(fmt.Sprintf(`<img src="%s" alt="%s" />`, html.EscapeString(src), html.EscapeString(r.ImageAlt)))
-				} else {
-					out.WriteString(fmt.Sprintf(`<img src="%s" />`, html.EscapeString(src)))
+					out.WriteString(`" alt="`)
+					out.WriteString(html.EscapeString(r.ImageAlt))
 				}
+				out.WriteString(`" />`)
 			}
 			continue
 		}
@@ -673,67 +699,111 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 			continue
 		}
 
-		chunk := html.EscapeString(r.Text)
-
-		// Inline spans / semantic tags (innermost styling -> outermost link).
-		var cssProps []string
+		cssBuf.Reset()
+		writeCSSProp := func(k, v string) {
+			if cssBuf.Len() > 0 {
+				cssBuf.WriteString("; ")
+			}
+			cssBuf.WriteString(k)
+			cssBuf.WriteString(v)
+		}
 		if res.ColorHex != "" {
-			cssProps = append(cssProps, "color: #"+res.ColorHex)
+			writeCSSProp("color: #", res.ColorHex)
 		}
 		if res.HighlightHex != "" {
-			cssProps = append(cssProps, "background-color: #"+res.HighlightHex)
+			writeCSSProp("background-color: #", res.HighlightHex)
 		}
 		if rp.HeadingLevel == 0 && res.HasSizeDiff {
 			em := clampFloat(res.FontSizePt/bodySize, 0.65, 2.5)
-			cssProps = append(cssProps, fmt.Sprintf("font-size: %.2fem", em))
+			if cssBuf.Len() > 0 {
+				cssBuf.WriteString("; ")
+			}
+			cssBuf.WriteString("font-size: ")
+			cssBuf.Write(strconv.AppendFloat(numBuf[:0], em, 'f', 2, 64))
+			cssBuf.WriteString("em")
 		}
 		if res.FontFamily != "" && !strings.EqualFold(res.FontFamily, rc.bodyFamily) && rp.HeadingLevel == 0 {
 			if ff := formatCSSFontFamily(res.FontFamily); ff != "" {
-				cssProps = append(cssProps, "font-family: "+ff)
+				writeCSSProp("font-family: ", ff)
 			}
 		}
-		// If inside a bold heading style, an explicit bold=false run should render normal weight.
 		if rp.HeadingLevel > 0 && rp.BaseChar.Bold.IsTrue() && !res.Bold {
-			cssProps = append(cssProps, "font-weight: normal")
-		}
-		if len(cssProps) > 0 {
-			chunk = `<span style="` + strings.Join(cssProps, "; ") + `">` + chunk + `</span>`
+			writeCSSProp("font-weight: ", "normal")
 		}
 
-		switch res.VertAlign {
-		case "superscript":
-			chunk = "<sup>" + chunk + "</sup>"
-		case "subscript":
-			chunk = "<sub>" + chunk + "</sub>"
-		}
-		if res.SmallCaps {
-			chunk = `<span class="small-caps">` + chunk + `</span>`
-		}
-		if res.Caps {
-			chunk = `<span class="uppercase">` + chunk + `</span>`
-		}
-		if res.Strike {
-			chunk = "<s>" + chunk + "</s>"
-		}
-		if res.Underline {
-			chunk = "<u>" + chunk + "</u>"
-		}
-		if res.Italic {
-			chunk = "<i>" + chunk + "</i>"
-		}
-		// Inside headings: emit <b> when explicitly bold on the run and heading style itself isn't already bold;
-		// for normal paragraphs emit <b> whenever resolved Bold is true.
-		if (rp.HeadingLevel == 0 && res.Bold) || (rp.HeadingLevel > 0 && res.DirectBold && !rp.BaseChar.Bold.IsTrue()) {
-			chunk = "<b>" + chunk + "</b>"
-		}
+		hasHref := false
 		if r.Hyperlink != "" {
 			href := strings.TrimSpace(r.Hyperlink)
 			if safeHref(href) {
-				chunk = `<a href="` + html.EscapeString(href) + `">` + chunk + `</a>`
+				hasHref = true
+				out.WriteString(`<a href="`)
+				out.WriteString(html.EscapeString(href))
+				out.WriteString(`">`)
 			}
 		}
+		hasBold := (rp.HeadingLevel == 0 && res.Bold) || (rp.HeadingLevel > 0 && res.DirectBold && !rp.BaseChar.Bold.IsTrue())
+		if hasBold {
+			out.WriteString("<b>")
+		}
+		if res.Italic {
+			out.WriteString("<i>")
+		}
+		if res.Underline {
+			out.WriteString("<u>")
+		}
+		if res.Strike {
+			out.WriteString("<s>")
+		}
+		if res.Caps {
+			out.WriteString(`<span class="uppercase">`)
+		}
+		if res.SmallCaps {
+			out.WriteString(`<span class="small-caps">`)
+		}
+		switch res.VertAlign {
+		case "superscript":
+			out.WriteString("<sup>")
+		case "subscript":
+			out.WriteString("<sub>")
+		}
+		if cssBuf.Len() > 0 {
+			out.WriteString(`<span style="`)
+			out.WriteString(cssBuf.String())
+			out.WriteString(`">`)
+		}
 
-		out.WriteString(chunk)
+		out.WriteString(html.EscapeString(r.Text))
+
+		if cssBuf.Len() > 0 {
+			out.WriteString("</span>")
+		}
+		switch res.VertAlign {
+		case "superscript":
+			out.WriteString("</sup>")
+		case "subscript":
+			out.WriteString("</sub>")
+		}
+		if res.SmallCaps {
+			out.WriteString("</span>")
+		}
+		if res.Caps {
+			out.WriteString("</span>")
+		}
+		if res.Strike {
+			out.WriteString("</s>")
+		}
+		if res.Underline {
+			out.WriteString("</u>")
+		}
+		if res.Italic {
+			out.WriteString("</i>")
+		}
+		if hasBold {
+			out.WriteString("</b>")
+		}
+		if hasHref {
+			out.WriteString("</a>")
+		}
 	}
 
 	return out.String()
@@ -838,7 +908,7 @@ func (rc *renderContext) resolveSlice(blocks []Block, cellChar CharProps) []reso
 	out := make([]resolvedBlock, 0, len(blocks))
 	for _, b := range blocks {
 		if b.Kind == BlockParagraph && b.Paragraph != nil {
-			rp := ResolveParagraph(rc.doc, b.Paragraph)
+			rp := rc.cache.resolveParagraph(b.Paragraph)
 			rp.BaseChar = mergeCharProps(cellChar, rp.BaseChar)
 			if rp.ListNumID != nil && *rp.ListNumID > 0 && rc.tracker != nil {
 				rp.ListMarker, rp.ListCounter = rc.tracker.nextMarkerWithCount(*rp.ListNumID, rp.ListLevel)
@@ -1064,14 +1134,18 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 			out.WriteByte('<')
 			out.WriteString(cellTag)
 			if colSpan > 1 {
-				out.WriteString(fmt.Sprintf(` colspan="%d"`, colSpan))
+				out.WriteString(` colspan="`)
+				out.WriteString(strconv.Itoa(colSpan))
+				out.WriteByte('"')
 			}
 			rowSpan := cell.RowSpan
 			if rowSpan < 1 && rIdx < len(rowSpans) && cIdx < len(rowSpans[rIdx]) {
 				rowSpan = rowSpans[rIdx][cIdx]
 			}
 			if rowSpan > 1 {
-				out.WriteString(fmt.Sprintf(` rowspan="%d"`, rowSpan))
+				out.WriteString(` rowspan="`)
+				out.WriteString(strconv.Itoa(rowSpan))
+				out.WriteByte('"')
 			}
 
 			stShading, stVAlign, stAlign, stChar, stPara := resolveCellTableStyle(styleChain, tbl, row, cell, rIdx, totalRows, colIdx, totalCols)
@@ -1088,19 +1162,28 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 				cAlign = stAlign
 			}
 
-			var cellStyles []string
+			var cellCSS strings.Builder
 			if shd := normalizeHexColor(shdHex); shd != "" && !strings.EqualFold(shd, "auto") {
-				cellStyles = append(cellStyles, "background-color: #"+shd)
+				cellCSS.WriteString("background-color: #")
+				cellCSS.WriteString(shd)
 			}
 			if va := renderVAlignCSS(vAlign); va != "" {
-				cellStyles = append(cellStyles, "vertical-align: "+va)
+				if cellCSS.Len() > 0 {
+					cellCSS.WriteString("; ")
+				}
+				cellCSS.WriteString("vertical-align: ")
+				cellCSS.WriteString(va)
 			}
 			if a := cAlign.String(); a != "" {
-				cellStyles = append(cellStyles, "text-align: "+a)
+				if cellCSS.Len() > 0 {
+					cellCSS.WriteString("; ")
+				}
+				cellCSS.WriteString("text-align: ")
+				cellCSS.WriteString(a)
 			}
-			if len(cellStyles) > 0 {
+			if cellCSS.Len() > 0 {
 				out.WriteString(` style="`)
-				out.WriteString(strings.Join(cellStyles, "; "))
+				out.WriteString(cellCSS.String())
 				out.WriteString(`"`)
 			}
 			out.WriteByte('>')

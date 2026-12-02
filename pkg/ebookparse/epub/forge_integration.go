@@ -139,7 +139,7 @@ func (p *Parser) SaveOriginalMetadataAndFix(filePath string, meta *ebookparse.Bo
 	}
 	defer r.Close()
 
-	opfPath, err := findOPFPath(r)
+	opfPath, err := findOPFPath(newZipEntryIndex(r))
 	if err != nil {
 		return err
 	}

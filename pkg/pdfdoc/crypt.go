@@ -595,30 +595,43 @@ func algo2A(password, salt, udata []byte) []byte {
 }
 
 func (s *securityHandler) objectKey(objNum, gen int, isAES bool) []byte {
-	baseKey := s.key
-	if !isAES && s.v == 4 && len(baseKey) < 16 {
-		padded := make([]byte, 16)
-		copy(padded, baseKey)
-		baseKey = padded
+	var tmp [64]byte
+	baseLen := len(s.key)
+	var pos int
+	if !isAES && s.v == 4 && baseLen < 16 {
+		pos = 16
+		copy(tmp[:16], s.key)
+	} else {
+		if baseLen > 32 {
+			baseLen = 32
+		}
+		pos = baseLen
+		copy(tmp[:pos], s.key[:baseLen])
 	}
-	h := md5.New()
-	_, _ = h.Write(baseKey)
-	var b [5]byte
-	b[0] = byte(objNum)
-	b[1] = byte(objNum >> 8)
-	b[2] = byte(objNum >> 16)
-	b[3] = byte(gen)
-	b[4] = byte(gen >> 8)
-	_, _ = h.Write(b[:])
+	tmp[pos] = byte(objNum)
+	tmp[pos+1] = byte(objNum >> 8)
+	tmp[pos+2] = byte(objNum >> 16)
+	tmp[pos+3] = byte(gen)
+	tmp[pos+4] = byte(gen >> 8)
+	pos += 5
 	if isAES {
-		_, _ = h.Write([]byte("sAlT"))
+		tmp[pos] = 's'
+		tmp[pos+1] = 'A'
+		tmp[pos+2] = 'l'
+		tmp[pos+3] = 'T'
+		pos += 4
 	}
-	sum := h.Sum(nil)
-	n := len(baseKey) + 5
+	sum := md5.Sum(tmp[:pos])
+	n := baseLen + 5
+	if !isAES && s.v == 4 && baseLen < 16 {
+		n = 16 + 5
+	}
 	if n > 16 {
 		n = 16
 	}
-	return sum[:n]
+	out := make([]byte, n)
+	copy(out, sum[:n])
+	return out
 }
 
 func (s *securityHandler) decryptBytes(data []byte, objNum, gen int, method cryptMethod) ([]byte, error) {

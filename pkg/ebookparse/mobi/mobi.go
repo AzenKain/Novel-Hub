@@ -321,44 +321,62 @@ func fallbackMobiSpine(title string) []ebookparse.ChapterData {
 	}}
 }
 
+func resolveMobiAsset(assets []mobiAsset, rawAssetPath string) ([]byte, bool) {
+	assetPath := normalizeMobiAssetPath(rawAssetPath)
+	if assetPath == "" {
+		return nil, false
+	}
+	if kindleIndex, ok := mobiKindleRefIndex(assetPath); ok {
+		for _, asset := range assets {
+			if asset.KindleIndex == kindleIndex {
+				return asset.Data, true
+			}
+		}
+		if kindleIndex > 0 && kindleIndex <= len(assets) {
+			return assets[kindleIndex-1].Data, true
+		}
+	}
+	if recordIndex, ok := mobiRecordRefIndex(assetPath); ok {
+		for _, asset := range assets {
+			if asset.RecordIndex == recordIndex {
+				return asset.Data, true
+			}
+		}
+		if len(assets) > 0 && recordIndex > 0 && recordIndex <= len(assets) {
+			return assets[recordIndex-1].Data, true
+		}
+	}
+	for _, asset := range assets {
+		if mobiAssetNameMatches(asset, assetPath) {
+			return asset.Data, true
+		}
+	}
+	return nil, false
+}
+
+func (p *Parser) GetAssets(filePath string, assetPaths []string) (map[string][]byte, error) {
+	assets, err := readMobiAssets(filePath)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(assetPaths))
+	for _, ap := range assetPaths {
+		if data, ok := resolveMobiAsset(assets, ap); ok {
+			out[ap] = data
+		}
+	}
+	return out, nil
+}
+
 func (p *Parser) GetAsset(filePath, assetPath string) ([]byte, error) {
 	assets, err := readMobiAssets(filePath)
 	if err != nil {
 		return nil, err
 	}
-	assetPath = normalizeMobiAssetPath(assetPath)
-	if assetPath == "" {
-		return nil, fmt.Errorf("invalid mobi asset path")
+	if data, ok := resolveMobiAsset(assets, assetPath); ok {
+		return data, nil
 	}
-
-	if kindleIndex, ok := mobiKindleRefIndex(assetPath); ok {
-		for _, asset := range assets {
-			if asset.KindleIndex == kindleIndex {
-				return asset.Data, nil
-			}
-		}
-		if kindleIndex > 0 && kindleIndex <= len(assets) {
-			return assets[kindleIndex-1].Data, nil
-		}
-	}
-
-	if recordIndex, ok := mobiRecordRefIndex(assetPath); ok {
-		for _, asset := range assets {
-			if asset.RecordIndex == recordIndex {
-				return asset.Data, nil
-			}
-		}
-		if len(assets) > 0 && recordIndex > 0 && recordIndex <= len(assets) {
-			return assets[recordIndex-1].Data, nil
-		}
-	}
-
-	for _, asset := range assets {
-		if mobiAssetNameMatches(asset, assetPath) {
-			return asset.Data, nil
-		}
-	}
-	return nil, fmt.Errorf("mobi asset %q not found", assetPath)
+	return nil, fmt.Errorf("mobi asset %q not found", normalizeMobiAssetPath(assetPath))
 }
 
 func (p *Parser) ListImages(filePath string) ([]string, error) {
@@ -459,6 +477,9 @@ func detectMobiImageExt(record []byte) (string, bool) {
 		return "bmp", true
 	}
 	trimmed := bytes.TrimLeft(record, "\x00\t\r\n ")
+	if len(trimmed) == 0 || trimmed[0] != '<' {
+		return "", false
+	}
 	probeLength := len(trimmed)
 	if probeLength > 512 {
 		probeLength = 512
@@ -793,8 +814,19 @@ func decompressPalmDOC(data []byte) ([]byte, error) {
 			if distance == 0 || distance > len(out) {
 				continue
 			}
-			for j := 0; j < length; j++ {
-				out = append(out, out[len(out)-distance])
+			if distance >= length {
+				start := len(out) - distance
+				out = append(out, out[start:start+length]...)
+			} else {
+				for rem := length; rem > 0; {
+					take := rem
+					if take > distance {
+						take = distance
+					}
+					start := len(out) - distance
+					out = append(out, out[start:start+take]...)
+					rem -= take
+				}
 			}
 		default:
 			out = append(out, ' ', c^0x80)

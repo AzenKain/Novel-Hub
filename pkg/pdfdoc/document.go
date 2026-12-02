@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // Options configures PDF opening and security behavior.
@@ -63,6 +64,9 @@ type Document struct {
 	pages        []*Page
 	pageByID     map[int]int
 	pageContents map[int]*PageContent
+	fontMu       sync.RWMutex
+	fontDecoders map[int]*fontDecoder
+	defaultFont  *fontDecoder
 }
 
 // OpenFile reads and opens a PDF file respecting DefaultLimits.
@@ -123,6 +127,7 @@ func OpenWithOptions(data []byte, opts Options) (*Document, error) {
 		objStms:      make(map[int]map[int]Object),
 		pageByID:     make(map[int]int),
 		pageContents: make(map[int]*PageContent),
+		fontDecoders: make(map[int]*fontDecoder),
 	}
 
 	if err := doc.initSecurity(opts.Password); err != nil {
@@ -168,7 +173,55 @@ func (d *Document) initSecurity(password string) error {
 	clear(d.objects)
 	clear(d.objStms)
 	clear(d.pageContents)
+	d.fontMu.Lock()
+	clear(d.fontDecoders)
+	d.defaultFont = nil
+	d.fontMu.Unlock()
 	return nil
+}
+
+func (d *Document) getOrBuildFontDecoder(fontObj Object) *fontDecoder {
+	if d == nil {
+		return newFontDecoder(nil, fontObj)
+	}
+	if fontObj == nil {
+		d.fontMu.RLock()
+		df := d.defaultFont
+		d.fontMu.RUnlock()
+		if df != nil {
+			return df
+		}
+		df = newFontDecoder(d, nil)
+		d.fontMu.Lock()
+		if d.defaultFont == nil {
+			d.defaultFont = df
+		} else {
+			df = d.defaultFont
+		}
+		d.fontMu.Unlock()
+		return df
+	}
+	if ref, ok := AsRef(fontObj); ok && ref.Num > 0 {
+		d.fontMu.RLock()
+		fd := d.fontDecoders[ref.Num]
+		d.fontMu.RUnlock()
+		if fd != nil {
+			return fd
+		}
+		fd = newFontDecoder(d, fontObj)
+		d.fontMu.Lock()
+		if d.fontDecoders == nil {
+			d.fontDecoders = make(map[int]*fontDecoder)
+		}
+		if existing := d.fontDecoders[ref.Num]; existing != nil {
+			fd = existing
+		} else {
+			d.fontDecoders[ref.Num] = fd
+		}
+		d.fontMu.Unlock()
+		return fd
+	}
+	return newFontDecoder(d, fontObj)
 }
 
 // Resolve dereferences Ref chains cleanly with cycle and depth guards.
@@ -185,7 +238,18 @@ func (d *Document) resolveDepth(obj Object, depth int, seen map[int]bool) Object
 		return obj
 	}
 	if seen == nil {
+		loaded, err := d.loadObject(ref.Num, ref.Gen, nil)
+		if err != nil || loaded == nil {
+			return Null{}
+		}
+		if nextRef, isRef := AsRef(loaded); !isRef {
+			return loaded
+		} else if nextRef.Num == ref.Num {
+			return Null{}
+		}
 		seen = make(map[int]bool, 4)
+		seen[ref.Num] = true
+		return d.resolveDepth(loaded, depth+1, seen)
 	}
 	if seen[ref.Num] {
 		return Null{}

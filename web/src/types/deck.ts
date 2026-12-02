@@ -21,6 +21,8 @@ export interface DeckGradientStop {
 export interface DeckFill {
   kind: "none" | "solid" | "linear" | "radial" | "picture";
   color?: string;
+  pattern_preset?: string;
+  pattern_bg_color?: string;
   opacity: number;
   angle_deg?: number;
   stops?: DeckGradientStop[];
@@ -115,10 +117,17 @@ export interface DeckTable {
   banded_rows?: boolean;
 }
 
+export interface DeckChartPattern {
+  preset: string;
+  fg_color?: string;
+  bg_color?: string;
+}
+
 export interface DeckChartSeries {
   name?: string;
   color?: string;
   point_colors?: string[];
+  point_patterns?: DeckChartPattern[];
   x_values?: number[];
   values: number[];
 }

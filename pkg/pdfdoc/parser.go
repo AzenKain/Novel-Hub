@@ -11,7 +11,9 @@ const maxParserASTNodes = 2_000_000
 
 type parser struct {
 	lex       *lexer
-	buf       []token
+	ring      [4]token
+	head      int
+	count     int
 	maxDepth  int
 	maxNodes  int
 	nodeCount int
@@ -31,15 +33,18 @@ func newParser(data []byte, pos int, maxDepth int, resolve lengthResolver) *pars
 }
 
 func (p *parser) peek(offset int) token {
-	for len(p.buf) <= offset {
-		p.buf = append(p.buf, p.lex.nextToken())
+	for p.count <= offset {
+		idx := (p.head + p.count) & 3
+		p.ring[idx] = p.lex.nextToken()
+		p.count++
 	}
-	return p.buf[offset]
+	return p.ring[(p.head+offset)&3]
 }
 
 func (p *parser) next() token {
 	tok := p.peek(0)
-	p.buf = p.buf[1:]
+	p.head = (p.head + 1) & 3
+	p.count--
 	return tok
 }
 
@@ -159,7 +164,8 @@ func (p *parser) parseDict(depth int) (Dict, error) {
 
 func (p *parser) readStreamData(dict Dict, streamKeywordEnd int) ([]byte, error) {
 	// Reset lexer buffer and position right after "stream".
-	p.buf = nil
+	p.head = 0
+	p.count = 0
 	data := p.lex.data
 	pos := streamKeywordEnd
 

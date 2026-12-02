@@ -200,16 +200,15 @@ func docxDocument(book *ebookparse.BookData, images []Image, resolver imageResol
 		if strings.TrimSpace(ch.Title) != "" {
 			b.WriteString(docxParagraph(escapeXML(strings.TrimSpace(ch.Title)), ch.ContentPath, "Heading1", "36", docxStyleFlags{bold: true}, images, resolver, extLinks, extLinkMap))
 		}
-		for _, block := range splitParagraphs(ch.Content) {
-			tag, inner, _ := strings.Cut(block, "|")
-			text := renderToText(inner)
-			if strings.TrimSpace(text) == "" && !strings.Contains(inner, "<img") {
+		for _, blk := range extractDocxBlockNodes(ch.Content) {
+			if !docxBlockHasContent(blk.firstChild) {
 				continue
 			}
 			flags := docxStyleFlags{}
 			pStyle := "Normal"
 			sz := "24"
-			switch strings.ToLower(tag) {
+			prefix := ""
+			switch strings.ToLower(blk.tag) {
 			case "h1":
 				pStyle, sz, flags.bold = "Heading2", "28", true
 			case "h2", "h3", "h4", "h5", "h6":
@@ -217,26 +216,98 @@ func docxDocument(book *ebookparse.BookData, images []Image, resolver imageResol
 			case "pre":
 				flags.code = true
 			case "li":
-				inner = "• " + inner
+				prefix = "• "
 			}
-			b.WriteString(docxParagraph(inner, ch.ContentPath, pStyle, sz, flags, images, resolver, extLinks, extLinkMap))
+			var runs strings.Builder
+			if prefix != "" {
+				writeDocxTextRun(&runs, prefix, flags)
+			}
+			writeRunChildren(blk.firstChild, &runs, ch.ContentPath, flags, images, resolver, extLinks, extLinkMap)
+			if runs.Len() == 0 {
+				continue
+			}
+			b.WriteString(`<w:p><w:pPr><w:pStyle w:val="` + pStyle + `"/><w:rPr><w:sz w:val="` + sz + `"/><w:szCs w:val="` + sz + `"/></w:rPr></w:pPr>` + runs.String() + `</w:p>` + "\n")
 		}
 	}
 	b.WriteString(`<w:sectPr/></w:body></w:document>` + "\n")
 	return b.String()
 }
 
-func renderToText(inner string) string {
-	var sb strings.Builder
-	for _, n := range fragmentNodes(inner) {
-		writeText(n, &sb)
+type docxBlockNode struct {
+	tag        string
+	firstChild *nethtml.Node
+}
+
+func extractDocxBlockNodes(content string) []docxBlockNode {
+	var out []docxBlockNode
+	var add func(n *nethtml.Node)
+	add = func(n *nethtml.Node) {
+		if n.Type != nethtml.ElementNode {
+			return
+		}
+		switch strings.ToLower(n.Data) {
+		case "p", "h1", "h2", "h3", "h4", "h5", "h6", "figure", "blockquote", "li", "pre", "tr":
+			out = append(out, docxBlockNode{tag: n.Data, firstChild: n.FirstChild})
+			return
+		case "br", "script", "style", "head", "title":
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			add(c)
+		}
 	}
-	return sb.String()
+	for _, n := range fragmentNodes(content) {
+		add(n)
+	}
+	return out
+}
+
+func docxBlockHasContent(first *nethtml.Node) bool {
+	for c := first; c != nil; c = c.NextSibling {
+		if c.Type == nethtml.TextNode {
+			if strings.TrimSpace(c.Data) != "" {
+				return true
+			}
+		} else if c.Type == nethtml.ElementNode {
+			if strings.EqualFold(c.Data, "img") || docxBlockHasContent(c.FirstChild) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func writeDocxTextRun(runs *strings.Builder, txt string, flags docxStyleFlags) {
+	runs.WriteString(`<w:r>`)
+	if flags.bold || flags.italic || flags.under || flags.strike || flags.code {
+		runs.WriteString(`<w:rPr>`)
+		if flags.code {
+			runs.WriteString(`<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>`)
+		}
+		if flags.bold {
+			runs.WriteString(`<w:b/>`)
+		}
+		if flags.italic {
+			runs.WriteString(`<w:i/>`)
+		}
+		if flags.under {
+			runs.WriteString(`<w:u w:val="single"/>`)
+		}
+		if flags.strike {
+			runs.WriteString(`<w:strike/>`)
+		}
+		runs.WriteString(`</w:rPr>`)
+	}
+	runs.WriteString(`<w:t xml:space="preserve">`)
+	runs.WriteString(escapeXML(txt))
+	runs.WriteString(`</w:t></w:r>`)
 }
 
 func docxParagraph(inner string, chapterPath string, pStyle string, sz string, flags docxStyleFlags, images []Image, resolver imageResolver, extLinks *[]string, extLinkMap map[string]string) string {
 	var runs strings.Builder
-	writeRuns(fragmentNodes(inner), &runs, chapterPath, flags, images, resolver, extLinks, extLinkMap)
+	for _, n := range fragmentNodes(inner) {
+		writeRunNode(n, &runs, chapterPath, flags, images, resolver, extLinks, extLinkMap)
+	}
 	if runs.Len() == 0 {
 		return ""
 	}
@@ -247,80 +318,62 @@ func docxParagraph(inner string, chapterPath string, pStyle string, sz string, f
 	return `<w:p><w:pPr>` + styleTag + `<w:rPr><w:sz w:val="` + sz + `"/><w:szCs w:val="` + sz + `"/></w:rPr></w:pPr>` + runs.String() + `</w:p>` + "\n"
 }
 
-func writeRuns(nodes []*nethtml.Node, runs *strings.Builder, chapterPath string, flags docxStyleFlags, images []Image, resolver imageResolver, extLinks *[]string, extLinkMap map[string]string) {
-	for _, n := range nodes {
-		switch n.Type {
-		case nethtml.TextNode:
-			if strings.TrimSpace(n.Data) != "" || n.Data == " " {
-				runs.WriteString(`<w:r>`)
-				if flags.bold || flags.italic || flags.under || flags.strike || flags.code {
-					runs.WriteString(`<w:rPr>`)
-					if flags.code {
-						runs.WriteString(`<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>`)
-					}
-					if flags.bold {
-						runs.WriteString(`<w:b/>`)
-					}
-					if flags.italic {
-						runs.WriteString(`<w:i/>`)
-					}
-					if flags.under {
-						runs.WriteString(`<w:u w:val="single"/>`)
-					}
-					if flags.strike {
-						runs.WriteString(`<w:strike/>`)
-					}
-					runs.WriteString(`</w:rPr>`)
+func writeRunChildren(first *nethtml.Node, runs *strings.Builder, chapterPath string, flags docxStyleFlags, images []Image, resolver imageResolver, extLinks *[]string, extLinkMap map[string]string) {
+	for c := first; c != nil; c = c.NextSibling {
+		writeRunNode(c, runs, chapterPath, flags, images, resolver, extLinks, extLinkMap)
+	}
+}
+
+func writeRunNode(n *nethtml.Node, runs *strings.Builder, chapterPath string, flags docxStyleFlags, images []Image, resolver imageResolver, extLinks *[]string, extLinkMap map[string]string) {
+	switch n.Type {
+	case nethtml.TextNode:
+		if strings.TrimSpace(n.Data) != "" || n.Data == " " {
+			writeDocxTextRun(runs, n.Data, flags)
+		}
+	case nethtml.ElementNode:
+		switch strings.ToLower(n.Data) {
+		case "b", "strong":
+			next := flags
+			next.bold = true
+			writeRunChildren(n.FirstChild, runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
+		case "i", "em":
+			next := flags
+			next.italic = true
+			writeRunChildren(n.FirstChild, runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
+		case "u":
+			next := flags
+			next.under = true
+			writeRunChildren(n.FirstChild, runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
+		case "s", "del", "strike":
+			next := flags
+			next.strike = true
+			writeRunChildren(n.FirstChild, runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
+		case "code":
+			next := flags
+			next.code = true
+			writeRunChildren(n.FirstChild, runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
+		case "a":
+			href := strings.TrimSpace(fileAttr(n, "href"))
+			lower := strings.ToLower(href)
+			if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+				relID, ok := extLinkMap[href]
+				if !ok {
+					*extLinks = append(*extLinks, href)
+					relID = "rIdLink" + strconv.Itoa(len(*extLinks))
+					extLinkMap[href] = relID
 				}
-				runs.WriteString(`<w:t xml:space="preserve">`)
-				runs.WriteString(escapeXML(n.Data))
-				runs.WriteString(`</w:t></w:r>`)
-			}
-		case nethtml.ElementNode:
-			switch strings.ToLower(n.Data) {
-			case "b", "strong":
-				next := flags
-				next.bold = true
-				writeRuns(childrenOf(n), runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
-			case "i", "em":
-				next := flags
-				next.italic = true
-				writeRuns(childrenOf(n), runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
-			case "u":
 				next := flags
 				next.under = true
-				writeRuns(childrenOf(n), runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
-			case "s", "del", "strike":
-				next := flags
-				next.strike = true
-				writeRuns(childrenOf(n), runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
-			case "code":
-				next := flags
-				next.code = true
-				writeRuns(childrenOf(n), runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
-			case "a":
-				href := strings.TrimSpace(fileAttr(n, "href"))
-				lower := strings.ToLower(href)
-				if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-					relID, ok := extLinkMap[href]
-					if !ok {
-						*extLinks = append(*extLinks, href)
-						relID = "rIdLink" + strconv.Itoa(len(*extLinks))
-						extLinkMap[href] = relID
-					}
-					next := flags
-					next.under = true
-					runs.WriteString(`<w:hyperlink r:id="` + relID + `">`)
-					writeRuns(childrenOf(n), runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
-					runs.WriteString(`</w:hyperlink>`)
-				} else {
-					writeRuns(childrenOf(n), runs, chapterPath, flags, images, resolver, extLinks, extLinkMap)
-				}
-			case "img":
-				runs.WriteString(docxDrawing(images, resolver, chapterPath, fileAttr(n, "src")))
-			default:
-				writeRuns(childrenOf(n), runs, chapterPath, flags, images, resolver, extLinks, extLinkMap)
+				runs.WriteString(`<w:hyperlink r:id="` + relID + `">`)
+				writeRunChildren(n.FirstChild, runs, chapterPath, next, images, resolver, extLinks, extLinkMap)
+				runs.WriteString(`</w:hyperlink>`)
+			} else {
+				writeRunChildren(n.FirstChild, runs, chapterPath, flags, images, resolver, extLinks, extLinkMap)
 			}
+		case "img":
+			runs.WriteString(docxDrawing(images, resolver, chapterPath, fileAttr(n, "src")))
+		default:
+			writeRunChildren(n.FirstChild, runs, chapterPath, flags, images, resolver, extLinks, extLinkMap)
 		}
 	}
 }

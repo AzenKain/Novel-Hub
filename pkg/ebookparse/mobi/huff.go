@@ -118,29 +118,23 @@ func (d *huffDecoder) unpackBits(data []byte, out *bytes.Buffer, depth int) erro
 	if depth > 32 {
 		return fmt.Errorf("exceeded maximum HUFF/CDIC recursion depth")
 	}
-	bitPos := 0
 	totalBits := len(data) * 8
+	byteOff := 0
+	var bitBuf uint64
+	var avail uint
 
-	readUint32At := func(pos int) uint32 {
-		byteIdx := pos >> 3
-		bitOff := uint(pos & 7)
-		var val uint64
-		for j := 0; j < 5; j++ {
-			var b byte
-			if byteIdx+j < len(data) {
-				b = data[byteIdx+j]
-			}
-			val = (val << 8) | uint64(b)
+	fill := func() {
+		for avail <= 56 && byteOff < len(data) {
+			bitBuf |= uint64(data[byteOff]) << (56 - avail)
+			byteOff++
+			avail += 8
 		}
-		val <<= bitOff
-		return uint32(val >> 8)
 	}
 
+	bitPos := 0
 	for bitPos < totalBits {
-		if totalBits-bitPos < 1 {
-			break
-		}
-		dw := readUint32At(bitPos)
+		fill()
+		dw := uint32(bitBuf >> 32)
 		top8 := dw >> 24
 		v := d.dict1[top8]
 		codeLen := int(v & 0x1f)
@@ -165,6 +159,17 @@ func (d *huffDecoder) unpackBits(data []byte, out *bytes.Buffer, depth int) erro
 		bitPos += codeLen
 		if bitPos > totalBits {
 			break
+		}
+		cl := uint(codeLen)
+		if cl == 32 {
+			bitBuf = 0
+		} else {
+			bitBuf <<= cl
+		}
+		if avail >= cl {
+			avail -= cl
+		} else {
+			avail = 0
 		}
 
 		if dictIdx < 0 || dictIdx >= len(d.entries) {

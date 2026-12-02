@@ -1,5 +1,5 @@
-import React from "react";
-import type { DeckChartSvgProps } from "@/types";
+import React, { useId } from "react";
+import type { DeckChartPattern, DeckChartSvgProps } from "@/types";
 
 const PALETTE = [
   "#2563EB",
@@ -9,6 +9,69 @@ const PALETTE = [
   "#0EA5E9",
   "#9333EA",
 ];
+
+function renderChartPatternDef(id: string, pat: DeckChartPattern) {
+  const prst = (pat.preset || "").toLowerCase();
+  const fg = pat.fg_color || "#A6A6A6";
+  const bg = pat.bg_color || "#FFFFFF";
+  const isDense = prst.startsWith("dk") || prst.startsWith("wd");
+  const sw = isDense ? 1.8 : 1.15;
+
+  if (prst.includes("dndiag")) {
+    return (
+      <pattern key={id} id={id} patternUnits="userSpaceOnUse" width="5" height="5">
+        <rect width="5" height="5" fill={bg} />
+        <path d="M -1 1 L 1 -1 M 0 5 L 5 0 M 4 6 L 6 4" stroke={fg} strokeWidth={sw} />
+      </pattern>
+    );
+  }
+  if (prst.includes("updiag")) {
+    return (
+      <pattern key={id} id={id} patternUnits="userSpaceOnUse" width="5" height="5">
+        <rect width="5" height="5" fill={bg} />
+        <path d="M -1 4 L 1 6 M 0 0 L 5 5 M 4 -1 L 6 1" stroke={fg} strokeWidth={sw} />
+      </pattern>
+    );
+  }
+  if (prst.includes("diagcross")) {
+    return (
+      <pattern key={id} id={id} patternUnits="userSpaceOnUse" width="5" height="5">
+        <rect width="5" height="5" fill={bg} />
+        <path d="M 0 5 L 5 0 M 0 0 L 5 5" stroke={fg} strokeWidth={sw} />
+      </pattern>
+    );
+  }
+  if (prst.includes("horz")) {
+    return (
+      <pattern key={id} id={id} patternUnits="userSpaceOnUse" width="4" height="4">
+        <rect width="4" height="4" fill={bg} />
+        <line x1="0" y1="2" x2="4" y2="2" stroke={fg} strokeWidth={sw} />
+      </pattern>
+    );
+  }
+  if (prst.includes("vert")) {
+    return (
+      <pattern key={id} id={id} patternUnits="userSpaceOnUse" width="4" height="4">
+        <rect width="4" height="4" fill={bg} />
+        <line x1="2" y1="0" x2="2" y2="4" stroke={fg} strokeWidth={sw} />
+      </pattern>
+    );
+  }
+  if (prst.includes("cross")) {
+    return (
+      <pattern key={id} id={id} patternUnits="userSpaceOnUse" width="5" height="5">
+        <rect width="5" height="5" fill={bg} />
+        <path d="M 2.5 0 L 2.5 5 M 0 2.5 L 5 2.5" stroke={fg} strokeWidth={sw} />
+      </pattern>
+    );
+  }
+  return (
+    <pattern key={id} id={id} patternUnits="userSpaceOnUse" width="4" height="4">
+      <rect width="4" height="4" fill={bg} />
+      <circle cx="1.5" cy="1.5" r="0.9" fill={fg} />
+    </pattern>
+  );
+}
 
 function formatTick(v: number): string {
   const abs = Math.abs(v);
@@ -25,8 +88,11 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
   width,
   height,
 }) => {
-  const w = Math.max(120, width);
-  const h = Math.max(80, height);
+  const uid = useId().replace(/:/g, "");
+  const isPieOrDoughnut =
+    chart.chart_type === "pie" || chart.chart_type === "doughnut";
+  const w = isPieOrDoughnut ? Math.max(40, width) : Math.max(120, width);
+  const h = isPieOrDoughnut ? Math.max(40, height) : Math.max(80, height);
   const series = chart.series || [];
   const cats = chart.categories || [];
   const hasTitle = Boolean(chart.title);
@@ -43,23 +109,43 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
   const seriesColor = (idx: number) =>
     series[idx]?.color || PALETTE[idx % PALETTE.length];
 
-  if (chart.chart_type === "pie" || chart.chart_type === "doughnut") {
+  if (isPieOrDoughnut) {
     const firstSer = series[0];
     const vals = firstSer?.values || [];
+    const edgePad = Math.max(2, Math.min(w, h) * 0.05);
+    const piePadTop = hasTitle ? 22 : edgePad;
+    const piePadBottom = hasLegend ? 26 : edgePad;
+    const piePlotW = Math.max(16, w - edgePad * 2);
+    const piePlotH = Math.max(16, h - piePadTop - piePadBottom);
+    const slicePattern = (idx: number) => {
+      const pat = firstSer?.point_patterns?.[idx];
+      return pat && pat.preset ? pat : undefined;
+    };
     const sliceColor = (idx: number) =>
       firstSer?.point_colors?.[idx] ||
       series[idx]?.color ||
       (idx === 0 ? firstSer?.color : undefined) ||
       PALETTE[idx % PALETTE.length];
+    const patternDefs = vals
+      .map((_, idx) => {
+        const pat = slicePattern(idx);
+        return pat ? renderChartPatternDef(`${uid}-pat-${idx}`, pat) : null;
+      })
+      .filter(Boolean);
+    const sliceFill = (idx: number) => {
+      const pat = slicePattern(idx);
+      return pat ? `url(#${uid}-pat-${idx})` : sliceColor(idx);
+    };
     const total = vals.reduce((acc, v) => acc + Math.max(0, v), 0) || 1;
     const cx = w / 2;
-    const cy = padTop + plotH / 2;
-    const r = Math.max(12, Math.min(plotW, plotH) * 0.44);
+    const cy = piePadTop + piePlotH / 2;
+    const r = Math.max(10, Math.min(piePlotW, piePlotH) * 0.45);
     const holeRatio =
       chart.hole_size_pct && chart.hole_size_pct > 0 && chart.hole_size_pct < 95
         ? chart.hole_size_pct / 100
         : 0.52;
     const innerR = chart.chart_type === "doughnut" ? r * holeRatio : 0;
+    const useSliceBorder = innerR <= 0 || r - innerR >= 8;
 
     const startDeg =
       chart.first_slice_angle !== undefined
@@ -72,7 +158,7 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
       const a0 = angle;
       const a1 = angle + frac * Math.PI * 2;
       angle = a1;
-      const fill = sliceColor(idx);
+      const fill = sliceFill(idx);
 
       if (frac >= 0.9999) {
         if (innerR > 0) {
@@ -120,8 +206,8 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
           key={idx}
           d={d}
           fill={fill}
-          stroke="#FFFFFF"
-          strokeWidth={1}
+          stroke={useSliceBorder ? "#FFFFFF" : "none"}
+          strokeWidth={useSliceBorder ? 1 : 0}
         />
       );
     });
@@ -131,6 +217,7 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
         viewBox={`0 0 ${w} ${h}`}
         className="w-full h-full select-none overflow-visible"
       >
+        {patternDefs.length > 0 && <defs>{patternDefs}</defs>}
         {hasTitle && (
           <text
             x={w / 2}
@@ -145,13 +232,13 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
         )}
         {slices}
         {hasLegend && (
-          <g transform={`translate(${padLeft}, ${h - 12})`}>
+          <g transform={`translate(${edgePad}, ${h - 10})`}>
             {(cats.length > 0 ? cats : vals.map((_, i) => `#${i + 1}`))
               .slice(0, 6)
               .map((label, idx) => (
                 <g
                   key={idx}
-                  transform={`translate(${idx * Math.min(82, plotW / Math.max(1, Math.min(6, vals.length)))}, 0)`}
+                  transform={`translate(${idx * Math.min(82, piePlotW / Math.max(1, Math.min(6, vals.length)))}, 0)`}
                 >
                   <rect
                     x={0}
@@ -159,7 +246,7 @@ export const DeckChartSvg: React.FC<DeckChartSvgProps> = ({
                     width={8}
                     height={8}
                     rx={1.5}
-                    fill={sliceColor(idx)}
+                    fill={sliceFill(idx)}
                   />
                   <text x={11} y={0} fontSize={9} fill="#374151">
                     {label.slice(0, 10)}

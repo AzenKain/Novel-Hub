@@ -60,16 +60,25 @@ func writeEPUBWithKoboToWriter(book *ebookparse.BookData, images []Image, kobo b
 	if err := writeZipString(zw, "OEBPS/nav.xhtml", navXHTML(book)); err != nil {
 		return err
 	}
+	linkKeys := buildChapterLinkKeys(book.Chapters, func(c ebookparse.ChapterData) string {
+		if n, ok := chapterNumByPath[normAssetKey(c.ContentPath)]; ok {
+			return "chapter_" + strconv.Itoa(n) + ".xhtml"
+		}
+		return "chapter_" + strconv.Itoa(c.Index+1) + ".xhtml"
+	})
 	for i, ch := range book.Chapters {
-		body := rebaseChapterLinks(ch.Content, ch.ContentPath, book.Chapters, func(c ebookparse.ChapterData) string {
-			if n, ok := chapterNumByPath[normAssetKey(c.ContentPath)]; ok {
-				return "chapter_" + strconv.Itoa(n) + ".xhtml"
+		nodes := fragmentNodes(ch.Content)
+		var body string
+		if len(nodes) > 0 {
+			rewriteChapterLinkNodes(nodes, ch.ContentPath, linkKeys)
+			rewriteEPUBImageNodes(nodes, ch.ContentPath, images, resolver)
+			if kobo {
+				body = kepubifyNodes(nodes)
+			} else {
+				body = renderXHTMLNodes(nodes)
 			}
-			return "chapter_" + strconv.Itoa(c.Index+1) + ".xhtml"
-		})
-		body = rebaseImages(body, ch.ContentPath, images, resolver)
-		if kobo {
-			body = kepubify(body)
+		} else {
+			body = ch.Content
 		}
 		xhtml := chapterXHTML(book, ch, body)
 		if err := writeZipString(zw, "OEBPS/chapter_"+strconv.Itoa(i+1)+".xhtml", xhtml); err != nil {
@@ -306,12 +315,7 @@ func chapterXHTML(book *ebookparse.BookData, ch ebookparse.ChapterData, body str
 		`</html>` + "\n"
 }
 
-func rebaseImages(content string, chapterPath string, images []Image, resolver imageResolver) string {
-	nodes := fragmentNodes(content)
-	if len(nodes) == 0 {
-		return content
-	}
-	changed := false
+func rewriteEPUBImageNodes(nodes []*nethtml.Node, chapterPath string, images []Image, resolver imageResolver) {
 	var rewrite func(n *nethtml.Node)
 	rewrite = func(n *nethtml.Node) {
 		if n.Type == nethtml.ElementNode {
@@ -321,7 +325,6 @@ func rebaseImages(content string, chapterPath string, images []Image, resolver i
 					if a.Key == "src" {
 						if idx, ok := resolver.resolve(chapterPath, a.Val); ok {
 							n.Attr[i].Val = "images/" + images[idx].Name
-							changed = true
 						}
 					}
 				}
@@ -330,7 +333,6 @@ func rebaseImages(content string, chapterPath string, images []Image, resolver i
 					if (a.Namespace == "xlink" && a.Key == "href") || a.Key == "xlink:href" {
 						if idx, ok := resolver.resolve(chapterPath, a.Val); ok {
 							n.Attr[i].Val = "images/" + images[idx].Name
-							changed = true
 						}
 					}
 				}
@@ -343,6 +345,13 @@ func rebaseImages(content string, chapterPath string, images []Image, resolver i
 	for _, n := range nodes {
 		rewrite(n)
 	}
-	_ = changed
+}
+
+func rebaseImages(content string, chapterPath string, images []Image, resolver imageResolver) string {
+	nodes := fragmentNodes(content)
+	if len(nodes) == 0 {
+		return content
+	}
+	rewriteEPUBImageNodes(nodes, chapterPath, images, resolver)
 	return renderXHTMLNodes(nodes)
 }

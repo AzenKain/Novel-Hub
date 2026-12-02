@@ -51,12 +51,16 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
   const [viewMode, setViewMode] = useState<DeckViewMode>("single");
   const [fitToScreen, setFitToScreen] = useState(true);
   const [manualZoom, setManualZoom] = useState(1);
+  const [presentZoomOverride, setPresentZoomOverride] = useState<number | null>(
+    null,
+  );
   const [showFilmstrip, setShowFilmstrip] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
   );
   const [showNotes, setShowNotes] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [stageSize, setStageSize] = useState({ width: 960, height: 540 });
+  const [filmstripInnerWidth, setFilmstripInnerWidth] = useState(124);
   const [filmstripFocusIdx, setFilmstripFocusIdx] = useState<number | null>(null);
   const [stageFocusIdx, setStageFocusIdx] = useState<number | null>(null);
 
@@ -65,6 +69,7 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
   const filmstripRef = useRef<HTMLElement>(null);
   const scrollSlideRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const touchStartXRef = useRef<number | null>(null);
+  const pinchRef = useRef<{ dist: number; startScale: number } | null>(null);
   const onSlideChangeRef = useRef(onSlideChange);
   onSlideChangeRef.current = onSlideChange;
 
@@ -73,18 +78,55 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
   }, [initialSlide, totalSlides]);
 
   useEffect(() => {
+    setPresentZoomOverride(null);
+  }, [isFullscreen]);
+
+  useEffect(() => {
+    setFitToScreen(true);
+    setPresentZoomOverride(null);
+  }, [bookId, fileId]);
+
+  useEffect(() => {
     const el = stageRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
     const updateSize = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setStageSize({ width: rect.width, height: rect.height });
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          setStageSize((prev) =>
+            prev.width === rect.width && prev.height === rect.height
+              ? prev
+              : { width: rect.width, height: rect.height },
+          );
+          return;
+        }
+      }
+      if (isFullscreen && typeof window !== "undefined") {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        if (w > 0 && h > 0) {
+          setStageSize((prev) =>
+            prev.width === w && prev.height === h ? prev : { width: w, height: h },
+          );
+        }
       }
     };
     updateSize();
-    const ro = new ResizeObserver(updateSize);
-    ro.observe(el);
-    return () => ro.disconnect();
+    const rafId = window.requestAnimationFrame(updateSize);
+    window.addEventListener("resize", updateSize);
+    window.addEventListener("orientationchange", updateSize);
+    const ro =
+      el && typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(updateSize)
+        : null;
+    if (el && ro) {
+      ro.observe(el);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", updateSize);
+      window.removeEventListener("orientationchange", updateSize);
+      ro?.disconnect();
+    };
   }, [totalSlides, showFilmstrip, showNotes, isFullscreen, viewMode]);
 
   useEffect(() => {
@@ -96,9 +138,8 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
   }, []);
 
   useEffect(() => {
-    setFilmstripFocusIdx(null);
     setStageFocusIdx(null);
-  }, [currentSlide, viewMode]);
+  }, [viewMode]);
 
   useEffect(() => {
     if (jumpToSlide == null || totalSlides <= 0) return;
@@ -238,30 +279,128 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
   const slideHeightPt = deck?.slide_height_pt || 540;
 
   const activeScale = useMemo(() => {
-    if (!fitToScreen) return manualZoom;
-    const pad = isFullscreen ? 16 : 32;
-    const availW = Math.max(200, stageSize.width - pad);
-    const availH = Math.max(160, stageSize.height - pad);
+    if (isFullscreen && presentZoomOverride != null) {
+      return presentZoomOverride;
+    }
+    if (!isFullscreen && !fitToScreen) return manualZoom;
+    const padX = isFullscreen
+      ? stageSize.width < 640
+        ? 12
+        : 24
+      : stageSize.width < 640
+        ? 16
+        : 32;
+    const padY = isFullscreen
+      ? stageSize.height < 480
+        ? 58
+        : 76
+      : stageSize.height < 480
+        ? 16
+        : 32;
+    const availW = Math.max(80, stageSize.width - padX);
+    const availH = Math.max(80, stageSize.height - padY);
     const raw = Math.min(availW / slideWidthPt, availH / slideHeightPt);
-    return Math.max(0.2, Math.min(3.0, raw));
-  }, [fitToScreen, manualZoom, isFullscreen, stageSize, slideWidthPt, slideHeightPt]);
+    return Math.max(0.12, Math.min(3.0, raw));
+  }, [
+    isFullscreen,
+    presentZoomOverride,
+    fitToScreen,
+    manualZoom,
+    stageSize,
+    slideWidthPt,
+    slideHeightPt,
+  ]);
 
   const scalePercent = Math.round(activeScale * 100);
   const clampedSlide = clampSlide(currentSlide, totalSlides);
   const activeSlide =
     deck?.slides?.[clampedSlide - 1] ?? deck?.slides?.[0] ?? null;
 
+  const syncFilmstripFocus = useCallback(() => {
+    const el = filmstripRef.current;
+    if (!el) return;
+    const innerW =
+      el.clientWidth > 0 ? Math.max(84, el.clientWidth - 36) : filmstripInnerWidth;
+    if (el.clientWidth > 0) {
+      setFilmstripInnerWidth((prev) => (prev === innerW ? prev : innerW));
+    }
+    if (totalSlides <= DECK_VIRTUAL_THRESHOLD) return;
+    const tScale = innerW / Math.max(100, slideWidthPt);
+    const thumbH = Math.max(80, Math.round(slideHeightPt * tScale) + 34);
+    const approxIdx = Math.floor(
+      (el.scrollTop + el.clientHeight / 2) / thumbH,
+    );
+    setFilmstripFocusIdx(Math.max(0, Math.min(totalSlides - 1, approxIdx)));
+  }, [totalSlides, slideWidthPt, slideHeightPt, filmstripInnerWidth]);
+
+  useEffect(() => {
+    if (
+      !showFilmstrip ||
+      viewMode === "grid" ||
+      isFullscreen ||
+      totalSlides <= 0
+    ) {
+      return;
+    }
+    const el = filmstripRef.current;
+    if (!el) return;
+    const activeBtn = el.querySelector<HTMLElement>(
+      `[data-deck-filmstrip-item="${clampedSlide}"]`,
+    );
+    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({ block: "nearest" });
+    }
+    syncFilmstripFocus();
+    const rafId = window.requestAnimationFrame(syncFilmstripFocus);
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(syncFilmstripFocus)
+        : null;
+    ro?.observe(el);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [
+    clampedSlide,
+    showFilmstrip,
+    viewMode,
+    isFullscreen,
+    totalSlides,
+    syncFilmstripFocus,
+  ]);
+
   const handleZoomIn = () => {
-    setFitToScreen(false);
-    setManualZoom((z) => Math.min(3.0, Number((Math.max(0.4, activeScale) + 0.2).toFixed(2))));
+    const next = Math.min(
+      3.0,
+      Number((Math.max(0.2, activeScale) + 0.2).toFixed(2)),
+    );
+    if (isFullscreen) {
+      setPresentZoomOverride(next);
+    } else {
+      setFitToScreen(false);
+      setManualZoom(next);
+    }
   };
 
   const handleZoomOut = () => {
-    setFitToScreen(false);
-    setManualZoom((z) => Math.max(0.4, Number((Math.min(3.0, activeScale) - 0.2).toFixed(2))));
+    const next = Math.max(
+      0.2,
+      Number((Math.min(3.0, activeScale) - 0.2).toFixed(2)),
+    );
+    if (isFullscreen) {
+      setPresentZoomOverride(next);
+    } else {
+      setFitToScreen(false);
+      setManualZoom(next);
+    }
   };
 
   const handleToggleFit = () => {
+    if (isFullscreen) {
+      setPresentZoomOverride(null);
+      return;
+    }
     if (fitToScreen) {
       setManualZoom(Number(activeScale.toFixed(2)));
       setFitToScreen(false);
@@ -311,16 +450,20 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
     );
   }
 
-  const thumbScale = 148 / Math.max(100, slideWidthPt);
+  const thumbScale = filmstripInnerWidth / Math.max(100, slideWidthPt);
   const scrollScale = Math.min(1.25, activeScale);
 
   return (
     <div
       ref={containerRef}
+      data-testid="deck-reader"
+      data-fullscreen={isFullscreen ? "true" : "false"}
       data-reader-theme={theme}
       aria-label={title}
-      className={`deck-stage flex-1 min-h-0 flex flex-col relative overflow-hidden ${
-        isFullscreen ? "fixed inset-0 z-50 bg-black text-white" : ""
+      className={`deck-stage flex-1 min-h-0 flex flex-col overflow-hidden ${
+        isFullscreen
+          ? "fixed inset-0 z-50 w-screen h-[100dvh] bg-black text-white"
+          : "relative"
       }`}
     >
       {!isFullscreen && (
@@ -348,21 +491,19 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
         />
       )}
 
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="flex-1 min-h-0 flex overflow-hidden relative">
         {showFilmstrip && viewMode !== "grid" && !isFullscreen && (
-          <aside
-            ref={filmstripRef}
-            onScroll={(e) => {
-              if (totalSlides <= DECK_VIRTUAL_THRESHOLD) return;
-              const el = e.currentTarget;
-              const thumbH = Math.max(80, Math.round(slideHeightPt * thumbScale) + 34);
-              const approxIdx = Math.floor(
-                (el.scrollTop + el.clientHeight / 2) / thumbH,
-              );
-              setFilmstripFocusIdx(Math.max(0, Math.min(totalSlides - 1, approxIdx)));
-            }}
-            className="deck-filmstrip hidden sm:flex flex-col gap-2.5 w-44 shrink-0 overflow-y-auto p-2.5 border-r border-(--reader-ui-border) bg-(--reader-ui-surface)"
-          >
+          <>
+            <div
+              data-testid="deck-filmstrip-backdrop"
+              className="fixed inset-0 z-20 bg-black/40 md:hidden"
+              onClick={() => setShowFilmstrip(false)}
+            />
+            <aside
+              ref={filmstripRef}
+              onScroll={syncFilmstripFocus}
+              className="deck-filmstrip flex flex-col gap-2.5 w-44 max-w-[75vw] shrink-0 overflow-y-auto p-2.5 border-r border-(--reader-ui-border) bg-(--reader-ui-surface) max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-30 max-md:shadow-2xl"
+            >
             {deck.slides.map((slide, idx) => {
               const num = idx + 1;
               const active = num === clampedSlide;
@@ -379,7 +520,13 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
                 <button
                   key={slide.number || num}
                   type="button"
-                  onClick={() => goToSlide(num)}
+                  data-deck-filmstrip-item={num}
+                  onClick={() => {
+                    goToSlide(num);
+                    if (typeof window !== "undefined" && window.innerWidth < 768) {
+                      setShowFilmstrip(false);
+                    }
+                  }}
                   aria-current={active ? "page" : undefined}
                   aria-label={t(
                     "reader.deck_slide_of",
@@ -392,7 +539,7 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
                       : "border-(--reader-ui-border) hover:border-primary/50"
                   }`}
                 >
-                  <div className="w-full overflow-hidden rounded border border-black/10 bg-white shadow-xs">
+                  <div className="w-full flex justify-center overflow-hidden rounded border border-black/10 bg-white shadow-xs">
                     {shouldMount ? (
                       <DeckSlideCanvas
                         slide={slide}
@@ -422,7 +569,8 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
                 </button>
               );
             })}
-          </aside>
+            </aside>
+          </>
         )}
 
         <div
@@ -441,7 +589,10 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
             } else if (viewMode === "grid") {
               const w = stageSize.width || 960;
               const cols = w >= 1280 ? 4 : w >= 1024 ? 3 : w >= 640 ? 2 : 1;
-              const gScale = Math.min(0.32, 240 / Math.max(100, slideWidthPt));
+              const gridPad = w < 640 ? 16 : 32;
+              const gap = w < 640 ? 12 : 16;
+              const colW = Math.max(120, (w - gridPad - (cols - 1) * gap) / cols);
+              const gScale = Math.min(0.5, Math.max(100, Math.min(320, colW - 28)) / Math.max(100, slideWidthPt));
               const rowH = Math.max(120, Math.round(slideHeightPt * gScale) + 52);
               const approxRow = Math.floor(
                 (el.scrollTop + el.clientHeight / 2) / rowH,
@@ -453,11 +604,51 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
           }}
           className="flex-1 min-h-0 overflow-auto relative flex flex-col"
           onTouchStart={(e) => {
-            if (viewMode === "single" || isFullscreen) {
+            if (viewMode !== "single" && !isFullscreen) return;
+            if (e.touches.length === 2) {
+              touchStartXRef.current = null;
+              const dist = Math.hypot(
+                e.touches[0].clientX - e.touches[1].clientX,
+                e.touches[0].clientY - e.touches[1].clientY,
+              );
+              pinchRef.current = {
+                dist: Math.max(1, dist),
+                startScale: activeScale,
+              };
+            } else if (e.touches.length === 1) {
               touchStartXRef.current = e.touches[0]?.clientX ?? null;
             }
           }}
+          onTouchMove={(e) => {
+            if ((viewMode !== "single" && !isFullscreen) || !pinchRef.current || e.touches.length !== 2) {
+              return;
+            }
+            const dist = Math.hypot(
+              e.touches[0].clientX - e.touches[1].clientX,
+              e.touches[0].clientY - e.touches[1].clientY,
+            );
+            const nextScale = Math.max(
+              0.2,
+              Math.min(
+                3.0,
+                Number(
+                  (pinchRef.current.startScale * (dist / pinchRef.current.dist)).toFixed(
+                    2,
+                  ),
+                ),
+              ),
+            );
+            if (isFullscreen) {
+              setPresentZoomOverride(nextScale);
+            } else {
+              setFitToScreen(false);
+              setManualZoom(nextScale);
+            }
+          }}
           onTouchEnd={(e) => {
+            if (e.touches.length < 2) {
+              pinchRef.current = null;
+            }
             if (
               touchStartXRef.current == null ||
               (viewMode !== "single" && !isFullscreen)
@@ -472,8 +663,17 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
           }}
         >
           {(viewMode === "single" || isFullscreen) && (
-            <div className="flex-1 min-h-full flex items-center justify-center p-4 relative">
-              <div className="deck-slide-frame rounded shadow-xl border border-black/10 bg-white relative">
+            <div
+              className={`flex-1 min-h-full flex items-center justify-center relative group ${
+                isFullscreen
+                  ? "px-1.5 pt-1.5 pb-14 sm:px-3 sm:pt-3 sm:pb-16"
+                  : "p-2 sm:p-4"
+              }`}
+            >
+              <div
+                data-testid="deck-slide-frame"
+                className="deck-slide-frame rounded shadow-xl border border-black/10 bg-white relative"
+              >
                 <DeckSlideCanvas
                   slide={activeSlide}
                   slideWidthPt={slideWidthPt}
@@ -489,7 +689,7 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
                   type="button"
                   onClick={goPrev}
                   aria-label={t("reader.deck_prev_slide", "Previous slide")}
-                  className="btn btn-circle btn-sm bg-(--reader-ui-surface)/85 hover:bg-(--reader-ui-surface) border border-(--reader-ui-border) shadow-md absolute left-3 top-1/2 -translate-y-1/2 opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity"
+                  className="hidden sm:inline-flex btn btn-circle btn-sm bg-(--reader-ui-surface)/85 hover:bg-(--reader-ui-surface) border border-(--reader-ui-border) shadow-md absolute left-3 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
@@ -499,7 +699,7 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
                   type="button"
                   onClick={goNext}
                   aria-label={t("reader.deck_next_slide", "Next slide")}
-                  className="btn btn-circle btn-sm bg-(--reader-ui-surface)/85 hover:bg-(--reader-ui-surface) border border-(--reader-ui-border) shadow-md absolute right-3 top-1/2 -translate-y-1/2 opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity"
+                  className="hidden sm:inline-flex btn btn-circle btn-sm bg-(--reader-ui-surface)/85 hover:bg-(--reader-ui-surface) border border-(--reader-ui-border) shadow-md absolute right-3 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
@@ -562,10 +762,19 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
           )}
 
           {viewMode === "grid" && !isFullscreen && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 p-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4 p-2 sm:p-4">
               {deck.slides.map((slide, idx) => {
                 const num = idx + 1;
-                const gridThumbScale = Math.min(0.32, 240 / Math.max(100, slideWidthPt));
+                const w = stageSize.width || 960;
+                const cols = w >= 1280 ? 4 : w >= 1024 ? 3 : w >= 640 ? 2 : 1;
+                const gridPad = w < 640 ? 16 : 32;
+                const gap = w < 640 ? 12 : 16;
+                const colW = Math.max(120, (w - gridPad - (cols - 1) * gap) / cols);
+                const targetThumbW = Math.max(100, Math.min(320, colW - 28));
+                const gridThumbScale = Math.min(
+                  0.5,
+                  targetThumbW / Math.max(100, slideWidthPt),
+                );
                 const gridBoxW = Math.round(slideWidthPt * gridThumbScale);
                 const gridBoxH = Math.round(slideHeightPt * gridThumbScale);
                 const shouldMount = isSlideInVirtualWindow(
@@ -583,13 +792,13 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
                       setCurrentSlide(num);
                       setViewMode("single");
                     }}
-                    className={`flex flex-col items-center gap-2 p-2.5 rounded-xl border bg-(--reader-ui-surface) hover:border-primary transition-all cursor-pointer ${
+                    className={`flex flex-col items-center gap-2 p-2 sm:p-2.5 rounded-xl border bg-(--reader-ui-surface) hover:border-primary transition-all cursor-pointer ${
                       num === clampedSlide
                         ? "border-primary ring-2 ring-primary/35"
                         : "border-(--reader-ui-border)"
                     }`}
                   >
-                    <div className="overflow-hidden rounded border border-black/10 bg-white shadow-xs">
+                    <div className="max-w-full overflow-hidden rounded border border-black/10 bg-white shadow-xs">
                       {shouldMount ? (
                         <DeckSlideCanvas
                           slide={slide}
@@ -626,7 +835,10 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
           )}
 
           {isFullscreen && (
-            <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/75 text-white border border-white/15 backdrop-blur-sm text-xs shadow-lg">
+            <div
+              data-testid="deck-present-controls"
+              className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-50 max-w-[calc(100vw-16px)] flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 rounded-full bg-black/80 text-white border border-white/15 backdrop-blur-sm text-xs shadow-lg whitespace-nowrap"
+            >
               <button
                 type="button"
                 onClick={goPrev}
@@ -656,7 +868,9 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
                 className="btn btn-ghost btn-xs gap-1 text-white"
               >
                 <Minimize2 className="w-3.5 h-3.5" />
-                <span>{t("reader.deck_exit_present", "Exit")}</span>
+                <span className="hidden min-[360px]:inline">
+                  {t("reader.deck_exit_present", "Exit")}
+                </span>
               </button>
             </div>
           )}
@@ -664,7 +878,7 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
       </div>
 
       {showNotes && !isFullscreen && (
-        <div className="shrink-0 h-36 border-t border-(--reader-ui-border) bg-(--reader-ui-surface) text-(--reader-ui-text) flex flex-col">
+        <div className="shrink-0 h-24 sm:h-32 md:h-36 max-h-[35vh] border-t border-(--reader-ui-border) bg-(--reader-ui-surface) text-(--reader-ui-text) flex flex-col">
           <div className="px-4 py-1.5 border-b border-(--reader-ui-border) text-xs font-semibold opacity-80 flex items-center justify-between">
             <span>{t("reader.deck_notes", "Speaker notes")}</span>
             <span className="font-mono opacity-65">

@@ -222,6 +222,12 @@ func mobiHTML(book *ebookparse.BookData, images []Image) []byte {
 		}
 	}
 
+	linkKeys := buildChapterLinkKeys(book.Chapters, func(c ebookparse.ChapterData) string {
+		if idx, ok := chapterIdxByPath[normAssetKey(c.ContentPath)]; ok {
+			return fmt.Sprintf("mobi-section:%d", idx)
+		}
+		return fmt.Sprintf("mobi-section:%d", c.Index)
+	})
 	var b strings.Builder
 	b.WriteString("<html><head><title>")
 	b.WriteString(escapeXML(fallbackTitle(book)))
@@ -237,17 +243,62 @@ func mobiHTML(book *ebookparse.BookData, images []Image) []byte {
 		b.WriteString("<h1>")
 		b.WriteString(escapeXML(title))
 		b.WriteString("</h1>\n")
-		body := rebaseChapterLinks(ch.Content, ch.ContentPath, book.Chapters, func(c ebookparse.ChapterData) string {
-			if idx, ok := chapterIdxByPath[normAssetKey(c.ContentPath)]; ok {
-				return fmt.Sprintf("mobi-section:%d", idx)
-			}
-			return fmt.Sprintf("mobi-section:%d", c.Index)
-		})
-		b.WriteString(demoteMobiHeadings(rebaseImagesToKindle(body, ch.ContentPath, images, resolver)))
+		nodes := fragmentNodes(ch.Content)
+		if len(nodes) > 0 {
+			rewriteChapterLinkNodes(nodes, ch.ContentPath, linkKeys)
+			rewriteMobiImageAndHeadingNodes(nodes, ch.ContentPath, images, resolver)
+			renderMobiNodes(nodes, &b)
+		}
 		b.WriteString("\n")
 	}
 	b.WriteString("</body></html>")
 	return []byte(b.String())
+}
+
+func rewriteMobiImageAndHeadingNodes(nodes []*nethtml.Node, chapterPath string, images []Image, resolver imageResolver) {
+	var rewrite func(n *nethtml.Node)
+	rewrite = func(n *nethtml.Node) {
+		if n.Type == nethtml.ElementNode {
+			switch strings.ToLower(n.Data) {
+			case "img":
+				for i, a := range n.Attr {
+					if a.Key == "src" {
+						if idx, ok := resolver.resolve(chapterPath, a.Val); ok {
+							n.Attr[i] = nethtml.Attribute{Key: "recindex", Val: fmt.Sprintf("%05d", idx+1)}
+						}
+					}
+				}
+			case "image":
+				for i, a := range n.Attr {
+					if (a.Namespace == "xlink" && a.Key == "href") || a.Key == "xlink:href" {
+						if idx, ok := resolver.resolve(chapterPath, a.Val); ok {
+							n.Attr[i].Val = fmt.Sprintf("images/kindle-%04X.%s", idx+1, mobiImageExt(images[idx]))
+						}
+					}
+				}
+			case "h1", "h2", "h3", "h4", "h5", "h6":
+				n.Data = "p"
+				n.DataAtom = 0
+				n.Attr = nil
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			rewrite(c)
+		}
+	}
+	for _, n := range nodes {
+		rewrite(n)
+	}
+}
+
+func renderMobiNodes(nodes []*nethtml.Node, b *strings.Builder) {
+	for _, n := range nodes {
+		switch strings.ToLower(n.Data) {
+		case "html", "head", "body", "title", "meta", "link", "script", "style":
+			continue
+		}
+		_ = nethtml.Render(b, n)
+	}
 }
 
 func rebaseImagesToKindle(content string, chapterPath string, images []Image, resolver imageResolver) string {
@@ -347,54 +398,95 @@ func mobiImageExt(img Image) string {
 }
 
 func palmDOCCompress(data []byte) []byte {
+	const (
+		hashBits = 15
+		hashSize = 1 << hashBits
+		hashMask = hashSize - 1
+	)
 	out := make([]byte, 0, len(data))
-	positions := make(map[uint32][]int)
-	i := 0
-	for i < len(data) {
-		bestLen, bestDist := 0, 0
-		if i+3 <= len(data) {
-			h := hash3(data[i : i+3])
-			candidates := positions[h]
-			scanned := 0
-			for k := len(candidates) - 1; k >= 0 && scanned < 32; k-- {
-				scanned++
-				pos := candidates[k]
-				dist := i - pos
-				if dist > 2047 {
-					continue
-				}
-				maxLen := len(data) - i
-				if maxLen > 10 {
-					maxLen = 10
-				}
-				l := 1
-				for l < maxLen && data[pos+l] == data[i+l] {
+	var head [hashSize]int32
+	for k := range head {
+		head[k] = -1
+	}
+	prev := make([]int32, len(data))
+	hashSlot := func(b []byte) uint32 {
+		v := uint32(b[0])<<16 | uint32(b[1])<<8 | uint32(b[2])
+		return ((v * 2654435761) >> (32 - hashBits)) & hashMask
+	}
+	insertPos := func(pos int) {
+		slot := hashSlot(data[pos : pos+3])
+		prev[pos] = head[slot]
+		head[slot] = int32(pos)
+	}
+	findMatch := func(pos int) (bestLen int, bestDist int) {
+		slot := hashSlot(data[pos : pos+3])
+		cur := head[slot]
+		maxLen := len(data) - pos
+		if maxLen > 10 {
+			maxLen = 10
+		}
+		scanned := 0
+		for cur >= 0 && scanned < 32 {
+			scanned++
+			p := int(cur)
+			dist := pos - p
+			if dist > 2047 {
+				break
+			}
+			if data[p] == data[pos] && data[p+1] == data[pos+1] && data[p+2] == data[pos+2] {
+				l := 3
+				for l < maxLen && data[p+l] == data[pos+l] {
 					l++
 				}
-				if l >= 3 && l > bestLen {
+				if l > bestLen {
 					bestLen, bestDist = l, dist
 					if l == 10 {
 						break
 					}
 				}
 			}
+			cur = prev[cur]
+		}
+		return bestLen, bestDist
+	}
+	hasRecentMatch := func(pos int) bool {
+		slot := hashSlot(data[pos : pos+3])
+		cur := head[slot]
+		scanned := 0
+		for cur >= 0 && scanned < 32 {
+			scanned++
+			p := int(cur)
+			if pos-p > 2047 {
+				break
+			}
+			if data[p] == data[pos] && data[p+1] == data[pos+1] && data[p+2] == data[pos+2] {
+				return true
+			}
+			cur = prev[cur]
+		}
+		return false
+	}
+
+	i := 0
+	for i < len(data) {
+		bestLen, bestDist := 0, 0
+		if i+3 <= len(data) {
+			bestLen, bestDist = findMatch(i)
 		}
 		if bestLen >= 3 {
 			value := uint16(bestDist)<<3 | uint16(bestLen-3)
 			out = append(out, 0x80|byte(value>>8), byte(value))
 			for end := i + bestLen; i < end; i++ {
 				if i+3 <= len(data) {
-					addPosition(positions, data, i)
+					insertPos(i)
 				}
 			}
 			continue
 		}
 		j := i
 		for j < len(data) {
-			if j+3 <= len(data) {
-				if hasRecentMatch(positions, data, j) && j-i >= 8 {
-					break
-				}
+			if j+3 <= len(data) && j-i >= 8 && hasRecentMatch(j) {
+				break
 			}
 			j++
 		}
@@ -407,37 +499,10 @@ func palmDOCCompress(data []byte) []byte {
 			out = append(out, data[i:i+n]...)
 			for end := i + n; i < end; i++ {
 				if i+3 <= len(data) {
-					addPosition(positions, data, i)
+					insertPos(i)
 				}
 			}
 		}
 	}
 	return out
-}
-
-func hash3(b []byte) uint32 {
-	return uint32(b[0])<<16 | uint32(b[1])<<8 | uint32(b[2])
-}
-
-func addPosition(positions map[uint32][]int, data []byte, i int) {
-	h := hash3(data[i : i+3])
-	list := append(positions[h], i)
-	if len(list) > 64 {
-		list = list[len(list)-32:]
-	}
-	positions[h] = list
-}
-
-func hasRecentMatch(positions map[uint32][]int, data []byte, i int) bool {
-	list := positions[hash3(data[i:i+3])]
-	for k := len(list) - 1; k >= 0; k-- {
-		pos := list[k]
-		if i-pos > 2047 {
-			continue
-		}
-		if data[pos] == data[i] && data[pos+1] == data[i+1] && data[pos+2] == data[i+2] {
-			return true
-		}
-	}
-	return false
 }

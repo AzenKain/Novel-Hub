@@ -6,7 +6,6 @@ import (
 	"html"
 	"math"
 	"path"
-	"strconv"
 	"strings"
 
 	"novelhub/pkg/ebookparse/defaultcover"
@@ -181,10 +180,10 @@ func (d *Deck) renderDeckPreviewBody(fallbackTitle string) string {
 
 		case ElementShape, ElementConnector:
 			if el.SVGPath != "" && el.Width > 0 && el.Height > 0 {
-				compact := compactSVGPath(el.SVGPath)
 				hasFill := el.Fill != nil && ((el.Fill.Kind == "solid" && el.Fill.Opacity > 0) || ((el.Fill.Kind == "linear" || el.Fill.Kind == "radial") && len(el.Fill.Stops) > 0))
 				hasStroke := el.Stroke != nil && el.Stroke.Color != "" && el.Stroke.Color != "none" && el.Stroke.WidthPt > 0 && el.Stroke.Opacity > 0
 				if hasFill || hasStroke {
+					compact := compactSVGPath(el.SVGPath)
 					important := (el.Width*el.Height > 6000) || (el.Fill != nil && len(el.Fill.Stops) > 1) || el.Text != nil
 					if pathBytes+len(compact) <= maxShapePathBytes || (important && len(compact) <= 28_000 && pathBytes+len(compact) <= maxShapePathBytes+20_000) {
 						gradCounter++
@@ -649,17 +648,43 @@ func isValidHexColor(s string) bool {
 	if len(s) != 7 || s[0] != '#' {
 		return false
 	}
-	_, err := strconv.ParseUint(s[1:], 16, 32)
-	return err == nil
+	for i := 1; i < 7; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func hexNibbleCover(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
 }
 
 func hexLuminance(hex string) float64 {
-	v, err := strconv.ParseUint(hex[1:], 16, 32)
-	if err != nil {
+	if len(hex) < 7 {
 		return 1.0
 	}
-	r := float64((v>>16)&0xFF) / 255.0
-	g := float64((v>>8)&0xFF) / 255.0
-	b := float64(v&0xFF) / 255.0
+	r0, ok0 := hexNibbleCover(hex[1])
+	r1, ok1 := hexNibbleCover(hex[2])
+	g0, ok2 := hexNibbleCover(hex[3])
+	g1, ok3 := hexNibbleCover(hex[4])
+	b0, ok4 := hexNibbleCover(hex[5])
+	b1, ok5 := hexNibbleCover(hex[6])
+	if !(ok0 && ok1 && ok2 && ok3 && ok4 && ok5) {
+		return 1.0
+	}
+	r := float64(r0<<4|r1) / 255.0
+	g := float64(g0<<4|g1) / 255.0
+	b := float64(b0<<4|b1) / 255.0
 	return 0.2126*r + 0.7152*g + 0.0722*b
 }

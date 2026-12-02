@@ -8,7 +8,40 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 )
+
+var (
+	flateReaderPool = sync.Pool{
+		New: func() any { return flate.NewReader(nil) },
+	}
+	zlibReaderPool sync.Pool
+	lzwSingleBytes [256][1]byte
+)
+
+func init() {
+	for i := 0; i < 256; i++ {
+		lzwSingleBytes[i][0] = byte(i)
+	}
+}
+
+func openZlibReader(data []byte) (io.ReadCloser, error) {
+	if pooled := zlibReaderPool.Get(); pooled != nil {
+		zr := pooled.(io.ReadCloser)
+		if err := zr.(zlib.Resetter).Reset(bytes.NewReader(data), nil); err == nil {
+			return zr, nil
+		}
+		_ = zr.Close()
+	}
+	return zlib.NewReader(bytes.NewReader(data))
+}
+
+func putZlibReader(zr io.ReadCloser) {
+	if zr != nil {
+		_ = zr.Close()
+		zlibReaderPool.Put(zr)
+	}
+}
 
 const maxFilterChainDepth = 8
 
@@ -144,17 +177,17 @@ func readLimitedTolerant(r io.Reader, budget *budgetTracker) ([]byte, error) {
 }
 
 func decodeFlate(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
-	zr, err := zlib.NewReader(bytes.NewReader(raw))
+	zr, err := openZlibReader(raw)
 	var out []byte
 	if err == nil {
 		out, err = readLimitedTolerant(zr, budget)
-		_ = zr.Close()
+		putZlibReader(zr)
 	}
 	if err != nil && !errors.Is(err, ErrDecodeBudget) {
 		if trimmed := bytes.TrimLeft(raw, " \t\r\n"); len(trimmed) > 0 && len(trimmed) < len(raw) {
-			if zr2, zerr := zlib.NewReader(bytes.NewReader(trimmed)); zerr == nil {
+			if zr2, zerr := openZlibReader(trimmed); zerr == nil {
 				out2, rerr := readLimitedTolerant(zr2, budget)
-				_ = zr2.Close()
+				putZlibReader(zr2)
 				if rerr == nil {
 					return applyPredictor(out2, parms, budget)
 				}
@@ -171,14 +204,18 @@ func decodeFlate(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) 
 			if (raw[1] & 0x20) != 0 {
 				return nil, fmt.Errorf("flate decode: unsupported zlib FDICT preset dictionary")
 			}
-			fr := flate.NewReader(bytes.NewReader(raw[2:]))
+			fr := flateReaderPool.Get().(io.ReadCloser)
+			_ = fr.(flate.Resetter).Reset(bytes.NewReader(raw[2:]), nil)
 			rawOut, rawErr = readLimitedTolerant(fr, budget)
 			_ = fr.Close()
+			flateReaderPool.Put(fr)
 		}
 		if rawErr != nil && !errors.Is(rawErr, ErrDecodeBudget) {
-			fr := flate.NewReader(bytes.NewReader(raw))
+			fr := flateReaderPool.Get().(io.ReadCloser)
+			_ = fr.(flate.Resetter).Reset(bytes.NewReader(raw), nil)
 			rawOut, rawErr = readLimitedTolerant(fr, budget)
 			_ = fr.Close()
+			flateReaderPool.Put(fr)
 		}
 		if rawErr != nil {
 			if errors.Is(rawErr, ErrDecodeBudget) {
@@ -368,40 +405,61 @@ func applyPNGPredictor(data []byte, cols, colors, bpc int, budget *budgetTracker
 		}
 		filterByte := data[offset]
 		src := data[offset+1 : end]
-		curRow := make([]byte, len(src))
+		base := len(out)
+		out = out[:base+len(src)]
+		curRow := out[base:]
 
-		for i := 0; i < len(src); i++ {
-			var left, up, upLeft byte
-			if i >= bpp {
-				left = curRow[i-bpp]
-			}
-			if i < len(prevRow) {
-				up = prevRow[i]
-			}
-			if i >= bpp && i-bpp < len(prevRow) {
-				upLeft = prevRow[i-bpp]
-			}
-
-			switch filterByte {
-			case 0: // None
-				curRow[i] = src[i]
-			case 1: // Sub
+		switch filterByte {
+		case 0: // None
+			copy(curRow, src)
+		case 1: // Sub
+			for i := 0; i < len(src); i++ {
+				var left byte
+				if i >= bpp {
+					left = curRow[i-bpp]
+				}
 				curRow[i] = src[i] + left
-			case 2: // Up
-				curRow[i] = src[i] + up
-			case 3: // Average
-				curRow[i] = src[i] + byte((int(left)+int(up))/2)
-			case 4: // Paeth
-				curRow[i] = src[i] + paethPredictor(left, up, upLeft)
-			default:
-				curRow[i] = src[i]
 			}
+		case 2: // Up
+			for i := 0; i < len(src); i++ {
+				var up byte
+				if i < len(prevRow) {
+					up = prevRow[i]
+				}
+				curRow[i] = src[i] + up
+			}
+		case 3: // Average
+			for i := 0; i < len(src); i++ {
+				var left, up byte
+				if i >= bpp {
+					left = curRow[i-bpp]
+				}
+				if i < len(prevRow) {
+					up = prevRow[i]
+				}
+				curRow[i] = src[i] + byte((int(left)+int(up))/2)
+			}
+		case 4: // Paeth
+			for i := 0; i < len(src); i++ {
+				var left, up, upLeft byte
+				if i >= bpp {
+					left = curRow[i-bpp]
+				}
+				if i < len(prevRow) {
+					up = prevRow[i]
+				}
+				if i >= bpp && i-bpp < len(prevRow) {
+					upLeft = prevRow[i-bpp]
+				}
+				curRow[i] = src[i] + paethPredictor(left, up, upLeft)
+			}
+		default:
+			copy(curRow, src)
 		}
-		out = append(out, curRow...)
 		if len(curRow) == len(prevRow) {
-			copy(prevRow, curRow)
+			prevRow = curRow
 		} else {
-			prevRow = append([]byte(nil), curRow...)
+			prevRow = append(prevRow[:0], curRow...)
 		}
 	}
 	return out, nil
@@ -628,7 +686,7 @@ func decodeLZW(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
 	table := make([][]byte, maxTable)
 	resetTable := func() int {
 		for i := 0; i < 256; i++ {
-			table[i] = []byte{byte(i)}
+			table[i] = lzwSingleBytes[i][:]
 		}
 		for i := 256; i < maxTable; i++ {
 			table[i] = nil
@@ -638,25 +696,26 @@ func decodeLZW(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
 
 	nextCode := resetTable()
 	bitWidth := 9
-	bitPos := 0
-	totalBits := len(raw) * 8
+	byteIdx := 0
+	var bitBuf uint64
+	bitsInBuf := 0
 
 	readCode := func(width int) (int, bool) {
-		if bitPos+width > totalBits {
+		for bitsInBuf < width && byteIdx < len(raw) {
+			bitBuf = (bitBuf << 8) | uint64(raw[byteIdx])
+			byteIdx++
+			bitsInBuf += 8
+		}
+		if bitsInBuf < width {
 			return 0, false
 		}
-		val := 0
-		for i := 0; i < width; i++ {
-			byteIdx := (bitPos + i) >> 3
-			bitOffset := 7 - ((bitPos + i) & 7)
-			val = (val << 1) | int((raw[byteIdx]>>bitOffset)&1)
-		}
-		bitPos += width
+		val := int((bitBuf >> (bitsInBuf - width)) & ((1 << width) - 1))
+		bitsInBuf -= width
 		return val, true
 	}
 
 	maxOut := maxStreamBytesFor(budget)
-	var out []byte
+	out := make([]byte, 0, len(raw)*2)
 	var prev []byte
 
 	for {

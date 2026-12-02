@@ -50,7 +50,7 @@ func metadataFromDoc(filePath string, doc *pdfdoc.Document) *ebookparse.BookMeta
 
 	firstPageTextLen := doc.FirstPageTextLength()
 	if cover, ok := doc.ExtractCoverImage(1, func(im pdfdoc.ExtractedImage) bool {
-		if ebookparse.IsBlankImage(im.Data) || !ebookparse.IsSuitablePDFCover(im.Data) {
+		if !ebookparse.IsSuitableNonBlankPDFCover(im.Data) {
 			return false
 		}
 		// Heavy body text + small embedded image on Page 1 indicates an inline logo/headshot rather than a book cover.

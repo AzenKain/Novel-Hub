@@ -34,37 +34,7 @@ func ParseODTBytes(data []byte) (*Document, error) {
 		if err != nil {
 			return nil, fmt.Errorf("open odt zip: %w", err)
 		}
-		pkg := newZipDocxPackage(zr)
-		if metaXML, ok := pkg.read("meta.xml"); ok {
-			parseODTMetaXML(&doc.Metadata, metaXML)
-		}
-		listIDMap := make(map[string]int)
-		fontFaces := make(map[string]string)
-		if stylesXML, ok := pkg.read("styles.xml"); ok {
-			parseODTStylesXML(doc, stylesXML, listIDMap, fontFaces)
-		}
-		contentXML, ok := pkg.read("content.xml")
-		if !ok {
-			return nil, fmt.Errorf("odt archive missing content.xml")
-		}
-		parseODTStylesXML(doc, contentXML, listIDMap, fontFaces)
-
-		for _, imgName := range pkg.listPrefix("Pictures/") {
-			if imgData, ok := pkg.read(imgName); ok && len(imgData) > 0 && hasWebImageExt(imgName) {
-				doc.AddImage(EmbeddedImage{
-					Path:      imgName,
-					MediaType: MediaTypeForExt(imgName),
-					Data:      imgData,
-				})
-			}
-		}
-
-		blocks, err := parseODTBodyXML(doc, contentXML, listIDMap)
-		if err != nil {
-			return nil, err
-		}
-		doc.Blocks = blocks
-		return doc, nil
+		return parseODTZipPackage(newZipDocxPackage(zr))
 	}
 
 	// Flat OpenDocument XML (.fodt)
@@ -85,6 +55,40 @@ func ParseODTBytes(data []byte) (*Document, error) {
 	return nil, fmt.Errorf("unsupported odt container")
 }
 
+func parseODTZipPackage(pkg *zipDocxPackage) (*Document, error) {
+	doc := NewDocument(FormatODT)
+	if metaXML, ok := pkg.read("meta.xml"); ok {
+		parseODTMetaXML(&doc.Metadata, metaXML)
+	}
+	listIDMap := make(map[string]int)
+	fontFaces := make(map[string]string)
+	if stylesXML, ok := pkg.read("styles.xml"); ok {
+		parseODTStylesXML(doc, stylesXML, listIDMap, fontFaces)
+	}
+	contentXML, ok := pkg.read("content.xml")
+	if !ok {
+		return nil, fmt.Errorf("odt archive missing content.xml")
+	}
+	parseODTStylesXML(doc, contentXML, listIDMap, fontFaces)
+
+	for _, imgName := range pkg.listPrefix("Pictures/") {
+		if imgData, ok := pkg.read(imgName); ok && len(imgData) > 0 && hasWebImageExt(imgName) {
+			doc.AddImage(EmbeddedImage{
+				Path:      imgName,
+				MediaType: MediaTypeForExt(imgName),
+				Data:      imgData,
+			})
+		}
+	}
+
+	blocks, err := parseODTBodyXML(doc, contentXML, listIDMap)
+	if err != nil {
+		return nil, err
+	}
+	doc.Blocks = blocks
+	return doc, nil
+}
+
 func parseODTMetaXML(meta *Metadata, data []byte) {
 	ctr := newBoundedXMLCounter(xml.NewDecoder(bytes.NewReader(data)))
 	var field string
@@ -95,6 +99,9 @@ func parseODTMetaXML(meta *Metadata, data []byte) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if t.Name.Local == "body" {
+				return
+			}
 			field = t.Name.Local
 		case xml.CharData:
 			val := strings.TrimSpace(string(t))
@@ -120,6 +127,9 @@ func parseODTMetaXML(meta *Metadata, data []byte) {
 				meta.Keywords = append(meta.Keywords, val)
 			}
 		case xml.EndElement:
+			if t.Name.Local == "meta" {
+				return
+			}
 			field = ""
 		}
 	}
@@ -139,6 +149,9 @@ func parseODTStylesXML(doc *Document, data []byte, listIDMap map[string]int, fon
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			if t.Name.Local == "body" {
+				goto resolvePct
+			}
 			switch t.Name.Local {
 			case "font-face":
 				if fontFaces != nil {
@@ -298,6 +311,7 @@ func parseODTStylesXML(doc *Document, data []byte, listIDMap map[string]int, fon
 		}
 	}
 
+resolvePct:
 	// Resolve percentage font sizes relative to parent or document body font size.
 	for id, mult := range pctSizes {
 		st := findStyle(doc, id)

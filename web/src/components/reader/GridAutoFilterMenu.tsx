@@ -142,14 +142,16 @@ export const GridAutoFilterMenu: React.FC<GridAutoFilterMenuProps> = ({
 
   const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const menuWidth = Math.min(MENU_WIDTH, Math.max(200, vw - 16));
+  const maxMenuHeight = Math.min(MENU_EST_HEIGHT, Math.max(220, vh - 16));
   const left = Math.max(
     8,
-    Math.min(anchorRect.right - MENU_WIDTH, vw - MENU_WIDTH - 8),
+    Math.min(anchorRect.right - menuWidth, vw - menuWidth - 8),
   );
   const top =
-    anchorRect.bottom + 2 + MENU_EST_HEIGHT <= vh
+    anchorRect.bottom + 2 + maxMenuHeight <= vh
       ? anchorRect.bottom + 2
-      : Math.max(8, vh - MENU_EST_HEIGHT - 8);
+      : Math.max(8, vh - maxMenuHeight - 8);
 
   const isDark =
     theme === "dark" ||
@@ -181,8 +183,14 @@ export const GridAutoFilterMenu: React.FC<GridAutoFilterMenuProps> = ({
           onClose();
         }
       }}
-      style={{ top, left, width: MENU_WIDTH, zIndex: 9999 }}
-      className={`fixed rounded-md border text-xs select-none flex flex-col ${surfaceCls}`}
+      style={{
+        top,
+        left,
+        width: menuWidth,
+        maxHeight: maxMenuHeight,
+        zIndex: 9999,
+      }}
+      className={`fixed rounded-md border text-xs select-none flex flex-col overflow-y-auto ${surfaceCls}`}
     >
       <div className={`p-1.5 border-b ${borderSubCls} flex flex-col gap-0.5`}>
         <button

@@ -50,8 +50,11 @@ export const PdfToolbar: React.FC<PdfToolbarProps> = ({
   const supportsThemeFilter = theme !== "light" && theme !== "custom";
 
   return (
-    <div className="shrink-0 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-(--reader-ui-border) bg-(--reader-ui-surface) text-(--reader-ui-text) text-xs shadow-xs">
-      <div className="flex items-center gap-1.5">
+    <div
+      data-testid="pdf-toolbar"
+      className="shrink-0 z-20 flex flex-nowrap sm:flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 border-b border-(--reader-ui-border) bg-(--reader-ui-surface) text-(--reader-ui-text) text-xs shadow-xs overflow-x-auto no-scrollbar"
+    >
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         <button
           type="button"
           onClick={onPrevPage}
@@ -97,7 +100,7 @@ export const PdfToolbar: React.FC<PdfToolbarProps> = ({
         </button>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-nowrap sm:flex-wrap items-center gap-1 shrink-0">
         <button
           type="button"
           onClick={onZoomOut}

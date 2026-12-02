@@ -10,36 +10,89 @@ import (
 	"unicode/utf8"
 )
 
-func matchExcelWildcard(text, pattern string) bool {
-	tRunes := []rune(strings.ToLower(text))
-	type patTok struct {
-		kind int // 0=literal, 1=any(?), 2=star(*)
-		ch   rune
+type wildTok struct {
+	kind uint8 // 0=literal, 1=any(?), 2=star(*)
+	ch   rune
+}
+
+type compiledWildcard struct {
+	toks         []wildTok
+	noWild       bool
+	lowerLiteral string
+}
+
+func compileExcelWildcard(pattern string) compiledWildcard {
+	if !strings.ContainsAny(pattern, "*?~") {
+		return compiledWildcard{noWild: true, lowerLiteral: strings.ToLower(pattern)}
 	}
-	var pToks []patTok
+	var toks []wildTok
 	pRunes := []rune(strings.ToLower(pattern))
 	for i := 0; i < len(pRunes); i++ {
 		switch pRunes[i] {
 		case '~':
 			if i+1 < len(pRunes) {
 				i++
-				pToks = append(pToks, patTok{kind: 0, ch: pRunes[i]})
+				toks = append(toks, wildTok{kind: 0, ch: pRunes[i]})
 			} else {
-				pToks = append(pToks, patTok{kind: 0, ch: '~'})
+				toks = append(toks, wildTok{kind: 0, ch: '~'})
 			}
 		case '?':
-			pToks = append(pToks, patTok{kind: 1})
+			toks = append(toks, wildTok{kind: 1})
 		case '*':
-			if len(pToks) == 0 || pToks[len(pToks)-1].kind != 2 {
-				pToks = append(pToks, patTok{kind: 2})
+			if len(toks) == 0 || toks[len(toks)-1].kind != 2 {
+				toks = append(toks, wildTok{kind: 2})
 			}
 		default:
-			pToks = append(pToks, patTok{kind: 0, ch: pRunes[i]})
+			toks = append(toks, wildTok{kind: 0, ch: pRunes[i]})
 		}
 	}
+	return compiledWildcard{toks: toks}
+}
 
+func (cw *compiledWildcard) match(text string) bool {
+	if cw.noWild {
+		return strings.EqualFold(text, cw.lowerLiteral)
+	}
+	pToks := cw.toks
 	ti, pi := 0, 0
 	starIdx, matchIdx := -1, 0
+	// Zero-alloc ASCII fast path when text fits pure ASCII (<= 0x7F).
+	isASCII := true
+	for i := 0; i < len(text); i++ {
+		if text[i] >= 0x80 {
+			isASCII = false
+			break
+		}
+	}
+	if isASCII {
+		n := len(text)
+		for ti < n {
+			ch := text[ti]
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			if pi < len(pToks) && (pToks[pi].kind == 1 || (pToks[pi].kind == 0 && pToks[pi].ch == rune(ch))) {
+				ti++
+				pi++
+			} else if pi < len(pToks) && pToks[pi].kind == 2 {
+				starIdx = pi
+				matchIdx = ti
+				pi++
+			} else if starIdx != -1 {
+				pi = starIdx + 1
+				matchIdx++
+				ti = matchIdx
+			} else {
+				return false
+			}
+		}
+		for pi < len(pToks) && pToks[pi].kind == 2 {
+			pi++
+		}
+		return pi == len(pToks)
+	}
+
+	tRunes := []rune(strings.ToLower(text))
 	for ti < len(tRunes) {
 		if pi < len(pToks) && (pToks[pi].kind == 1 || (pToks[pi].kind == 0 && pToks[pi].ch == tRunes[ti])) {
 			ti++
@@ -62,21 +115,32 @@ func matchExcelWildcard(text, pattern string) bool {
 	return pi == len(pToks)
 }
 
-func evalCriteriaMatch(v, crit evalVal) bool {
-	if crit.kind == evalErr {
-		return v.kind == evalErr && strings.EqualFold(v.str, crit.str)
-	}
-	if v.kind == evalErr {
-		return false
-	}
-	if crit.kind == evalBlank {
-		return v.kind == evalBlank || (v.kind == evalStr && v.str == "")
-	}
-	if crit.kind == evalNum {
-		if crit.isBool {
-			return v.kind == evalNum && v.isBool && (v.num != 0) == (crit.num != 0)
-		}
-		return v.kind == evalNum && !v.isBool && v.num == crit.num
+func matchExcelWildcard(text, pattern string) bool {
+	cw := compileExcelWildcard(pattern)
+	return cw.match(text)
+}
+
+type compiledCriteria struct {
+	crit         evalVal
+	isDirectVal  bool
+	isEmptyStr   bool
+	op           string
+	rhs          string
+	lowerRHS     string
+	hasBoolRHS   bool
+	rhsBool      bool
+	hasNumRHS    bool
+	rhsNum       float64
+	wild         compiledWildcard
+	matchesBlank bool
+}
+
+func compileCriteria(crit evalVal) compiledCriteria {
+	cc := compiledCriteria{crit: crit}
+	if crit.kind == evalErr || crit.kind == evalBlank || crit.kind == evalNum {
+		cc.isDirectVal = true
+		cc.matchesBlank = crit.kind == evalBlank
+		return cc
 	}
 	raw := crit.str
 	var op, rhs string
@@ -91,64 +155,120 @@ func evalCriteriaMatch(v, crit evalVal) bool {
 		op = "="
 		rhs = raw
 	}
-	if op == "=" && rhs == "" {
-		return v.kind == evalBlank || (v.kind == evalStr && v.str == "")
+	cc.op = op
+	cc.rhs = rhs
+	if rhs == "" && (op == "=" || op == "<>") {
+		cc.isEmptyStr = true
+		cc.matchesBlank = (op == "=")
+		return cc
 	}
-	if op == "<>" && rhs == "" {
-		return !(v.kind == evalBlank || (v.kind == evalStr && v.str == ""))
+	trimmed := strings.TrimSpace(rhs)
+	if strings.EqualFold(trimmed, "TRUE") {
+		cc.hasBoolRHS = true
+		cc.rhsBool = true
+	} else if strings.EqualFold(trimmed, "FALSE") {
+		cc.hasBoolRHS = true
+		cc.rhsBool = false
 	}
-	if strings.EqualFold(strings.TrimSpace(rhs), "TRUE") || strings.EqualFold(strings.TrimSpace(rhs), "FALSE") {
-		rhsBool := strings.EqualFold(strings.TrimSpace(rhs), "TRUE")
-		if v.kind == evalNum && v.isBool {
-			if op == "=" {
-				return (v.num != 0) == rhsBool
-			}
-			if op == "<>" {
-				return (v.num != 0) != rhsBool
-			}
+	if rn, err := strconv.ParseFloat(trimmed, 64); err == nil && isFiniteFloat(rn) {
+		cc.hasNumRHS = true
+		cc.rhsNum = rn
+	} else {
+		cc.lowerRHS = strings.ToLower(rhs)
+		if op == "=" || op == "<>" {
+			cc.wild = compileExcelWildcard(rhs)
+		}
+		if op == "<>" {
+			cc.matchesBlank = true
 		}
 	}
-	if rn, err := strconv.ParseFloat(strings.TrimSpace(rhs), 64); err == nil && isFiniteFloat(rn) {
+	return cc
+}
+
+func (cc *compiledCriteria) match(v evalVal) bool {
+	if cc.isDirectVal {
+		switch cc.crit.kind {
+		case evalErr:
+			return v.kind == evalErr && strings.EqualFold(v.str, cc.crit.str)
+		case evalBlank:
+			if v.kind == evalErr {
+				return false
+			}
+			return v.kind == evalBlank || (v.kind == evalStr && v.str == "")
+		case evalNum:
+			if v.kind == evalErr {
+				return false
+			}
+			if cc.crit.isBool {
+				return v.kind == evalNum && v.isBool && (v.num != 0) == (cc.crit.num != 0)
+			}
+			return v.kind == evalNum && !v.isBool && v.num == cc.crit.num
+		}
+	}
+	if v.kind == evalErr {
+		return false
+	}
+	if cc.isEmptyStr {
+		isBlank := v.kind == evalBlank || (v.kind == evalStr && v.str == "")
+		if cc.op == "=" {
+			return isBlank
+		}
+		return !isBlank
+	}
+	if cc.hasBoolRHS && v.kind == evalNum && v.isBool {
+		if cc.op == "=" {
+			return (v.num != 0) == cc.rhsBool
+		}
+		if cc.op == "<>" {
+			return (v.num != 0) != cc.rhsBool
+		}
+	}
+	if cc.hasNumRHS {
 		if v.kind == evalNum && !v.isBool {
-			switch op {
+			switch cc.op {
 			case "=":
-				return v.num == rn
+				return v.num == cc.rhsNum
 			case "<>":
-				return v.num != rn
+				return v.num != cc.rhsNum
 			case ">":
-				return v.num > rn
+				return v.num > cc.rhsNum
 			case ">=":
-				return v.num >= rn
+				return v.num >= cc.rhsNum
 			case "<":
-				return v.num < rn
+				return v.num < cc.rhsNum
 			case "<=":
-				return v.num <= rn
+				return v.num <= cc.rhsNum
 			}
 		}
-		if op != "<>" {
+		if cc.op != "<>" {
 			return false
 		}
 		return v.kind != evalBlank
 	}
 	if v.kind == evalBlank {
-		return op == "<>"
+		return cc.op == "<>"
 	}
 	ls := v.asString()
-	switch op {
+	switch cc.op {
 	case "=":
-		return matchExcelWildcard(ls, rhs)
+		return cc.wild.match(ls)
 	case "<>":
-		return !matchExcelWildcard(ls, rhs)
+		return !cc.wild.match(ls)
 	case ">":
-		return strings.ToLower(ls) > strings.ToLower(rhs)
+		return strings.ToLower(ls) > cc.lowerRHS
 	case ">=":
-		return strings.ToLower(ls) >= strings.ToLower(rhs)
+		return strings.ToLower(ls) >= cc.lowerRHS
 	case "<":
-		return strings.ToLower(ls) < strings.ToLower(rhs)
+		return strings.ToLower(ls) < cc.lowerRHS
 	case "<=":
-		return strings.ToLower(ls) <= strings.ToLower(rhs)
+		return strings.ToLower(ls) <= cc.lowerRHS
 	}
 	return false
+}
+
+func evalCriteriaMatch(v, crit evalVal) bool {
+	cc := compileCriteria(crit)
+	return cc.match(v)
 }
 
 func sameRangeShape(a, b funcArgItem) bool {
@@ -283,10 +403,29 @@ func (p *formulaParser) evalFunction(fn string, args []funcArgItem) (evalVal, bo
 			return "", false
 		}
 
+		ignoreCellErr := fn == "COUNT" || fn == "COUNTA" || fn == "COUNTBLANK"
 		for _, arg := range args {
 			if !arg.isRange {
 				if eCode, hasErr := visitVal(arg.val, false); hasErr {
 					return errVal(eCode), true
+				}
+				continue
+			}
+			var errCode string
+			visited, sparseOK := p.ctx.forEachPopulatedCell(arg.sheetIdx, arg.r1, arg.c1, arg.r2, arg.c2, p.depth, func(_, _ int, v evalVal) bool {
+				if eCode, hasErr := visitVal(v, true); hasErr && !ignoreCellErr {
+					errCode = eCode
+					return false
+				}
+				return true
+			})
+			if errCode != "" {
+				return errVal(errCode), true
+			}
+			if sparseOK {
+				totalCells := (arg.r2 - arg.r1 + 1) * (arg.c2 - arg.c1 + 1)
+				if totalCells > visited {
+					countBlank += totalCells - visited
 				}
 				continue
 			}
@@ -296,7 +435,7 @@ func (p *formulaParser) evalFunction(fn string, args []funcArgItem) (evalVal, bo
 					if !ok {
 						v = evalVal{kind: evalBlank}
 					}
-					if eCode, hasErr := visitVal(v, true); hasErr && fn != "COUNT" && fn != "COUNTA" && fn != "COUNTBLANK" {
+					if eCode, hasErr := visitVal(v, true); hasErr && !ignoreCellErr {
 						return errVal(eCode), true
 					}
 				}
@@ -355,23 +494,22 @@ func (p *formulaParser) evalFunction(fn string, args []funcArgItem) (evalVal, bo
 		if len(args) == 3 {
 			sumRange = args[2]
 		}
+		cm := compileCriteria(args[1].val)
 		var sum float64
 		var count, numCount int
-		for dr := 0; dr <= critRange.r2-critRange.r1; dr++ {
-			for dc := 0; dc <= critRange.c2-critRange.c1; dc++ {
-				cv, ok := p.ctx.resolveCell(critRange.sheetIdx, critRange.r1+dr, critRange.c1+dc, p.depth)
-				if !ok {
-					cv = evalVal{kind: evalBlank}
-				}
-				if !evalCriteriaMatch(cv, args[1].val) {
-					continue
+		canSparse := !cm.matchesBlank || fn == "COUNTIF" || len(args) == 2
+		sparseUsed := false
+		if canSparse {
+			visited, sparseOK := p.ctx.forEachPopulatedCell(critRange.sheetIdx, critRange.r1, critRange.c1, critRange.r2, critRange.c2, p.depth, func(rr, cc int, cv evalVal) bool {
+				if !cm.match(cv) {
+					return true
 				}
 				count++
 				if fn == "SUMIF" || fn == "AVERAGEIF" {
 					sv := cv
 					if len(args) == 3 {
 						var sok bool
-						sv, sok = p.ctx.resolveCell(sumRange.sheetIdx, sumRange.r1+dr, sumRange.c1+dc, p.depth)
+						sv, sok = p.ctx.resolveCell(sumRange.sheetIdx, sumRange.r1+(rr-critRange.r1), sumRange.c1+(cc-critRange.c1), p.depth)
 						if !sok {
 							sv = evalVal{kind: evalBlank}
 						}
@@ -379,6 +517,44 @@ func (p *formulaParser) evalFunction(fn string, args []funcArgItem) (evalVal, bo
 					if sv.kind == evalNum && !sv.isBool {
 						sum += sv.num
 						numCount++
+					}
+				}
+				return true
+			})
+			if sparseOK {
+				sparseUsed = true
+				if cm.matchesBlank && fn == "COUNTIF" {
+					totalCells := (critRange.r2 - critRange.r1 + 1) * (critRange.c2 - critRange.c1 + 1)
+					if totalCells > visited {
+						count += totalCells - visited
+					}
+				}
+			}
+		}
+		if !sparseUsed {
+			for dr := 0; dr <= critRange.r2-critRange.r1; dr++ {
+				for dc := 0; dc <= critRange.c2-critRange.c1; dc++ {
+					cv, ok := p.ctx.resolveCell(critRange.sheetIdx, critRange.r1+dr, critRange.c1+dc, p.depth)
+					if !ok {
+						cv = evalVal{kind: evalBlank}
+					}
+					if !cm.match(cv) {
+						continue
+					}
+					count++
+					if fn == "SUMIF" || fn == "AVERAGEIF" {
+						sv := cv
+						if len(args) == 3 {
+							var sok bool
+							sv, sok = p.ctx.resolveCell(sumRange.sheetIdx, sumRange.r1+dr, sumRange.c1+dc, p.depth)
+							if !sok {
+								sv = evalVal{kind: evalBlank}
+							}
+						}
+						if sv.kind == evalNum && !sv.isBool {
+							sum += sv.num
+							numCount++
+						}
 					}
 				}
 			}
@@ -399,10 +575,12 @@ func (p *formulaParser) evalFunction(fn string, args []funcArgItem) (evalVal, bo
 			return evalVal{}, false
 		}
 		base := args[0]
+		cms := make([]compiledCriteria, len(args)/2)
 		for i := 0; i < len(args); i += 2 {
 			if !args[i].isRange || args[i+1].isRange || !sameRangeShape(base, args[i]) {
 				return errVal("#VALUE!"), true
 			}
+			cms[i/2] = compileCriteria(args[i+1].val)
 		}
 		var count int
 		for dr := 0; dr <= base.r2-base.r1; dr++ {
@@ -414,7 +592,7 @@ func (p *formulaParser) evalFunction(fn string, args []funcArgItem) (evalVal, bo
 					if !ok {
 						cv = evalVal{kind: evalBlank}
 					}
-					if !evalCriteriaMatch(cv, args[i+1].val) {
+					if !cms[i/2].match(cv) {
 						matched = false
 						break
 					}
@@ -431,10 +609,12 @@ func (p *formulaParser) evalFunction(fn string, args []funcArgItem) (evalVal, bo
 			return evalVal{}, false
 		}
 		target := args[0]
+		cms := make([]compiledCriteria, (len(args)-1)/2)
 		for i := 1; i < len(args); i += 2 {
 			if !args[i].isRange || args[i+1].isRange || !sameRangeShape(target, args[i]) {
 				return errVal("#VALUE!"), true
 			}
+			cms[(i-1)/2] = compileCriteria(args[i+1].val)
 		}
 		var sum float64
 		var count int
@@ -449,7 +629,7 @@ func (p *formulaParser) evalFunction(fn string, args []funcArgItem) (evalVal, bo
 					if !ok {
 						cv = evalVal{kind: evalBlank}
 					}
-					if !evalCriteriaMatch(cv, args[i+1].val) {
+					if !cms[(i-1)/2].match(cv) {
 						matched = false
 						break
 					}
@@ -895,21 +1075,29 @@ func (p *formulaParser) evalLookupRef(fn string, args []funcArgItem) (evalVal, b
 			return errVal("#N/A"), true
 		}
 		length := nRows
-		if nCols > 1 {
+		byRow := nCols > 1
+		if byRow {
 			length = nCols
 		}
-		getAt := func(i int) evalVal {
-			rr, cc := rng.r1+i, rng.c1
-			if nCols > 1 {
-				rr, cc = rng.r1, rng.c1+i
-			}
-			v, ok := p.ctx.resolveCell(rng.sheetIdx, rr, cc, p.depth)
-			if !ok {
-				return evalVal{kind: evalBlank}
-			}
-			return v
+		idx := -1
+		usedFast := false
+		if matchType == 0 {
+			idx, usedFast = p.ctx.exactLookupMatch(rng.sheetIdx, rng.r1, rng.c1, rng.r2, rng.c2, byRow, length, args[0].val, true, p.depth)
 		}
-		idx := findLookupMatch(args[0].val, length, getAt, matchType, true)
+		if !usedFast {
+			getAt := func(i int) evalVal {
+				rr, cc := rng.r1+i, rng.c1
+				if byRow {
+					rr, cc = rng.r1, rng.c1+i
+				}
+				v, ok := p.ctx.resolveCell(rng.sheetIdx, rr, cc, p.depth)
+				if !ok {
+					return evalVal{kind: evalBlank}
+				}
+				return v
+			}
+			idx = findLookupMatch(args[0].val, length, getAt, matchType, true)
+		}
 		if idx < 0 {
 			return errVal("#N/A"), true
 		}
@@ -950,13 +1138,20 @@ func (p *formulaParser) evalLookupRef(fn string, args []funcArgItem) (evalVal, b
 			if approx {
 				matchType = 1
 			}
-			idx := findLookupMatch(key, nRows, func(i int) evalVal {
-				v, ok := p.ctx.resolveCell(tbl.sheetIdx, tbl.r1+i, tbl.c1, p.depth)
-				if !ok {
-					return evalVal{kind: evalBlank}
-				}
-				return v
-			}, matchType, true)
+			idx := -1
+			usedFast := false
+			if matchType == 0 {
+				idx, usedFast = p.ctx.exactLookupMatch(tbl.sheetIdx, tbl.r1, tbl.c1, tbl.r2, tbl.c1, false, nRows, key, true, p.depth)
+			}
+			if !usedFast {
+				idx = findLookupMatch(key, nRows, func(i int) evalVal {
+					v, ok := p.ctx.resolveCell(tbl.sheetIdx, tbl.r1+i, tbl.c1, p.depth)
+					if !ok {
+						return evalVal{kind: evalBlank}
+					}
+					return v
+				}, matchType, true)
+			}
 			if idx < 0 {
 				return errVal("#N/A"), true
 			}
@@ -973,13 +1168,20 @@ func (p *formulaParser) evalLookupRef(fn string, args []funcArgItem) (evalVal, b
 		if approx {
 			matchType = 1
 		}
-		idx := findLookupMatch(key, nCols, func(i int) evalVal {
-			v, ok := p.ctx.resolveCell(tbl.sheetIdx, tbl.r1, tbl.c1+i, p.depth)
-			if !ok {
-				return evalVal{kind: evalBlank}
-			}
-			return v
-		}, matchType, true)
+		idx := -1
+		usedFast := false
+		if matchType == 0 {
+			idx, usedFast = p.ctx.exactLookupMatch(tbl.sheetIdx, tbl.r1, tbl.c1, tbl.r1, tbl.c2, true, nCols, key, true, p.depth)
+		}
+		if !usedFast {
+			idx = findLookupMatch(key, nCols, func(i int) evalVal {
+				v, ok := p.ctx.resolveCell(tbl.sheetIdx, tbl.r1, tbl.c1+i, p.depth)
+				if !ok {
+					return evalVal{kind: evalBlank}
+				}
+				return v
+			}, matchType, true)
+		}
 		if idx < 0 {
 			return errVal("#N/A"), true
 		}
@@ -1028,18 +1230,25 @@ func (p *formulaParser) evalLookupRef(fn string, args []funcArgItem) (evalVal, b
 			}
 			searchMode = int(math.Trunc(sm))
 		}
-		getLookup := func(i int) evalVal {
-			rr, cc := lRng.r1+i, lRng.c1
-			if lCols > 1 {
-				rr, cc = lRng.r1, lRng.c1+i
-			}
-			v, ok := p.ctx.resolveCell(lRng.sheetIdx, rr, cc, p.depth)
-			if !ok {
-				return evalVal{kind: evalBlank}
-			}
-			return v
+		idx := -1
+		usedFast := false
+		if matchMode == 0 && searchMode >= 0 {
+			idx, usedFast = p.ctx.exactLookupMatch(lRng.sheetIdx, lRng.r1, lRng.c1, lRng.r2, lRng.c2, lCols > 1, length, key, false, p.depth)
 		}
-		idx := findXLookupMatch(key, length, getLookup, matchMode, searchMode)
+		if !usedFast {
+			getLookup := func(i int) evalVal {
+				rr, cc := lRng.r1+i, lRng.c1
+				if lCols > 1 {
+					rr, cc = lRng.r1, lRng.c1+i
+				}
+				v, ok := p.ctx.resolveCell(lRng.sheetIdx, rr, cc, p.depth)
+				if !ok {
+					return evalVal{kind: evalBlank}
+				}
+				return v
+			}
+			idx = findXLookupMatch(key, length, getLookup, matchMode, searchMode)
+		}
 		if idx < 0 {
 			if len(args) >= 4 && args[3].val.kind != evalBlank {
 				return args[3].val, true
@@ -1541,10 +1750,22 @@ func (p *formulaParser) evalText(fn string, args []funcArgItem) (evalVal, bool) 
 			runeOffset := utf8.RuneCountInString(subHay[:byteIdx])
 			return evalVal{kind: evalNum, num: float64(start + runeOffset)}, true
 		}
+		if strings.ContainsAny(needle, "*?~") {
+			cw := compileExcelWildcard(needle)
+			subRunes := []rune(subHay)
+			for pos := 0; pos < len(subRunes); pos++ {
+				for end := pos; end <= len(subRunes); end++ {
+					if cw.match(string(subRunes[pos:end])) {
+						return evalVal{kind: evalNum, num: float64(start + pos)}, true
+					}
+				}
+			}
+			return errVal("#VALUE!"), true
+		}
 		subRunes := []rune(subHay)
 		for pos := 0; pos < len(subRunes); pos++ {
 			for end := pos; end <= len(subRunes); end++ {
-				if matchExcelWildcard(string(subRunes[pos:end]), needle) {
+				if strings.EqualFold(string(subRunes[pos:end]), needle) {
 					return evalVal{kind: evalNum, num: float64(start + pos)}, true
 				}
 			}

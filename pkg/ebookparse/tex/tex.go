@@ -44,6 +44,11 @@ var (
 	texListEnvRegex  = regexp.MustCompile(`(?is)\\begin\{(itemize|enumerate|description)\}(.*?)\\end\{(itemize|enumerate|description)\}`)
 	texSectionCmdRe  = regexp.MustCompile(`\\(part|chapter|section|subsection|subsubsection)\*?\s*(?:\[[^\]]*\])?\s*\{`)
 	texMacroDropRe   = regexp.MustCompile(`\\(?:maketitle|tableofcontents|newpage|clearpage|cleardoublepage|noindent|centering|raggedright|raggedleft|smallskip|medskip|bigskip|vfill|hfill|label\{[^}]*\}|ref\{[^}]*\}|cite(?:\[[^\]]*\])?\{[^}]*\}|bibliographystyle\{[^}]*\}|bibliography\{[^}]*\})`)
+	texRuleCleanRe   = regexp.MustCompile(`\\(?:hline|toprule|midrule|bottomrule|cline\{[^}]*\})`)
+	texBlankSplitRe  = regexp.MustCompile(`\n\s*\n`)
+	texTitleCmdRe    = regexp.MustCompile(`\\title\*?\s*(?:\[[^\]]*\])?\s*\{`)
+	texAuthorCmdRe   = regexp.MustCompile(`\\author\*?\s*(?:\[[^\]]*\])?\s*\{`)
+	texDateCmdRe     = regexp.MustCompile(`\\date\*?\s*(?:\[[^\]]*\])?\s*\{`)
 )
 
 func NewParser() *Parser {
@@ -55,7 +60,11 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 	if err != nil {
 		return nil, err
 	}
+	meta, _ := p.parseMetaAndSections(filePath, source)
+	return meta, nil
+}
 
+func (p *Parser) parseMetaAndSections(filePath, source string) (*ebookparse.BookMetadata, []texSection) {
 	title := cleanTeXInline(extractTeXCommandArg(source, "title"))
 	author := cleanTeXInline(extractTeXCommandArg(source, "author"))
 	date := cleanTeXInline(extractTeXCommandArg(source, "date"))
@@ -105,7 +114,7 @@ func (p *Parser) ParseMetadata(filePath string) (*ebookparse.BookMetadata, error
 		merged.IsDefaultCover = true
 		merged.CoverType = "image/svg+xml"
 	}
-	return merged, nil
+	return merged, sections
 }
 
 func (p *Parser) ParseSpine(filePath string) ([]ebookparse.ChapterData, error) {
@@ -145,11 +154,7 @@ func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
 	if err != nil {
 		return nil, err
 	}
-	meta, err := p.ParseMetadata(filePath)
-	if err != nil {
-		return nil, err
-	}
-	sections := extractSections(source, meta.Title)
+	meta, sections := p.parseMetaAndSections(filePath, source)
 	chapters := make([]ebookparse.ChapterData, 0, max(1, len(sections)))
 	if len(sections) == 0 {
 		chapters = append(chapters, ebookparse.ChapterData{
@@ -393,7 +398,17 @@ func stripTeXComments(src string) string {
 
 // extractTeXCommandArg finds \cmd{...} and returns balanced brace content, supporting nested braces.
 func extractTeXCommandArg(src, cmd string) string {
-	pattern := regexp.MustCompile(`\\` + regexp.QuoteMeta(cmd) + `\*?\s*(?:\[[^\]]*\])?\s*\{`)
+	var pattern *regexp.Regexp
+	switch cmd {
+	case "title":
+		pattern = texTitleCmdRe
+	case "author":
+		pattern = texAuthorCmdRe
+	case "date":
+		pattern = texDateCmdRe
+	default:
+		pattern = regexp.MustCompile(`\\` + regexp.QuoteMeta(cmd) + `\*?\s*(?:\[[^\]]*\])?\s*\{`)
+	}
 	loc := pattern.FindStringIndex(src)
 	if loc == nil {
 		return ""
@@ -726,7 +741,7 @@ func renderTeXList(kind, body string) string {
 }
 
 func renderTabularHTML(body string) string {
-	clean := regexp.MustCompile(`\\(?:hline|toprule|midrule|bottomrule|cline\{[^}]*\})`).ReplaceAllString(body, "")
+	clean := texRuleCleanRe.ReplaceAllString(body, "")
 	rows := strings.Split(clean, `\\`)
 	var out strings.Builder
 	out.WriteString(`<div style="overflow-x:auto"><table border="1" cellspacing="0" cellpadding="6" style="border-collapse:collapse;width:100%">`)
@@ -770,7 +785,7 @@ func splitUnescapedAmp(row string) []string {
 }
 
 func wrapTeXParagraphs(raw string) string {
-	blocks := regexp.MustCompile(`\n\s*\n`).Split(strings.TrimSpace(raw), -1)
+	blocks := texBlankSplitRe.Split(strings.TrimSpace(raw), -1)
 	var out strings.Builder
 	for _, block := range blocks {
 		b := strings.TrimSpace(block)

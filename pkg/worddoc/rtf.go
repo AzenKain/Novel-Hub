@@ -147,12 +147,14 @@ type rtfParser struct {
 	pictSkip bool
 
 	// document content builders
-	blocks       []Block
-	curPara      *Paragraph
-	curRunText   strings.Builder
-	curRunChar   CharProps
-	curRunLink   string
-	hasCurRun    bool
+	blocks          []Block
+	curPara         *Paragraph
+	curRunText      strings.Builder
+	curRunChar      CharProps
+	curRunLink      string
+	hasCurRun       bool
+	charPropsValid  bool
+	cachedCharProps CharProps
 
 	// table builders
 	activeTable *Table
@@ -348,11 +350,9 @@ func (p *rtfParser) parse() {
 							flushSurrogate()
 							pendingHighSurrogate = code
 						} else if code >= 0xDC00 && code <= 0xDFFF && pendingHighSurrogate != 0 {
-							combined := utf16.Decode([]uint16{pendingHighSurrogate, code})
+							r := utf16.DecodeRune(rune(pendingHighSurrogate), rune(code))
 							pendingHighSurrogate = 0
-							for _, r := range combined {
-								p.emitRune(r)
-							}
+							p.emitRune(r)
 						} else {
 							flushSurrogate()
 							p.emitRune(rune(code))
@@ -376,6 +376,20 @@ func (p *rtfParser) parse() {
 				continue
 			}
 			if ch < 0x80 {
+				if p.state.dest == rtfDestBody && skipChars == 0 && ch >= 0x20 {
+					start := p.pos
+					p.pos++
+					for p.pos < n {
+						c2 := p.src[p.pos]
+						if c2 < 0x20 || c2 >= 0x80 || c2 == '{' || c2 == '}' || c2 == '\\' {
+							break
+						}
+						p.pos++
+					}
+					flushSurrogate()
+					p.appendASCII(p.src[start:p.pos])
+					continue
+				}
 				p.pos++
 				if skipChars > 0 {
 					skipChars--
@@ -453,6 +467,7 @@ func (p *rtfParser) readControlWord() (name string, hasParam bool, param int) {
 }
 
 func (p *rtfParser) pushGroup() {
+	p.charPropsValid = false
 	if len(p.stack) >= MaxRTFGroupDepth {
 		p.excessDepth++
 		return
@@ -594,6 +609,7 @@ func (p *rtfParser) popGroup() {
 		}
 	}
 
+	p.charPropsValid = false
 	p.state = prev
 }
 
@@ -619,6 +635,7 @@ func (p *rtfParser) handleStarDestination(ctrl string, hasParam bool, param int)
 }
 
 func (p *rtfParser) handleControlWord(ctrl string, hasParam bool, param int) {
+	p.charPropsValid = false
 	// Always handle nested destination changes cleanly.
 	if p.state.dest == rtfDestSkip {
 		return
@@ -1114,7 +1131,7 @@ func (p *rtfParser) emitRune(r rune) {
 	case rtfDestColorTbl:
 		if r == ';' {
 			if p.curColorValid {
-				p.colors = append(p.colors, fmt.Sprintf("%02X%02X%02X", p.curColorR, p.curColorG, p.curColorB))
+				p.colors = append(p.colors, rgbHex(byte(p.curColorR), byte(p.curColorG), byte(p.curColorB)))
 			} else {
 				p.colors = append(p.colors, "")
 			}
@@ -1148,13 +1165,37 @@ func (p *rtfParser) emitRune(r rune) {
 	}
 }
 
+func (p *rtfParser) activeCharProps() CharProps {
+	if !p.charPropsValid {
+		p.cachedCharProps = p.charPropsFromGroup(p.state)
+		p.charPropsValid = true
+	}
+	return p.cachedCharProps
+}
+
+func (p *rtfParser) appendASCII(s string) {
+	if s == "" {
+		return
+	}
+	p.ensurePara()
+	cp := p.activeCharProps()
+	link := p.state.hyperlink
+	if p.hasCurRun && (!charPropsEqual(p.curRunChar, cp) || p.curRunLink != link) {
+		p.flushRunText()
+	}
+	p.curRunChar = cp
+	p.curRunLink = link
+	p.hasCurRun = true
+	p.curRunText.WriteString(s)
+}
+
 func (p *rtfParser) appendTextRune(r rune) {
 	if r < 0x20 && r != '\t' {
 		return
 	}
 	r = BulletRune(r)
 	p.ensurePara()
-	cp := p.charPropsFromGroup(p.state)
+	cp := p.activeCharProps()
 	link := p.state.hyperlink
 	if p.hasCurRun && (!charPropsEqual(p.curRunChar, cp) || p.curRunLink != link) {
 		p.flushRunText()

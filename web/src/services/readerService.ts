@@ -35,7 +35,9 @@ export const readerService = {
   ): Promise<CommonResponse<DeckDocument>> {
     const query = file_id ? `?file_id=${encodeURIComponent(file_id)}` : "";
     try {
-      const res = await api.get(`/reader/${book_id}/deck${query}`);
+      const res = await api.get(`/reader/${book_id}/deck${query}`, {
+        headers: { "Cache-Control": "no-cache" },
+      });
       return res.data;
     } catch (error) {
       if (axios.isAxiosError(error) && error.response)
@@ -66,6 +68,7 @@ export const readerService = {
     try {
       const res = await api.get(
         `/reader/${book_id}/grid${qs ? `?${qs}` : ""}`,
+        { headers: { "Cache-Control": "no-cache" } },
       );
       return res.data;
     } catch (error) {
