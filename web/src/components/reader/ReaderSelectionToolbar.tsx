@@ -10,6 +10,7 @@ import {
   Loader2,
   Check,
   Quote,
+  Users,
 } from "lucide-react";
 import React, { useState, useEffect, useLayoutEffect } from "react";
 import {
@@ -27,7 +28,7 @@ type ReaderSelectionToolbarProps = {
   onReadSelection: () => void;
   onReadFromHere: () => void;
   onCopyText?: () => void;
-  onHighlight?: (color: string, note?: string) => void;
+  onHighlight?: (color: string, note?: string, isShared?: boolean) => void;
   onOpenQuoteCard?: (text?: string, imageUrl?: string) => void;
 };
 
@@ -94,6 +95,7 @@ export const ReaderSelectionToolbar: React.FC<ReaderSelectionToolbarProps> = ({
   onOpenQuoteCard,
 }) => {
   const [note, setNote] = useState("");
+  const [isShared, setIsShared] = useState(false);
   const [showTranslate, setShowTranslate] = useState(false);
   const [translatedText, setTranslatedText] = useState("");
   const [translating, setTranslating] = useState(false);
@@ -134,7 +136,7 @@ export const ReaderSelectionToolbar: React.FC<ReaderSelectionToolbarProps> = ({
   }, [toolbarPos.top, showTranslate, translatedText, translating, selectedText]);
 
   const handleColorClick = (color: string) => {
-    onHighlight?.(color, note);
+    onHighlight?.(color, note, isShared ? true : undefined);
   };
 
   const handleTranslate = async (lang = targetLang) => {
@@ -483,6 +485,24 @@ export const ReaderSelectionToolbar: React.FC<ReaderSelectionToolbarProps> = ({
               className="reader-input w-full rounded-xl border border-(--reader-ui-border) bg-(--reader-ui-soft) pl-8 pr-2.5 py-1.5 text-xs text-(--reader-ui-text) placeholder:text-(--reader-ui-muted)/70 focus:border-(--reader-ui-accent) focus:outline-hidden transition-colors resize-none leading-relaxed"
             />
           </div>
+          <label
+            data-reader-toolbar="true"
+            className="mt-1.5 flex items-center gap-1.5 text-[11px] text-(--reader-ui-muted) hover:text-(--reader-ui-text) cursor-pointer select-none"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input
+              type="checkbox"
+              data-reader-toolbar="true"
+              className="checkbox checkbox-xs checkbox-primary"
+              checked={isShared}
+              onChange={(e) => setIsShared(e.target.checked)}
+            />
+            <Users className="h-3 w-3 shrink-0" />
+            <span>
+              {t("reader.share_highlight_club", "Share with Book Club")}
+            </span>
+          </label>
         </div>
       )}
     </div>

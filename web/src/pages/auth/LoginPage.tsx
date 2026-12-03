@@ -158,7 +158,7 @@ export function LoginPage() {
                     {settings.oauth.providers
                       .filter((p) => p.enabled)
                       .map((p) => {
-                        let href = `${API_BASE}/auth/oauth2/${p.id}/login?redirect=${encodeURIComponent(window.location.origin)}`;
+                        let href = `${API_BASE}/auth/oauth2/${p.id}/login?redirect=${encodeURIComponent("/")}`;
 
                         let icon = null;
                         if (p.id === "google") {

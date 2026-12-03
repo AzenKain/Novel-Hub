@@ -1,7 +1,9 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from "axios";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { APP_BASE_PATH, stripBasePath, withBasePath } from "./basePath";
 
-export const API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
+export const API_BASE =
+  import.meta.env.VITE_API_BASE_URL || withBasePath("/api/v1");
 export const API_ROOT = API_BASE.replace(/\/api\/v1\/?$/, "");
 
 export function getMediaUrl(
@@ -16,8 +18,17 @@ export function getMediaUrl(
     return `${API_BASE}/reader/proxy-cover?url=${encodeURIComponent(path)}${suffix}`;
   }
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
-  const finalPath = cleanPath.replace(/^\/data\//, "/");
-  let url = `${API_ROOT}${finalPath}`;
+  const strippedData = cleanPath.replace(/^\/data\//, "/");
+  let url: string;
+  if (
+    APP_BASE_PATH &&
+    (strippedData === APP_BASE_PATH ||
+      strippedData.startsWith(`${APP_BASE_PATH}/`))
+  ) {
+    url = strippedData;
+  } else {
+    url = `${API_ROOT}${strippedData}`;
+  }
   if (updatedAt) {
     const timeVal =
       typeof updatedAt === "number" ? updatedAt : new Date(updatedAt).getTime();
@@ -109,7 +120,7 @@ function handleAuthFailure() {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent("auth:unauthorized"));
 
-  const currentPath = window.location.pathname;
+  const currentPath = stripBasePath(window.location.pathname);
   const guestAllowedPaths = [
     "/",
     "/search",
@@ -135,7 +146,7 @@ function handleAuthFailure() {
       currentPath !== "/"
         ? `?redirect=${encodeURIComponent(currentPath + window.location.search)}`
         : "";
-    window.location.href = `/login${redirectUrl}`;
+    window.location.href = `${withBasePath("/login")}${redirectUrl}`;
   }
 }
 

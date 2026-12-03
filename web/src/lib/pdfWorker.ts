@@ -1,5 +1,6 @@
 import * as pdfjsLib from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
+import { withBasePath } from "@/config/basePath";
 import type { PdfOutlineItem, RawPdfOutlineNode } from "@/types";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -9,6 +10,33 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 
 export { pdfjsLib };
 export type { PDFDocumentProxy };
+
+function pdfjsAssetDirUrl(subdir: string): string {
+  const rel = withBasePath(`/pdfjs/${subdir}/`);
+  if (
+    typeof window !== "undefined" &&
+    window.location?.origin &&
+    window.location.origin !== "null"
+  ) {
+    return `${window.location.origin}${rel}`;
+  }
+  return rel;
+}
+
+/**
+ * Returns local self-hosted PDF.js auxiliary asset URLs so WebAssembly image
+ * decoders (JBIG2, OpenJPEG/JPEG2000, qcms), CMaps, Standard 14 fonts, and
+ * ICC profiles work in both Vite dev and embedded production builds.
+ */
+export function getPdfAssetUrls() {
+  return {
+    wasmUrl: pdfjsAssetDirUrl("wasm"),
+    cMapUrl: pdfjsAssetDirUrl("cmaps"),
+    cMapPacked: true,
+    standardFontDataUrl: pdfjsAssetDirUrl("standard_fonts"),
+    iccUrl: pdfjsAssetDirUrl("iccs"),
+  };
+}
 
 async function resolveOutlinePageNumber(
   doc: PDFDocumentProxy,

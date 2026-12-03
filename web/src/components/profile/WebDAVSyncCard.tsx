@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Copy, Check, QrCode, HardDrive, FolderSync } from "lucide-react";
 import { toast } from "react-toastify";
 import { CustomQRCode } from "@/components/common/CustomQRCode";
+import { withBasePath } from "@/config/basePath";
 import { copyText } from "@/utils/clipboard";
 import { useAuthStore } from "@/stores";
 import { hasPermission } from "@/utils/permission";
@@ -18,7 +19,7 @@ export const WebDAVSyncCard: React.FC = () => {
   }
 
   const origin = window.location.origin;
-  const webdavUrl = `${origin}/webdav/`;
+  const webdavUrl = `${origin}${withBasePath("/webdav/")}`;
 
   const copyToClipboard = (url: string, label: string) => {
     copyText(url).then((success) => {

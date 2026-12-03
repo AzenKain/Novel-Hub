@@ -6,6 +6,7 @@ import { useAuthStore } from "@/stores";
 import { hasPermission } from "@/utils/permission";
 import {
   BookOpen,
+  BookPlus,
   Copy,
   Key,
   ListTodo,
@@ -95,6 +96,12 @@ export function AdminLayout() {
       path: "/admin/reviews",
       icon: MessageSquareText,
       permissions: ["book.review.delete"],
+    },
+    {
+      name: t("admin.requests", "Book Requests"),
+      path: "/admin/requests",
+      icon: BookPlus,
+      permissions: ["book_request.manage"],
     },
   ].filter((item) =>
     item.permissions.some((permission) => hasPermission(user, permission)),

@@ -9,6 +9,7 @@ import (
 	"novelhub/internal/dtos/response"
 	"novelhub/internal/models"
 	"novelhub/pkg/apperrors"
+	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/webdav"
@@ -81,9 +82,10 @@ func (s *webdavService) ResolvePath(ctx context.Context, relativePath string, cl
 
 	cleanPath := webdav.SanitizeWebDAVPath(relativePath)
 
-	basePrefix := "/webdav"
-	if strings.HasPrefix(relativePath, "/api/webdav") {
-		basePrefix = "/api/webdav"
+	strippedRel := config.StripBasePath(relativePath)
+	basePrefix := config.WithBasePath("/webdav")
+	if strings.HasPrefix(strippedRel, "/api/webdav") {
+		basePrefix = config.WithBasePath("/api/webdav")
 	}
 
 	if cleanPath == "/" || cleanPath == "" {

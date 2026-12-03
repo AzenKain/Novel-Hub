@@ -1,22 +1,29 @@
 -- name: CreateReadList :one
 INSERT INTO read_lists (
-    id, user_id, name, description
+    id, user_id, name, description, visibility, share_highlights
 ) VALUES (
-    ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?
 )
-RETURNING id, user_id, name, description, created_at, updated_at;
+RETURNING id, user_id, name, description, visibility, share_highlights, created_at, updated_at;
 
 -- name: GetUserReadListIDs :many
-SELECT id FROM read_lists
-WHERE user_id = sqlc.arg('user_id') AND
-    (created_at <= COALESCE(CAST(sqlc.narg('cursor_created_at') AS TEXT), '9999-12-31 23:59:59')
-     AND (sqlc.narg('cursor_created_at') IS NULL OR created_at < CAST(sqlc.narg('cursor_created_at') AS TEXT) OR id < sqlc.narg('cursor_id')))
-ORDER BY created_at DESC, id DESC
+SELECT rl.id FROM read_lists rl
+WHERE (
+    rl.user_id = sqlc.arg('user_id')
+    OR EXISTS (SELECT 1 FROM read_list_members rm WHERE rm.read_list_id = rl.id AND rm.user_id = sqlc.arg('user_id'))
+    OR (sqlc.arg('include_public') = 1 AND rl.visibility = 'public')
+) AND
+    (rl.created_at <= COALESCE(CAST(sqlc.narg('cursor_created_at') AS TEXT), '9999-12-31 23:59:59')
+     AND (sqlc.narg('cursor_created_at') IS NULL OR rl.created_at < CAST(sqlc.narg('cursor_created_at') AS TEXT) OR rl.id < sqlc.narg('cursor_id')))
+ORDER BY rl.created_at DESC, rl.id DESC
 LIMIT sqlc.arg('limit');
 
 -- name: GetReadListsByIDs :many
-SELECT id, user_id, name, description, created_at, updated_at
-FROM read_lists WHERE id IN (sqlc.slice('ids'));
+SELECT rl.id, rl.user_id, COALESCE(u.full_name, u.email, '') AS owner_name, rl.name, rl.description, rl.visibility, rl.share_highlights, rl.created_at, rl.updated_at,
+       (SELECT COUNT(*) FROM read_list_members rm WHERE rm.read_list_id = rl.id) AS member_count
+FROM read_lists rl
+LEFT JOIN users u ON u.id = rl.user_id
+WHERE rl.id IN (sqlc.slice('ids'));
 
 -- name: ReadListOwnedByUser :one
 SELECT EXISTS(
@@ -24,15 +31,43 @@ SELECT EXISTS(
     WHERE id = ? AND user_id = ?
 );
 
+-- name: GetReadListAccessRole :one
+SELECT COALESCE(
+    CASE
+        WHEN rl.user_id = sqlc.arg('user_id') THEN 'owner'
+        ELSE (SELECT rm.role FROM read_list_members rm WHERE rm.read_list_id = rl.id AND rm.user_id = sqlc.arg('user_id') LIMIT 1)
+    END,
+    CASE WHEN rl.visibility = 'public' THEN 'viewer' ELSE '' END
+) AS access_role
+FROM read_lists rl
+WHERE rl.id = sqlc.arg('read_list_id')
+LIMIT 1;
+
 -- name: UpdateReadList :one
 UPDATE read_lists
-SET name = ?, description = ?, updated_at = CURRENT_TIMESTAMP
+SET name = ?, description = ?, visibility = ?, share_highlights = ?, updated_at = CURRENT_TIMESTAMP
 WHERE id = ? AND user_id = ?
-RETURNING id, user_id, name, description, created_at, updated_at;
+RETURNING id, user_id, name, description, visibility, share_highlights, created_at, updated_at;
 
 -- name: DeleteReadList :exec
 DELETE FROM read_lists
 WHERE id = ? AND user_id = ?;
+
+-- name: UpsertReadListMember :exec
+INSERT INTO read_list_members (read_list_id, user_id, role)
+VALUES (?, ?, ?)
+ON CONFLICT(read_list_id, user_id) DO UPDATE SET role = excluded.role;
+
+-- name: RemoveReadListMember :exec
+DELETE FROM read_list_members
+WHERE read_list_id = ? AND user_id = ?;
+
+-- name: GetReadListMembers :many
+SELECT rm.read_list_id, rm.user_id, rm.role, rm.added_at, u.email, COALESCE(u.full_name, u.email) AS display_name, u.avatar_url
+FROM read_list_members rm
+JOIN users u ON u.id = rm.user_id
+WHERE rm.read_list_id = ? AND u.is_deleted = 0
+ORDER BY rm.added_at ASC;
 
 -- name: GetReadListBookIDs :many
 SELECT book_id FROM read_list_books

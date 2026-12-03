@@ -52,6 +52,7 @@ import {
   SeriesBooksSection,
   AudiobookChaptersCard,
   HighlightsExportCard,
+  ReadAlongCard,
 } from "@/components/book-detail";
 import {
   OfflineWarningModal,
@@ -1148,6 +1149,15 @@ export const BookDetailPage: React.FC = () => {
               />
             </div>
           )}
+
+          {/* Read-Along eBook + Audiobook Pairing Section */}
+          <div className="pt-2 border-t border-base-200 mt-2">
+            <ReadAlongCard
+              bookId={book.id!}
+              hasAudio={hasAudioFile}
+              ebookFileId={!hasAudioFile ? effectiveFileId || undefined : undefined}
+            />
+          </div>
 
           {allowReview && (
             <div className="pt-2 border-t border-base-200 mt-2">

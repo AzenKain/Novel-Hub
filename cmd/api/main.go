@@ -42,6 +42,9 @@ func gracefulShutdown(server *FiberServer, done chan bool) {
 	if server.Scheduler != nil {
 		server.Scheduler.Stop()
 	}
+	if server.InboxWatcher != nil {
+		server.InboxWatcher.Stop()
+	}
 	if server.JobQueue != nil {
 		queueCtx, queueCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer queueCancel()
@@ -97,6 +100,7 @@ func main() {
 
 	server := NewHTTPServer()
 	server.SetupServer(db, ramCache)
+	server.StartInboxWatcher()
 
 	host := config.GetConfigWithDefault("SERVER_HOST", "127.0.0.1")
 	port := config.GetConfigWithDefault("SERVER_PORT", "3434")

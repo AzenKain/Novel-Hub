@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Copy, Check, QrCode, BookOpen, Search } from "lucide-react";
 import { toast } from "react-toastify";
 import { CustomQRCode } from "@/components/common/CustomQRCode";
+import { withBasePath } from "@/config/basePath";
 import { copyText } from "@/utils/clipboard";
 
 export const OPDSSyncCard: React.FC = () => {
@@ -11,9 +12,9 @@ export const OPDSSyncCard: React.FC = () => {
   const [activeQrUrl, setActiveQrUrl] = useState<string | null>(null);
 
   const origin = window.location.origin;
-  const opdsV1Url = `${origin}/api/opds/v1`;
-  const opdsV2Url = `${origin}/api/opds/v2/catalog`;
-  const openSearchUrl = `${origin}/api/opds/v1/opensearch.xml`;
+  const opdsV1Url = `${origin}${withBasePath("/api/opds/v1")}`;
+  const opdsV2Url = `${origin}${withBasePath("/api/opds/v2/catalog")}`;
+  const openSearchUrl = `${origin}${withBasePath("/api/opds/v1/opensearch.xml")}`;
 
   const copyToClipboard = (url: string, label: string) => {
     copyText(url).then((success) => {

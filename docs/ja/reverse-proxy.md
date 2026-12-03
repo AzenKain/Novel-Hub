@@ -158,9 +158,7 @@ ports:
 
 ## 補足
 
-**サブパスでの配信**（`example.com/novelhub`）はサポートされていません。フロント
-エンドは絶対パスのアセットパスでビルドされています。代わりにサブドメインを使ってく
-ださい。
+**サブパスでの配信**（`example.com/novelhub`）は `.env` に `BASE_PATH=/novelhub` を設定することでサポートされています（変更後は NovelHub を再起動してください）。NovelHub 側で API・リーダー・OPDS/Kobo/WebDAV・Cookie のすべてを `BASE_PATH` 配下にマウントするため、リバースプロキシ側でプレフィックスを削除**しないで**ください（nginx では `proxy_pass http://127.0.0.1:3434;` の末尾パスなし、Caddy では `handle /novelhub*` 内に `reverse_proxy 127.0.0.1:3434`）。設定で `server.url` を指定する場合も `/novelhub` が二重付与されないよう自動正規化されます。
 
 **WebSocket** は使用していないため、アップグレード用のヘッダーは不要です。
 

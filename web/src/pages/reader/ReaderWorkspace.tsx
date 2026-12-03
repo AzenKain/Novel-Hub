@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
@@ -6,6 +6,7 @@ import { useShallow } from "zustand/react/shallow";
 import { NotFoundView } from "@/components/common";
 import {
   ReaderOverlays,
+  ReaderReadAlongBar,
   ReaderSidebar,
   ReaderStage,
   ReaderTopBar,
@@ -45,6 +46,9 @@ const ReaderWorkspaceInner = () => {
   const file_id = searchParams.get("file_id") || undefined;
   const readListId = searchParams.get("readlist") || undefined;
   const startOver = searchParams.get("start_over") === "true";
+  const initialReadAlong = searchParams.get("read_along") === "1";
+  const initialTimeParam = searchParams.get("t");
+  const initialChapterIndexParam = searchParams.get("chapter_index");
 
   const { t } = useTranslation();
   const [searchOpen, setSearchOpen] = useState(false);
@@ -83,6 +87,7 @@ const ReaderWorkspaceInner = () => {
       color: string,
       cfi_range?: string,
       note?: string,
+      is_shared?: boolean,
     ) => Promise<unknown>
   >(async () => null);
 
@@ -551,9 +556,36 @@ const ReaderWorkspaceInner = () => {
     return <NotFoundView type="book" onGoBack={handleReaderBack} />;
   }
 
-  const audioInitialTime = pendingFragmentRef.current?.startsWith("audio:")
-    ? parseFloat(pendingFragmentRef.current.slice(6))
-    : 0;
+  const parsedInitialTime =
+    initialTimeParam !== null ? parseFloat(initialTimeParam) : NaN;
+  const audioInitialTime = Number.isFinite(parsedInitialTime)
+    ? parsedInitialTime
+    : pendingFragmentRef.current?.startsWith("audio:")
+      ? parseFloat(pendingFragmentRef.current.slice(6))
+      : 0;
+  const lastAudioTimeRef = useRef<number>(audioInitialTime);
+  const appliedInitialChapterRef = useRef(false);
+
+  useEffect(() => {
+    if (
+      appliedInitialChapterRef.current ||
+      initialChapterIndexParam === null ||
+      reader.chapters.length === 0
+    ) {
+      return;
+    }
+    const idx = parseInt(initialChapterIndexParam, 10);
+    if (!Number.isFinite(idx) || idx < 0) return;
+    const match =
+      reader.chapters.find((c) => c.chapter_index === idx) ||
+      reader.chapters[Math.min(idx, reader.chapters.length - 1)];
+    if (match && match.id !== reader.currentChapter?.id) {
+      appliedInitialChapterRef.current = true;
+      void session.loadChapter(match);
+    } else {
+      appliedInitialChapterRef.current = true;
+    }
+  }, [initialChapterIndexParam, reader.chapters, reader.currentChapter?.id, session.loadChapter]);
   const selectedText =
     savedSelectionRef.current?.selectedText ||
     (selection.selectionRange
@@ -714,7 +746,7 @@ const ReaderWorkspaceInner = () => {
             },
             allowHighlights: allowHighlights && currentChapterExists,
             highlights: highlightsState.highlights,
-            onCreatePdfHighlight: (text, pageNumber, color, note) =>
+            onCreatePdfHighlight: (text, pageNumber, color, note, isShared) =>
               void highlightsState.addHighlight(
                 text,
                 pageNumber,
@@ -722,6 +754,7 @@ const ReaderWorkspaceInner = () => {
                 color,
                 `pdf:page=${pageNumber}`,
                 note,
+                isShared,
               ),
             onOpenQuoteCard: (text) => handleOpenQuoteCard(text),
             ttsSupported: tts.isSupported && allowTTS,
@@ -745,7 +778,10 @@ const ReaderWorkspaceInner = () => {
             onRegisterAudioDeleteBookmark: (fn) => {
               bookmarks.audioDeleteBookmarkRef.current = fn;
             },
-            onAudioTimeUpdate: sync.handleAudioTimeUpdate,
+            onAudioTimeUpdate: (sec) => {
+              lastAudioTimeRef.current = sec;
+              sync.handleAudioTimeUpdate(sec);
+            },
             etaMinutes: readerETA?.eta_minutes,
           }}
           nextInReadList={nextInReadList}
@@ -770,8 +806,8 @@ const ReaderWorkspaceInner = () => {
         highlights={allowHighlights ? highlightsState.highlights : undefined}
         onUpdateHighlight={
           allowHighlights
-            ? (id, color, note) =>
-                void highlightsState.updateHighlight(id, color, note)
+            ? (id, color, note, isShared) =>
+                void highlightsState.updateHighlight(id, color, note, isShared)
             : undefined
         }
         onDeleteHighlight={
@@ -834,6 +870,28 @@ const ReaderWorkspaceInner = () => {
         onCloseSearch={closeSearch}
         onSelectSearchResult={handleSearchResultSelect}
       />
+
+      {book_id && (
+        <ReaderReadAlongBar
+          bookId={book_id}
+          fileId={activeFile?.id || file_id}
+          chapterId={reader.currentChapter?.id}
+          chapterIndex={Math.max(0, currentChapterIndex)}
+          totalChapters={reader.chapters.length}
+          isAudioMode={isAudio}
+          audioChapters={audiobookChapters ?? undefined}
+          currentAudioTimeSec={lastAudioTimeRef.current}
+          hasSmilCapable={!isAudio && !isPdf && !isComicFormat && !isPresentation && !isSpreadsheet}
+          htmlContent={reader.htmlContent}
+          contentRef={contentRef}
+          columnsRef={columnsRef}
+          initialOpen={initialReadAlong}
+          onSelectChapterIndex={(idx) => {
+            const target = reader.chapters[idx];
+            if (target) void session.loadChapter(target);
+          }}
+        />
+      )}
     </div>
   );
 };

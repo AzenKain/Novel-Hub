@@ -1,5 +1,6 @@
 import { DeleteConfirmModal } from "@/components/admin/books/DeleteConfirmModal";
 import { TopNav } from "@/components/common/TopNav";
+import { ClubSharingModal } from "@/components/library/ClubSharingModal";
 import { ReadListBooksPanel } from "@/components/library/ReadListBooksPanel";
 import { ReadListImportReport } from "@/components/library/ReadListImportReport";
 import {
@@ -10,11 +11,21 @@ import {
   useReadListsQuery,
   useRemoveReadListBookMutation,
   useReorderReadListMutation,
+  useUpdateReadListMutation,
 } from "@/hooks";
 import { useAuthStore, useDownloadManagerStore } from "@/stores";
 import type { ImportCBLResult, ReadList } from "@/types";
 import { hasPermission } from "@/utils/permission";
-import { ArrowLeft, ListOrdered, Plus, Trash2, Upload, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Globe,
+  ListOrdered,
+  Plus,
+  Settings2,
+  Trash2,
+  Upload,
+  Users,
+} from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router-dom";
@@ -28,8 +39,8 @@ export const ReadListPage: React.FC = () => {
   const allowDownload = hasPermission(user, "book.download");
 
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [newName, setNewName] = useState("");
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [editingClubList, setEditingClubList] = useState<ReadList | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ReadList | null>(null);
   const [importResult, setImportResult] = useState<ImportCBLResult | null>(
     null,
@@ -46,6 +57,7 @@ export const ReadListPage: React.FC = () => {
   const books = booksQuery.data || [];
 
   const createMutation = useCreateReadListMutation();
+  const updateMutation = useUpdateReadListMutation();
   const deleteMutation = useDeleteReadListMutation();
   const removeBookMutation = useRemoveReadListBookMutation();
   const reorderMutation = useReorderReadListMutation();
@@ -58,16 +70,32 @@ export const ReadListPage: React.FC = () => {
     if (!activeId && lists.length > 0) setActiveId(lists[0].id);
   }, [activeId, lists]);
 
-  const handleCreate = () => {
-    const name = newName.trim();
-    if (!name) return;
-    createMutation.mutate(
-      { name },
+  const handleCreateClub = (payload: {
+    name: string;
+    description: string;
+    visibility: "private" | "shared" | "public";
+    share_highlights: boolean;
+  }) => {
+    createMutation.mutate(payload, {
+      onSuccess: (created) => {
+        if (created) setActiveId(created.id);
+        setIsCreateOpen(false);
+      },
+    });
+  };
+
+  const handleUpdateClub = (payload: {
+    name: string;
+    description: string;
+    visibility: "private" | "shared" | "public";
+    share_highlights: boolean;
+  }) => {
+    if (!editingClubList) return;
+    updateMutation.mutate(
+      { id: editingClubList.id, ...payload },
       {
-        onSuccess: (created) => {
-          if (created) setActiveId(created.id);
-          setNewName("");
-          setIsCreateOpen(false);
+        onSuccess: () => {
+          setEditingClubList(null);
         },
       },
     );
@@ -147,7 +175,7 @@ export const ReadListPage: React.FC = () => {
             </h1>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               ref={fileInputRef}
               type="file"
@@ -209,30 +237,45 @@ export const ReadListPage: React.FC = () => {
                             className={`h-4 w-4 shrink-0 ${isActive ? "text-primary-content" : "text-primary"}`}
                           />
                           <div className="min-w-0 flex-1">
-                            <p className="truncate font-bold">{list.name}</p>
+                            <div className="flex items-center gap-1.5">
+                              <p className="truncate font-bold">{list.name}</p>
+                              {list.visibility === "public" && (
+                                <Globe className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                              )}
+                              {list.visibility === "shared" && (
+                                <Users className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                              )}
+                            </div>
                             <p
                               className={`text-xs ${isActive ? "text-primary-content/80" : "text-base-content/50"}`}
                             >
                               {list.book_count || 0}{" "}
                               {t("library.readlist_books", "books")}
+                              {list.owner_name &&
+                                list.access_role &&
+                                list.access_role !== "owner" && (
+                                  <> · {list.owner_name}</>
+                                )}
                             </p>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          className={`btn btn-ghost btn-xs btn-square opacity-0 transition-opacity group-hover:opacity-100 ${
-                            isActive
-                              ? "hover:bg-primary-focus text-primary-content"
-                              : "text-error hover:bg-error/20"
-                          }`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setDeleteTarget(list);
-                          }}
-                          title={t("common.delete", "Delete")}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {(!list.access_role || list.access_role === "owner") && (
+                          <button
+                            type="button"
+                            className={`btn btn-ghost btn-xs btn-square opacity-70 lg:opacity-0 transition-opacity lg:group-hover:opacity-100 focus:opacity-100 ${
+                              isActive
+                                ? "hover:bg-primary-focus text-primary-content"
+                                : "text-error hover:bg-error/20"
+                            }`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeleteTarget(list);
+                            }}
+                            title={t("common.delete", "Delete")}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </li>
                   );
@@ -258,20 +301,56 @@ export const ReadListPage: React.FC = () => {
           <section className="flex flex-col gap-4">
             {active ? (
               <div className="flex flex-col gap-4">
-                <div className="rounded-2xl border border-base-200 bg-base-100 p-5 shadow-2xs">
-                  <h2 className="text-xl font-black text-base-content">
-                    {active.name}
-                  </h2>
-                  {active.description && (
-                    <p className="mt-1 text-sm text-base-content/60">
-                      {active.description}
-                    </p>
-                  )}
+                <div className="rounded-2xl border border-base-200 bg-base-100 p-5 shadow-2xs flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-xl font-black text-base-content">
+                        {active.name}
+                      </h2>
+                      {active.visibility === "public" && (
+                        <span className="badge badge-success badge-sm gap-1">
+                          <Globe className="h-3 w-3" />
+                          {t("library.visibility_public_short", "Public")}
+                        </span>
+                      )}
+                      {active.visibility === "shared" && (
+                        <span className="badge badge-primary badge-sm gap-1">
+                          <Users className="h-3 w-3" />
+                          {t("library.visibility_shared_short", "Club")}
+                        </span>
+                      )}
+                    </div>
+                    {active.description && (
+                      <p className="mt-1 text-sm text-base-content/60">
+                        {active.description}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm gap-1.5 rounded-xl shrink-0"
+                    onClick={() => setEditingClubList(active)}
+                  >
+                    {active.visibility === "shared" ||
+                    active.visibility === "public" ? (
+                      <Users className="h-4 w-4 text-primary" />
+                    ) : (
+                      <Settings2 className="h-4 w-4" />
+                    )}
+                    <span>
+                      {t("library.edit_or_share", "Edit & Share")}
+                    </span>
+                  </button>
                 </div>
                 <ReadListBooksPanel
                   books={books}
                   isLoading={booksQuery.isLoading}
                   isReordering={reorderMutation.isPending}
+                  readOnly={
+                    Boolean(active.access_role) &&
+                    active.access_role !== "owner" &&
+                    active.access_role !== "editor"
+                  }
                   onReorder={(bookIds) =>
                     reorderMutation.mutate({ id: active.id, bookIds })
                   }
@@ -302,63 +381,31 @@ export const ReadListPage: React.FC = () => {
         </div>
       </div>
 
-      <dialog className={`modal ${isCreateOpen ? "modal-open" : ""}`}>
-        <div className="modal-box max-w-md max-h-[80dvh] sm:max-h-[85vh] p-0 overflow-hidden flex flex-col">
-          {/* Fixed Header */}
-          <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-base-200 flex items-center justify-between gap-3 shrink-0 bg-base-100">
-            <h3 className="text-lg font-bold truncate">
-              {t("library.readlist_new", "New read list")}
-            </h3>
-            <button
-              type="button"
-              onClick={() => setIsCreateOpen(false)}
-              className="btn btn-ghost btn-circle btn-sm -mr-1.5 text-base-content/70 hover:text-base-content shrink-0"
-              aria-label={t("common.close", "Close")}
-            >
-              <X className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.5]" />
-            </button>
-          </div>
+      <ClubSharingModal
+        isOpen={isCreateOpen}
+        onClose={() => setIsCreateOpen(false)}
+        kind="read_list"
+        initialName=""
+        accessRole="owner"
+        isSubmitting={createMutation.isPending}
+        onSaveSettings={handleCreateClub}
+      />
 
-          {/* Scrollable Body */}
-          <div className="p-4 sm:p-6 overflow-y-auto flex-1 min-h-0 space-y-4">
-            <input
-              type="text"
-              className="input input-bordered w-full"
-              placeholder={t(
-                "library.readlist_name_placeholder",
-                "e.g. Civil War reading order",
-              )}
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && handleCreate()}
-              autoFocus
-            />
-            <div className="modal-action border-t border-base-200 pt-4 mt-6">
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => setIsCreateOpen(false)}
-              >
-                {t("common.cancel", "Cancel")}
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={!newName.trim() || createMutation.isPending}
-                onClick={handleCreate}
-              >
-                {createMutation.isPending && (
-                  <span className="loading loading-spinner loading-xs"></span>
-                )}
-                {t("common.create", "Create")}
-              </button>
-            </div>
-          </div>
-        </div>
-        <form method="dialog" className="modal-backdrop" onClick={() => setIsCreateOpen(false)}>
-          <button type="button">{t("common.close", "Close")}</button>
-        </form>
-      </dialog>
+      {editingClubList && (
+        <ClubSharingModal
+          isOpen={true}
+          onClose={() => setEditingClubList(null)}
+          kind="read_list"
+          itemId={editingClubList.id}
+          initialName={editingClubList.name}
+          initialDescription={editingClubList.description}
+          initialVisibility={editingClubList.visibility || "private"}
+          initialShareHighlights={editingClubList.share_highlights}
+          accessRole={editingClubList.access_role || "owner"}
+          isSubmitting={updateMutation.isPending}
+          onSaveSettings={handleUpdateClub}
+        />
+      )}
 
       <DeleteConfirmModal
         open={!!deleteTarget}

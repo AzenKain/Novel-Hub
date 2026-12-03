@@ -8,6 +8,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"novelhub/pkg/config"
 )
 
 // WebDAVNode represents a collection (folder) or a resource (file) in WebDAV.
@@ -149,6 +151,7 @@ func SanitizeWebDAVPath(rawPath string) string {
 	if unescaped, err := url.PathUnescape(rawPath); err == nil {
 		rawPath = unescaped
 	}
+	rawPath = config.StripBasePath(rawPath)
 	rawPath = strings.TrimPrefix(rawPath, "/api/webdav")
 	rawPath = strings.TrimPrefix(rawPath, "api/webdav")
 	rawPath = strings.TrimPrefix(rawPath, "/webdav")

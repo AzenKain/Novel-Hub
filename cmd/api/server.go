@@ -63,10 +63,32 @@ import (
 var embeddedDist embed.FS
 
 type FiberServer struct {
-	App       *fiber.App
-	JobQueue  *worker.Queue
-	Scheduler interface{ Stop() }
-	Restart   chan struct{}
+	App          *fiber.App
+	JobQueue     *worker.Queue
+	Scheduler    interface{ Stop() }
+	InboxWatcher interface{ Stop() }
+	Restart      chan struct{}
+	inboxSvc     services.LibraryService
+	inboxParsers ebookparse.Registry
+	inboxDir     string
+}
+
+// StartInboxWatcher starts the fsnotify-based real-time inbox importer if
+// enabled (default true) and an inbox path was configured during SetupServer.
+func (s *FiberServer) StartInboxWatcher() {
+	if s == nil || s.inboxSvc == nil || s.inboxDir == "" {
+		return
+	}
+	if !config.GetBoolConfigWithDefault("INBOX_WATCHER_ENABLED", true) {
+		return
+	}
+	w, err := services.NewInboxWatcher(s.inboxSvc, s.inboxParsers, s.inboxDir)
+	if err != nil {
+		log.Warn().Err(err).Str("inbox", s.inboxDir).Msg("failed to start real-time inbox watcher")
+		return
+	}
+	w.Start()
+	s.InboxWatcher = w
 }
 
 func parseTrustProxy(raw string) (bool, fiber.TrustProxyConfig) {
@@ -224,8 +246,12 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	}
 	bookService := services.NewBookService(bookRepo, featureRepo, libraryRepo, bookFileRepo, parserRegistry, txManager, settingsService, permissionCache, jobQueue, assetCache)
 	libraryService := services.NewLibraryService(libraryRepo, bookRepo, bookFileRepo, parserRegistry, permissionCache, settingsService, jobQueue)
+	s.inboxSvc = libraryService
+	s.inboxParsers = parserRegistry
 	featureService := services.NewFeatureService(featureRepo, bookRepo, settingsService, permissionCache, txManager)
+	featureService.SetUserRepository(userRepo)
 	readListService := services.NewReadListService(readListRepo, bookRepo, bookService, txManager)
+	readListService.SetUserRepository(userRepo)
 	highlightService := services.NewHighlightService(highlightRepo, bookRepo, permissionCache)
 	metadataService := services.NewMetadataService(bookRepo, libraryService)
 	jobService := services.NewJobService(jobRepo, jobQueue)
@@ -239,6 +265,9 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	magicCodeRepo := repositories.NewMagicCodeRepository(db, ramCache)
 	maintenanceService := services.NewMaintenanceService(bookRepo, bookFileRepo, magicCodeRepo, parserRegistry, txManager)
 	dataDir := config.GetConfigWithDefault("DATA_DIR", "./data")
+	if inboxRoot, err := localfs.SafeJoin(dataDir, "inbox"); err == nil {
+		s.inboxDir = inboxRoot
+	}
 	logService := services.NewSystemLogService(filepath.Join(dataDir, "logs"))
 	backupService := services.NewBackupService(db, dataDir, config.GetBoolConfigWithDefault("RESTORE_AUTO_RESTART", false), func() {
 		select {
@@ -262,6 +291,13 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	audiobookService := services.NewAudiobookService(audiobookRepo, bookRepo, bookFileRepo, jobQueue)
 	podcastRepo := repositories.NewPodcastRepository(db, ramCache)
 	podcastService := services.NewPodcastService(podcastRepo, bookRepo, bookFileRepo, libraryRepo, jobQueue, txManager)
+	bookRequestRepo := repositories.NewBookRequestRepository(db, ramCache)
+	bookRequestService := services.NewBookRequestService(bookRequestRepo, bookRepo, userRepo, settingsService, jobQueue)
+	bookRequestService.SetWebhookService(webhookService)
+	bookRequestController := controllers.NewBookRequestController(bookRequestService, permissionCache)
+	readAlongRepo := repositories.NewReadAlongRepository(db, ramCache)
+	readAlongService := services.NewReadAlongService(readAlongRepo, bookRepo, bookService)
+	readAlongController := controllers.NewReadAlongController(readAlongService, permissionCache)
 
 	authController := controllers.NewAuthController(authService)
 	oauthController := controllers.NewOAuthController(authService, settingsService)
@@ -308,6 +344,10 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 
 	jobQueue.RegisterHandler("send_otp_email", func(ctx context.Context, jobID string, payload string) error {
 		return authService.ExecuteSendOTPJob(ctx, payload)
+	})
+
+	jobQueue.RegisterHandler("send_book_request_email", func(ctx context.Context, jobID string, payload string) error {
+		return bookRequestService.ExecuteSendRequestEmailJob(ctx, payload)
 	})
 
 	jobQueue.RegisterHandler("extract_metadata", func(ctx context.Context, jobID string, payload string) error {
@@ -418,8 +458,14 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	jobQueue.Start()
 	jobScheduleService.Start()
 
-	s.App.Use("/public", static.New(publicDir))
-	s.App.Get("/storage/books/:bookID/:filename", middlewares.OptionalJwtAccess(userRepo), func(c fiber.Ctx) error {
+	basePath := config.GetBasePath()
+	var rootRouter fiber.Router = s.App
+	if basePath != "" {
+		rootRouter = s.App.Group(basePath)
+	}
+
+	rootRouter.Use("/public", static.New(publicDir))
+	rootRouter.Get("/storage/books/:bookID/:filename", middlewares.OptionalJwtAccess(userRepo), func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		book, err := bookService.GetBook(ctx, c.Params("bookID"))
@@ -445,7 +491,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	})
 
 	proxyAuthMiddleware := middlewares.ProxyAuth(settingsService, authService, userRepo, roleRepo, txManager)
-	api := s.App.Group("/api", middlewares.RequestBodyLimit(settingsService), proxyAuthMiddleware)
+	api := rootRouter.Group("/api", middlewares.RequestBodyLimit(settingsService), proxyAuthMiddleware)
 	v1 := api.Group("/v1")
 
 	v1.Get("/health", func(c fiber.Ctx) error {
@@ -461,6 +507,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	routes.MagicCodeRoutes(v1, magicCodeController, userRepo, settingsService)
 	routes.AgeRatingRoutes(v1, ageRatingController, userRepo, bookRepo, permissionCache)
 	routes.AudiobookRoutes(v1, audiobookController, userRepo, bookRepo, permissionCache)
+	routes.ReadAlongRoutes(v1, readAlongController, userRepo, bookRepo, permissionCache)
 	routes.PodcastRoutes(v1, podcastController, userRepo, podcastRepo, permissionCache)
 	routes.UserRoutes(v1, userController, userRepo, permissionCache)
 	routes.RoleRoutes(v1, roleController, userRepo, permissionCache)
@@ -476,6 +523,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	routes.AuditRoutes(v1, auditController, userRepo, permissionCache)
 	routes.TOTPRoutes(v1, totpController, userRepo, settingsService)
 	routes.WebhookRoutes(v1, webhookController, userRepo, permissionCache)
+	routes.BookRequestRoutes(v1, bookRequestController, userRepo, permissionCache)
 	routes.SetupUploadRoutes(v1, uploadController, userRepo, permissionCache)
 	routes.DeviceRoutes(v1, deviceController, userRepo, bookRepo, permissionCache)
 	routes.CustomizationRoutes(v1, customizationController, userRepo, permissionCache)
@@ -484,7 +532,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	opdsService := services.NewOPDSService(bookService, metadataService, settingsService, permissionCache)
 	opdsController := controllers.NewOPDSController(opdsService, settingsService)
 	routes.OPDSRoutes(api, opdsController, authService, settingsService, userRepo)
-	routes.OPDSRoutes(s.App, opdsController, authService, settingsService, userRepo)
+	routes.OPDSRoutes(rootRouter, opdsController, authService, settingsService, userRepo)
 
 	vbookFS, _ := fs.Sub(embeddedDist, "dist/vbook")
 	vbookService := services.NewVBookService(bookRepo, bookRepo, audiobookRepo, bookService, vbookFS, ramCache)
@@ -495,13 +543,13 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	koboService := services.NewKoboService(bookRepo, bookFileRepo, koboRepo, readListRepo, bookService, featureService, permissionCache, ramCache)
 	koboAuthService := services.NewKoboAuthService(koboRepo)
 	koboController := controllers.NewKoboController(koboService, koboAuthService, settingsService)
-	routes.KoboRoutes(s.App, koboController, koboRepo, userRepo, permissionCache, settingsService)
+	routes.KoboRoutes(rootRouter, koboController, koboRepo, userRepo, permissionCache, settingsService)
 	routes.KoboSetupRoutes(v1, koboController, userRepo, permissionCache)
 
 	komgaRepo := repositories.NewKomgaRepository(db, ramCache)
 	komgaService := services.NewKomgaService(komgaRepo, bookRepo, bookFileRepo, readListRepo, userRepo, bookService, libraryService, featureService, permissionCache, ramCache)
 	komgaController := controllers.NewKomgaController(komgaService)
-	routes.KomgaRoutes(s.App, komgaController, authService, settingsService)
+	routes.KomgaRoutes(rootRouter, komgaController, authService, settingsService)
 
 	kosyncRepo := repositories.NewKosyncRepository(db, ramCache)
 	syncService := services.NewSyncService(featureService, bookService, bookRepo, kosyncRepo, userRepo, permissionCache)
@@ -523,13 +571,13 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 
 	webdavService := services.NewWebDAVService(libraryService, bookService, permissionCache, settingsService)
 	webdavController := controllers.NewWebDAVController(webdavService)
-	routes.WebDAVRoutes(s.App, webdavController, authService, settingsService, permissionCache, userRepo)
+	routes.WebDAVRoutes(rootRouter, webdavController, authService, settingsService, permissionCache, userRepo)
 
 	calibreServerService := services.NewCalibreServerService(bookRepo, bookFileRepo, bookService, metadataService, libraryService, booksDir)
 	calibreServerController := controllers.NewCalibreServerController(calibreServerService)
-	routes.CalibreServerRoutes(s.App, calibreServerController, authService, settingsService, userRepo)
+	routes.CalibreServerRoutes(rootRouter, calibreServerController, authService, settingsService, userRepo)
 
-	serveEmbeddedFrontend(s.App, bookService, settingsService)
+	serveEmbeddedFrontend(s.App, rootRouter, basePath, bookService, settingsService)
 	routes.NotFoundRoute(s.App)
 }
 
@@ -683,7 +731,38 @@ func injectMetaTags(htmlDoc string, tags metaTags) string {
 	return htmlDoc
 }
 
-func serveEmbeddedFrontend(app *fiber.App, bookService services.BookService, settingsService services.SettingsService) {
+var (
+	rootAssetDoubleQuoteRegex = regexp.MustCompile(`(?i)(\b(?:href|src)\s*=\s*")(/[^"]*)(")`)
+	rootAssetSingleQuoteRegex = regexp.MustCompile(`(?i)(\b(?:href|src)\s*=\s*')(/[^']*)(')`)
+)
+
+func applyRuntimeBasePathToHTML(htmlDoc, basePath string) string {
+	encoded, _ := jsonx.MarshalString(basePath)
+	scriptTag := `<script>window.__NOVELHUB_BASE_PATH__=` + encoded + `;</script>`
+	htmlDoc = strings.Replace(htmlDoc, "</head>", "    "+scriptTag+"\n  </head>", 1)
+
+	if basePath == "" {
+		return htmlDoc
+	}
+
+	rewrite := func(re *regexp.Regexp, doc string) string {
+		return re.ReplaceAllStringFunc(doc, func(match string) string {
+			sub := re.FindStringSubmatch(match)
+			if len(sub) != 4 {
+				return match
+			}
+			prefix, val, quote := sub[1], sub[2], sub[3]
+			if strings.HasPrefix(val, "//") || val == basePath || strings.HasPrefix(val, basePath+"/") {
+				return match
+			}
+			return prefix + basePath + val + quote
+		})
+	}
+	htmlDoc = rewrite(rootAssetDoubleQuoteRegex, htmlDoc)
+	return rewrite(rootAssetSingleQuoteRegex, htmlDoc)
+}
+
+func serveEmbeddedFrontend(app *fiber.App, baseRouter fiber.Router, basePath string, bookService services.BookService, settingsService services.SettingsService) {
 	dist, err := fs.Sub(embeddedDist, "dist")
 	if err != nil {
 		return
@@ -723,7 +802,7 @@ func serveEmbeddedFrontend(app *fiber.App, bookService services.BookService, set
 		}
 		origin := resolveOrigin(c, serverURLSetting)
 
-		path := c.Path()
+		path := config.StripBasePath(c.Path())
 		var (
 			pageTitle       = siteTitle
 			metaDescription = siteDescription
@@ -747,7 +826,7 @@ func serveEmbeddedFrontend(app *fiber.App, bookService services.BookService, set
 			if strings.HasPrefix(logoURL, "http://") || strings.HasPrefix(logoURL, "https://") {
 				ogImage = logoURL
 			} else if origin != "" {
-				ogImage = origin + "/" + strings.TrimPrefix(logoURL, "/")
+				ogImage = origin + config.WithBasePath("/"+strings.TrimPrefix(logoURL, "/"))
 			}
 			ext := strings.ToLower(filepath.Ext(ogImage))
 			switch ext {
@@ -762,10 +841,11 @@ func serveEmbeddedFrontend(app *fiber.App, bookService services.BookService, set
 			}
 		}
 		if ogImage == "" {
+			pwaIconPath := config.WithBasePath("/pwa-512x512.png")
 			if origin != "" {
-				ogImage = origin + "/pwa-512x512.png"
+				ogImage = origin + pwaIconPath
 			} else {
-				ogImage = "/pwa-512x512.png"
+				ogImage = pwaIconPath
 			}
 			ogImageType = "image/png"
 		}
@@ -886,7 +966,7 @@ func serveEmbeddedFrontend(app *fiber.App, bookService services.BookService, set
 					if strings.HasPrefix(cover, "http://") || strings.HasPrefix(cover, "https://") {
 						ogImage = cover
 					} else if origin != "" {
-						ogImage = origin + "/" + strings.TrimPrefix(cover, "/")
+						ogImage = origin + config.WithBasePath("/"+strings.TrimPrefix(cover, "/"))
 					}
 					ext := strings.ToLower(filepath.Ext(ogImage))
 					switch ext {
@@ -919,6 +999,7 @@ func serveEmbeddedFrontend(app *fiber.App, bookService services.BookService, set
 			ReleaseDate: releaseDate,
 			Tags:        bookTags,
 		})
+		htmlDoc = applyRuntimeBasePathToHTML(htmlDoc, basePath)
 
 		c.Set(fiber.HeaderContentType, fiber.MIMETextHTMLCharsetUTF8)
 		c.Set(fiber.HeaderCacheControl, "no-cache, no-store, must-revalidate")
@@ -927,17 +1008,49 @@ func serveEmbeddedFrontend(app *fiber.App, bookService services.BookService, set
 		return c.Status(fiber.StatusOK).SendString(htmlDoc)
 	}
 
-	app.Get("/", serveIndex)
-	app.Get("/index.html", serveIndex)
+	if basePath != "" {
+		app.Get(basePath, serveIndex)
+	}
+	baseRouter.Get("/", serveIndex)
+	baseRouter.Get("/index.html", serveIndex)
 
-	app.Use(static.New("", static.Config{
+	baseRouter.Get("/manifest.webmanifest", func(c fiber.Ctx) error {
+		rawManifest, merr := fs.ReadFile(dist, "manifest.webmanifest")
+		if merr != nil {
+			return fiber.ErrNotFound
+		}
+		if basePath != "" {
+			var doc map[string]any
+			if uerr := jsonx.Unmarshal(rawManifest, &doc); uerr == nil {
+				doc["start_url"] = basePath + "/"
+				doc["scope"] = basePath + "/"
+				if icons, ok := doc["icons"].([]any); ok {
+					for _, rawIcon := range icons {
+						if iconMap, ok := rawIcon.(map[string]any); ok {
+							if src, ok := iconMap["src"].(string); ok && strings.HasPrefix(src, "/") && !strings.HasPrefix(src, basePath+"/") {
+								iconMap["src"] = basePath + src
+							}
+						}
+					}
+				}
+				if encoded, mErr := jsonx.Marshal(doc); mErr == nil {
+					rawManifest = encoded
+				}
+			}
+		}
+		c.Set(fiber.HeaderContentType, "application/manifest+json; charset=utf-8")
+		c.Set(fiber.HeaderCacheControl, "no-cache, no-store, must-revalidate")
+		return c.Send(rawManifest)
+	})
+
+	staticCfg := static.Config{
 		FS:     dist,
 		MaxAge: 31536000,
 		ModifyResponse: func(c fiber.Ctx) error {
-			switch path := c.Path(); {
+			switch path := config.StripBasePath(c.Path()); {
 			case path == "/sw.js" || path == "/registerSW.js" || path == "/manifest.webmanifest":
 				c.Set(fiber.HeaderCacheControl, "no-cache, no-store, must-revalidate")
-			case strings.HasPrefix(path, "/locales/") || path == "/favicon.ico" ||
+			case strings.HasPrefix(path, "/locales/") || strings.HasPrefix(path, "/pdfjs/") || path == "/favicon.ico" ||
 				path == "/logo.svg" || strings.HasPrefix(path, "/pwa-"):
 				c.Set(fiber.HeaderCacheControl, "public, max-age=300, must-revalidate")
 			}
@@ -947,11 +1060,16 @@ func serveEmbeddedFrontend(app *fiber.App, bookService services.BookService, set
 			if c.Method() != fiber.MethodGet {
 				return c.Next()
 			}
-			path := c.Path()
-			if strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/locales/") || strings.HasPrefix(path, "/assets/") {
+			path := config.StripBasePath(c.Path())
+			if strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/locales/") || strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/pdfjs/") {
 				return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "not found"})
 			}
 			return serveIndex(c)
 		},
-	}))
+	}
+	if basePath != "" {
+		app.Use(basePath, static.New("", staticCfg))
+	} else {
+		app.Use(static.New("", staticCfg))
+	}
 }

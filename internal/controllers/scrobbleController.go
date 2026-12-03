@@ -11,6 +11,7 @@ import (
 	"novelhub/internal/dtos/response"
 	"novelhub/internal/services"
 	"novelhub/pkg/apperrors"
+	"novelhub/pkg/config"
 	"novelhub/pkg/validator"
 )
 
@@ -29,7 +30,7 @@ func hardcoverRedirectURI(ctx fiber.Ctx) string {
 	} else if ctx.Protocol() == "https" {
 		scheme = "https"
 	}
-	return fmt.Sprintf("%s://%s/api/v1/scrobble/hardcover/callback", scheme, ctx.Hostname())
+	return fmt.Sprintf("%s://%s%s", scheme, ctx.Hostname(), config.WithBasePath("/api/v1/scrobble/hardcover/callback"))
 }
 
 func (c *ScrobbleController) ConnectHardcover(ctx fiber.Ctx) error {
@@ -63,9 +64,9 @@ func (c *ScrobbleController) HardcoverCallback(ctx fiber.Ctx) error {
 	code := ctx.Query("code")
 	state := ctx.Query("state")
 	if err := c.service.HandleHardcoverCallback(reqCtx, code, state); err != nil {
-		return ctx.Redirect().To("/?hardcover=error")
+		return ctx.Redirect().To(config.WithBasePath("/?hardcover=error"))
 	}
-	return ctx.Redirect().To("/?hardcover=connected")
+	return ctx.Redirect().To(config.WithBasePath("/?hardcover=connected"))
 }
 
 func (c *ScrobbleController) SyncHardcoverProgress(ctx fiber.Ctx) error {

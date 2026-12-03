@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"novelhub/internal/dtos/response"
 	"novelhub/internal/gen/sqlc"
 	"novelhub/internal/models"
 	"novelhub/pkg/cache"
@@ -21,10 +22,17 @@ import (
 type FeatureRepository interface {
 	GetLibraryStats(ctx context.Context) (*models.LibraryStatsEntity, error)
 	CreateCollection(ctx context.Context, id, name string, userID string) (*models.CollectionEntity, error)
+	CreateCollectionWithOptions(ctx context.Context, id, name, description, visibility string, shareHighlights bool, userID string) (*models.CollectionEntity, error)
 	UpdateCollection(ctx context.Context, id, name string, userID string) (*models.CollectionEntity, error)
+	UpdateCollectionWithOptions(ctx context.Context, id, name, description, visibility string, shareHighlights bool, userID string) (*models.CollectionEntity, error)
 	DeleteCollection(ctx context.Context, id string, userID string) error
 	CollectionOwnedByUser(ctx context.Context, collectionID, userID string) (bool, error)
+	GetCollectionAccessRole(ctx context.Context, collectionID, userID string) (string, error)
+	UpsertCollectionMember(ctx context.Context, collectionID, userID, role string) error
+	RemoveCollectionMember(ctx context.Context, collectionID, userID string) error
+	GetCollectionMembers(ctx context.Context, collectionID string) ([]*response.ClubMemberResponse, error)
 	GetUserCollections(ctx context.Context, userID string, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*models.CollectionEntity, error)
+	GetUserCollectionsWithOptions(ctx context.Context, userID string, includePublic bool, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*models.CollectionEntity, error)
 	GetCollectionsByIDs(ctx context.Context, ids []string) ([]*models.CollectionEntity, error)
 	GetRecentReadingHistory(ctx context.Context, userID string, cursor *time.Time, cursorID string, limit int64) ([]*models.ReadingHistoryEntity, error)
 	GetReadingProgress(ctx context.Context, userID string, bookID string) (*models.ReadingProgressEntity, error)
@@ -131,38 +139,85 @@ func (r *featureRepository) GetLibraryStats(ctx context.Context) (*models.Librar
 	return v.(*models.LibraryStatsEntity), nil
 }
 
+func normalizeCollectionVisibility(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "shared", "public":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return "private"
+	}
+}
+
+func boolToInt64(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (r *featureRepository) invalidateCollectionCaches(ctx context.Context, id string) {
+	if r.c == nil || r.inTx {
+		return
+	}
+	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyCollectionUserPattern)
+	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyCollectionOwnedPattern)
+	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyCollectionAccessPattern)
+	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyHighlightPattern)
+	if id != "" {
+		_ = r.c.Del(ctx, cache.BuildKey("collection", "id", id))
+	}
+}
+
 func (r *featureRepository) CreateCollection(ctx context.Context, id, name string, userID string) (*models.CollectionEntity, error) {
-	collection, err := r.queries.CreateCollection(ctx, sqlc.CreateCollectionParams{
-		ID:     id,
-		UserID: userID,
-		Name:   name,
+	return r.CreateCollectionWithOptions(ctx, id, name, "", "private", false, userID)
+}
+
+func (r *featureRepository) CreateCollectionWithOptions(ctx context.Context, id, name, description, visibility string, shareHighlights bool, userID string) (*models.CollectionEntity, error) {
+	desc := strings.TrimSpace(description)
+	row, err := r.queries.CreateCollection(ctx, sqlc.CreateCollectionParams{
+		ID:              id,
+		UserID:          userID,
+		Name:            name,
+		Description:     convert.StrPtrToNullStringNonEmpty(&desc),
+		Visibility:      normalizeCollectionVisibility(visibility),
+		ShareHighlights: boolToInt64(shareHighlights),
 	})
 	if err != nil {
 		return nil, err
 	}
-	result := (&models.CollectionEntity{}).FromSqlc(collection)
-	if r.c != nil && !r.inTx {
-		_ = r.c.Del(ctx, cache.BuildKey("collection", "user", userID))
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyCollectionOwnedPattern)
-		_ = r.c.Set(ctx, cache.BuildKey("collection", "id", result.ID), result, constants.NormalCacheDuration)
+	result := (&models.CollectionEntity{}).FromCreateRow(row)
+	r.invalidateCollectionCaches(ctx, result.ID)
+	if rows, gErr := r.GetCollectionsByIDs(ctx, []string{result.ID}); gErr == nil && len(rows) > 0 {
+		result = rows[0]
 	}
 	return result, nil
 }
 
 func (r *featureRepository) UpdateCollection(ctx context.Context, id, name string, userID string) (*models.CollectionEntity, error) {
-	collection, err := r.queries.UpdateCollection(ctx, sqlc.UpdateCollectionParams{
-		ID:     id,
-		UserID: userID,
-		Name:   name,
+	cols, err := r.GetCollectionsByIDs(ctx, []string{id})
+	if err == nil && len(cols) > 0 {
+		return r.UpdateCollectionWithOptions(ctx, id, name, cols[0].Description, cols[0].Visibility, cols[0].ShareHighlights, userID)
+	}
+	return r.UpdateCollectionWithOptions(ctx, id, name, "", "private", false, userID)
+}
+
+func (r *featureRepository) UpdateCollectionWithOptions(ctx context.Context, id, name, description, visibility string, shareHighlights bool, userID string) (*models.CollectionEntity, error) {
+	desc := strings.TrimSpace(description)
+	row, err := r.queries.UpdateCollection(ctx, sqlc.UpdateCollectionParams{
+		ID:              id,
+		UserID:          userID,
+		Name:            name,
+		Description:     convert.StrPtrToNullStringNonEmpty(&desc),
+		Visibility:      normalizeCollectionVisibility(visibility),
+		ShareHighlights: boolToInt64(shareHighlights),
 	})
 	if err != nil {
 		return nil, err
 	}
-	result := (&models.CollectionEntity{}).FromSqlc(collection)
-	if r.c != nil && !r.inTx {
-		_ = r.c.Del(ctx, cache.BuildKey("collection", "user", userID))
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyCollectionOwnedPattern)
-		_ = r.c.Set(ctx, cache.BuildKey("collection", "id", result.ID), result, constants.NormalCacheDuration)
+	result := (&models.CollectionEntity{}).FromUpdateRow(row)
+	r.invalidateCollectionCaches(ctx, result.ID)
+	if rows, gErr := r.GetCollectionsByIDs(ctx, []string{result.ID}); gErr == nil && len(rows) > 0 {
+		result = rows[0]
 	}
 	return result, nil
 }
@@ -175,12 +230,73 @@ func (r *featureRepository) DeleteCollection(ctx context.Context, id string, use
 	if err != nil {
 		return err
 	}
-	if r.c != nil {
-		_ = r.c.Del(ctx, cache.BuildKey("collection", "user", userID))
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyCollectionOwnedPattern)
-		_ = r.c.Del(ctx, cache.BuildKey("collection", "id", id))
-	}
+	r.invalidateCollectionCaches(ctx, id)
 	return nil
+}
+
+func (r *featureRepository) GetCollectionAccessRole(ctx context.Context, collectionID, userID string) (string, error) {
+	key := cache.BuildKey("collection", "access", collectionID, userID)
+	if r.c != nil && !r.inTx {
+		var role string
+		if err := r.c.Get(ctx, key, &role); err == nil {
+			return role, nil
+		}
+	}
+
+	value, err, _ := r.sfg.Do(key, func() (any, error) {
+		role, err := r.queries.GetCollectionAccessRole(ctx, sqlc.GetCollectionAccessRoleParams{
+			UserID:       userID,
+			CollectionID: collectionID,
+		})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", nil
+			}
+			return "", err
+		}
+		if r.c != nil && !r.inTx {
+			_ = r.c.Set(ctx, key, role, constants.NormalCacheDuration)
+		}
+		return role, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return value.(string), nil
+}
+
+func (r *featureRepository) UpsertCollectionMember(ctx context.Context, collectionID, userID, role string) error {
+	if role != "editor" {
+		role = "member"
+	}
+	if err := r.queries.UpsertCollectionMember(ctx, sqlc.UpsertCollectionMemberParams{
+		CollectionID: collectionID,
+		UserID:       userID,
+		Role:         role,
+	}); err != nil {
+		return err
+	}
+	r.invalidateCollectionCaches(ctx, collectionID)
+	return nil
+}
+
+func (r *featureRepository) RemoveCollectionMember(ctx context.Context, collectionID, userID string) error {
+	if err := r.queries.RemoveCollectionMember(ctx, sqlc.RemoveCollectionMemberParams{
+		CollectionID: collectionID,
+		UserID:       userID,
+	}); err != nil {
+		return err
+	}
+	r.invalidateCollectionCaches(ctx, collectionID)
+	return nil
+}
+
+func (r *featureRepository) GetCollectionMembers(ctx context.Context, collectionID string) ([]*response.ClubMemberResponse, error) {
+	rows, err := r.queries.GetCollectionMembers(ctx, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	return models.CollectionMembersToResponse(rows), nil
 }
 
 func (r *featureRepository) CollectionOwnedByUser(ctx context.Context, collectionID, userID string) (bool, error) {
@@ -212,9 +328,13 @@ func (r *featureRepository) CollectionOwnedByUser(ctx context.Context, collectio
 }
 
 func (r *featureRepository) GetUserCollections(ctx context.Context, userID string, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*models.CollectionEntity, error) {
+	return r.GetUserCollectionsWithOptions(ctx, userID, false, cursorCreatedAt, cursorID, limit)
+}
+
+func (r *featureRepository) GetUserCollectionsWithOptions(ctx context.Context, userID string, includePublic bool, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*models.CollectionEntity, error) {
 	var key string
 	if cursorCreatedAt == nil {
-		key = cache.BuildKey("collection", "user", userID, "limit", limit)
+		key = cache.BuildKey("collection", "user", userID, "pub", boolToInt64(includePublic), "limit", limit)
 	}
 
 	if key != "" && r.c != nil {
@@ -226,12 +346,13 @@ func (r *featureRepository) GetUserCollections(ctx context.Context, userID strin
 
 	sfKey := key
 	if sfKey == "" {
-		sfKey = fmt.Sprintf("collection:user:%s:cursor:%v:%s:limit:%d", userID, cursorCreatedAt, cursorID, limit)
+		sfKey = fmt.Sprintf("collection:user:%s:pub:%d:cursor:%v:%s:limit:%d", userID, boolToInt64(includePublic), cursorCreatedAt, cursorID, limit)
 	}
 
 	v, err, _ := r.sfg.Do(sfKey, func() (any, error) {
 		params := sqlc.GetUserCollectionIDsParams{
 			UserID:          userID,
+			IncludePublic:   boolToInt64(includePublic),
 			CursorCreatedAt: cursorTimeArg(cursorCreatedAt),
 			CursorID:        convert.StrPtrToNullString(&cursorID),
 			Limit:           limit,
@@ -1185,7 +1306,7 @@ func (r *featureRepository) GetCollectionsByIDs(ctx context.Context, ids []strin
 	}
 
 	if len(missingIDs) > 0 {
-		rows, err := queryInChunks(missingIDs, func(chunk []string) ([]sqlc.Collection, error) {
+		rows, err := queryInChunks(missingIDs, func(chunk []string) ([]sqlc.GetCollectionsByIDsRow, error) {
 			return r.queries.GetCollectionsByIDs(ctx, chunk)
 		})
 		if err != nil {
@@ -1193,7 +1314,7 @@ func (r *featureRepository) GetCollectionsByIDs(ctx context.Context, ids []strin
 		}
 		missingMap := make(map[string]*models.CollectionEntity, len(rows))
 		for _, row := range rows {
-			collection := (&models.CollectionEntity{}).FromSqlc(row)
+			collection := (&models.CollectionEntity{}).FromByIDsRow(row)
 			collectionsByID[collection.ID] = collection
 			missingMap[collection.ID] = collection
 		}
@@ -1228,6 +1349,8 @@ func (r *featureRepository) AddBookToCollection(ctx context.Context, collectionI
 	}
 	if r.c != nil {
 		_ = r.c.DelByPattern(context.Background(), cache.BuildKey("feature", "book_collections", "user", "")+"*")
+		_ = r.c.Del(ctx, cache.BuildKey("collection", "id", collectionID))
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyHighlightPattern)
 	}
 	return nil
 }
@@ -1241,6 +1364,8 @@ func (r *featureRepository) RemoveBookFromCollection(ctx context.Context, collec
 	}
 	if r.c != nil {
 		_ = r.c.DelByPattern(context.Background(), cache.BuildKey("feature", "book_collections", "user", "")+"*")
+		_ = r.c.Del(ctx, cache.BuildKey("collection", "id", collectionID))
+		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyHighlightPattern)
 	}
 	return nil
 }

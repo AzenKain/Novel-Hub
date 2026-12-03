@@ -208,6 +208,7 @@ export interface ReaderDocumentStageProps {
     pageNumber: number,
     color: string,
     note?: string,
+    isShared?: boolean,
   ) => void;
   onOpenQuoteCard: (text: string) => void;
   ttsSupported?: boolean;
@@ -344,7 +345,7 @@ export interface ReaderOverlaysProps {
   onReadSelection: () => void;
   onReadFromHere: () => void;
   onCopyText: () => void;
-  onHighlight: (color: string, note?: string) => void;
+  onHighlight: (color: string, note?: string, isShared?: boolean) => void;
   quoteModalOpen: boolean;
   quoteModalText: string;
   quoteModalImageUrl?: string;

@@ -157,8 +157,7 @@ ports:
 
 ## Ghi chú
 
-**Phục vụ dưới một subpath** (`example.com/novelhub`) không được hỗ trợ. Frontend
-được build với đường dẫn asset tuyệt đối. Hãy dùng subdomain thay thế.
+**Phục vụ dưới một subpath** (`example.com/novelhub`) được hỗ trợ bằng cách đặt `BASE_PATH=/novelhub` trong `.env` (khởi động lại NovelHub sau khi đổi). **Không** cắt bỏ prefix ở reverse proxy (`proxy_pass http://127.0.0.1:3434;` không có đường dẫn cuối trong nginx, hoặc `reverse_proxy 127.0.0.1:3434` trong block `handle /novelhub*` của Caddy), vì NovelHub mount toàn bộ API, reader, OPDS/Kobo/WebDAV và cookie trực tiếp dưới `BASE_PATH`. Nếu cấu hình `server.url` trong Cài đặt, hệ thống cũng tránh nhân đôi prefix tự động.
 
 **WebSocket** không được sử dụng, nên không cần header upgrade nào.
 

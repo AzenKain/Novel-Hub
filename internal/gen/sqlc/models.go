@@ -105,6 +105,17 @@ type BookPublisher struct {
 	PublisherID string `json:"publisher_id"`
 }
 
+type BookReadAlongLink struct {
+	ID          string         `json:"id"`
+	UserID      string         `json:"user_id"`
+	EbookID     string         `json:"ebook_id"`
+	EbookFileID sql.NullString `json:"ebook_file_id"`
+	AudiobookID string         `json:"audiobook_id"`
+	AudioFileID sql.NullString `json:"audio_file_id"`
+	CreatedAt   sql.NullTime   `json:"created_at"`
+	UpdatedAt   sql.NullTime   `json:"updated_at"`
+}
+
 type BookReadStat struct {
 	BookID             string       `json:"book_id"`
 	TotalOpenCount     int64        `json:"total_open_count"`
@@ -112,6 +123,28 @@ type BookReadStat struct {
 	LastOpenedAt       sql.NullTime `json:"last_opened_at"`
 	LastCountedAt      sql.NullTime `json:"last_counted_at"`
 	UpdatedAt          sql.NullTime `json:"updated_at"`
+}
+
+type BookRequest struct {
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	Title           string         `json:"title"`
+	Author          sql.NullString `json:"author"`
+	Isbn            sql.NullString `json:"isbn"`
+	Series          sql.NullString `json:"series"`
+	Language        sql.NullString `json:"language"`
+	CoverUrl        sql.NullString `json:"cover_url"`
+	Description     sql.NullString `json:"description"`
+	Source          sql.NullString `json:"source"`
+	ExternalID      sql.NullString `json:"external_id"`
+	Note            sql.NullString `json:"note"`
+	Status          string         `json:"status"`
+	AdminNote       sql.NullString `json:"admin_note"`
+	FulfilledBookID sql.NullString `json:"fulfilled_book_id"`
+	ReviewedBy      sql.NullString `json:"reviewed_by"`
+	ReviewedAt      sql.NullTime   `json:"reviewed_at"`
+	CreatedAt       sql.NullTime   `json:"created_at"`
+	UpdatedAt       sql.NullTime   `json:"updated_at"`
 }
 
 type BookReview struct {
@@ -176,16 +209,26 @@ type Chapter struct {
 }
 
 type Collection struct {
-	ID        string       `json:"id"`
-	UserID    string       `json:"user_id"`
-	Name      string       `json:"name"`
-	CreatedAt time.Time    `json:"created_at"`
-	UpdatedAt sql.NullTime `json:"updated_at"`
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	Name            string         `json:"name"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       sql.NullTime   `json:"updated_at"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
 }
 
 type CollectionBook struct {
 	CollectionID string       `json:"collection_id"`
 	BookID       string       `json:"book_id"`
+	AddedAt      sql.NullTime `json:"added_at"`
+}
+
+type CollectionMember struct {
+	CollectionID string       `json:"collection_id"`
+	UserID       string       `json:"user_id"`
+	Role         string       `json:"role"`
 	AddedAt      sql.NullTime `json:"added_at"`
 }
 
@@ -258,6 +301,7 @@ type Highlight struct {
 	CreatedAt   sql.NullTime   `json:"created_at"`
 	UpdatedAt   sql.NullTime   `json:"updated_at"`
 	CfiRange    sql.NullString `json:"cfi_range"`
+	IsShared    int64          `json:"is_shared"`
 }
 
 type Job struct {
@@ -388,18 +432,27 @@ type Publisher struct {
 }
 
 type ReadList struct {
-	ID          string         `json:"id"`
-	UserID      string         `json:"user_id"`
-	Name        string         `json:"name"`
-	Description sql.NullString `json:"description"`
-	CreatedAt   time.Time      `json:"created_at"`
-	UpdatedAt   sql.NullTime   `json:"updated_at"`
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       sql.NullTime   `json:"updated_at"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
 }
 
 type ReadListBook struct {
 	ReadListID string       `json:"read_list_id"`
 	BookID     string       `json:"book_id"`
 	Position   int64        `json:"position"`
+	AddedAt    sql.NullTime `json:"added_at"`
+}
+
+type ReadListMember struct {
+	ReadListID string       `json:"read_list_id"`
+	UserID     string       `json:"user_id"`
+	Role       string       `json:"role"`
 	AddedAt    sql.NullTime `json:"added_at"`
 }
 

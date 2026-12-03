@@ -2,10 +2,12 @@ package controllers
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"mime"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,6 +81,31 @@ func (h *ReaderController) GetChapter(c fiber.Ctx) error {
 	c.Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:")
 	c.Set("Cache-Control", "private, max-age=3600")
 	return c.SendString(content)
+}
+
+func (h *ReaderController) GetMediaOverlay(c fiber.Ctx) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	bookID := c.Params("id")
+	chapterID := decodeRouteParam(c.Params("chapterId"))
+	book, err := h.bookService.GetBook(ctx, bookID)
+	if err != nil {
+		return apperrors.HandleError(c, err)
+	}
+	if !h.bookService.CanReadBook(ctx, book, getOptionalClaims(c)) {
+		return c.Status(fiber.StatusForbidden).JSON(response.CommonResponse{Status: false, Message: "You do not have access to this book"})
+	}
+
+	fileDto := &request.BookFileQueryDto{}
+	if err := validator.ValidateQueryDto(c, fileDto); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(response.CommonResponse{Status: false, Errors: err})
+	}
+	overlay, err := h.bookService.GetMediaOverlay(ctx, bookID, chapterID, fileDto.FileID)
+	if err != nil {
+		return apperrors.HandleError(c, err)
+	}
+	return c.JSON(response.CommonResponse{Status: true, Data: overlay})
 }
 
 func (h *ReaderController) GetDeck(c fiber.Ctx) error {
@@ -191,8 +218,50 @@ func (h *ReaderController) GetAsset(c fiber.Ctx) error {
 	c.Set("Content-Type", asset.ContentType)
 	c.Set("X-Content-Type-Options", "nosniff")
 	c.Set("Content-Security-Policy", "default-src 'none'")
-
+	c.Set("Accept-Ranges", "bytes")
 	c.Set(fiber.HeaderCacheControl, "private, max-age=3600")
+
+	if rangeHeader := strings.TrimSpace(c.Get("Range")); strings.HasPrefix(rangeHeader, "bytes=") && len(asset.Data) > 0 {
+		spec := strings.TrimPrefix(rangeHeader, "bytes=")
+		if !strings.Contains(spec, ",") {
+			startStr, endStr, hasDash := strings.Cut(spec, "-")
+			total := int64(len(asset.Data))
+			var start, end int64
+			valid := false
+			if hasDash {
+				if startStr == "" && endStr != "" {
+					if suffixLen, perr := strconv.ParseInt(endStr, 10, 64); perr == nil && suffixLen > 0 {
+						if suffixLen > total {
+							suffixLen = total
+						}
+						start = total - suffixLen
+						end = total - 1
+						valid = true
+					}
+				} else if startStr != "" {
+					if parsedStart, perr := strconv.ParseInt(startStr, 10, 64); perr == nil && parsedStart >= 0 && parsedStart < total {
+						start = parsedStart
+						end = total - 1
+						if endStr != "" {
+							if parsedEnd, eerr := strconv.ParseInt(endStr, 10, 64); eerr == nil && parsedEnd >= start {
+								if parsedEnd < total {
+									end = parsedEnd
+								}
+								valid = true
+							}
+						} else {
+							valid = true
+						}
+					}
+				}
+			}
+			if valid {
+				c.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+				return c.Status(fiber.StatusPartialContent).Send(asset.Data[start : end+1])
+			}
+		}
+	}
+
 	return c.Send(asset.Data)
 }
 

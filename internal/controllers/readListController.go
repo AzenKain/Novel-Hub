@@ -41,8 +41,12 @@ func (c *ReadListController) GetReadLists(ctx fiber.Ctx) error {
 
 	cursorCreatedAt, cursorID := dto.ParseCursor()
 	limit := dto.GetLimit()
+	includePublic := true
+	if dto.IncludePublic != nil {
+		includePublic = *dto.IncludePublic
+	}
 
-	lists, err := c.service.GetUserReadLists(reqCtx, userID, cursorCreatedAt, cursorID, limit)
+	lists, err := c.service.GetUserReadListsWithOptions(reqCtx, userID, includePublic, cursorCreatedAt, cursorID, limit)
 	if err != nil {
 		return apperrors.HandleError(ctx, err)
 	}
@@ -237,4 +241,52 @@ func (c *ReadListController) ImportCBL(ctx fiber.Ctx) error {
 		return apperrors.HandleError(ctx, err)
 	}
 	return ctx.Status(fiber.StatusCreated).JSON(response.CommonResponse{Status: true, Data: result})
+}
+
+func (c *ReadListController) GetReadListMembers(ctx fiber.Ctx) error {
+	reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	userID, ok := getUserIdFromLocals(ctx)
+	if !ok {
+		return ctx.Status(fiber.StatusUnauthorized).JSON(response.CommonResponse{Status: false, Message: "unauthorized"})
+	}
+	members, err := c.service.GetReadListMembers(reqCtx, ctx.Params("id"), userID)
+	if err != nil {
+		return apperrors.HandleError(ctx, err)
+	}
+	return ctx.JSON(response.CommonResponse{Status: true, Data: members})
+}
+
+func (c *ReadListController) UpsertReadListMember(ctx fiber.Ctx) error {
+	reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	userID, ok := getUserIdFromLocals(ctx)
+	if !ok {
+		return ctx.Status(fiber.StatusUnauthorized).JSON(response.CommonResponse{Status: false, Message: "unauthorized"})
+	}
+	dto := &request.UpsertClubMemberDto{}
+	if err := validator.ValidateBodyDto(ctx, dto); err != nil {
+		return ctx.Status(fiber.StatusBadRequest).JSON(response.CommonResponse{Status: false, Errors: err})
+	}
+	members, err := c.service.UpsertReadListMember(reqCtx, ctx.Params("id"), userID, *dto)
+	if err != nil {
+		return apperrors.HandleError(ctx, err)
+	}
+	return ctx.JSON(response.CommonResponse{Status: true, Data: members})
+}
+
+func (c *ReadListController) RemoveReadListMember(ctx fiber.Ctx) error {
+	reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	userID, ok := getUserIdFromLocals(ctx)
+	if !ok {
+		return ctx.Status(fiber.StatusUnauthorized).JSON(response.CommonResponse{Status: false, Message: "unauthorized"})
+	}
+	if err := c.service.RemoveReadListMember(reqCtx, ctx.Params("id"), userID, ctx.Params("memberId")); err != nil {
+		return apperrors.HandleError(ctx, err)
+	}
+	return ctx.JSON(response.CommonResponse{Status: true})
 }

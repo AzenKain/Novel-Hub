@@ -12,6 +12,7 @@ export const highlightService = {
     color: string,
     note?: string,
     cfi_range?: string,
+    is_shared?: boolean,
   ): Promise<CommonResponse<Highlight>> {
     try {
       const res = await api.post("/highlights", {
@@ -23,6 +24,7 @@ export const highlightService = {
         color,
         note,
         cfi_range,
+        is_shared,
       });
       return res.data;
     } catch (error) {
@@ -55,9 +57,12 @@ export const highlightService = {
     id: string,
     color: string,
     note?: string,
+    is_shared?: boolean,
   ): Promise<CommonResponse<Highlight>> {
     try {
-      const res = await api.put(`/highlights/${id}`, { color, note });
+      const payload: Record<string, unknown> = { color, note };
+      if (is_shared !== undefined) payload.is_shared = is_shared;
+      const res = await api.put(`/highlights/${id}`, payload);
       return res.data;
     } catch (error) {
       if (axios.isAxiosError(error) && error.response) {

@@ -39,7 +39,12 @@ type ReaderSidebarProps = {
   onGoToBookDetail?: () => void;
   onSelectChapter: (chapter: Chapter) => void;
   highlights?: Highlight[];
-  onUpdateHighlight?: (id: string, color: string, note?: string) => void;
+  onUpdateHighlight?: (
+    id: string,
+    color: string,
+    note?: string,
+    is_shared?: boolean,
+  ) => void;
   onDeleteHighlight?: (id: string) => void;
   onSelectHighlight?: (highlight: Highlight) => void;
   onOpenQuoteCard?: (text?: string, imageUrl?: string) => void;

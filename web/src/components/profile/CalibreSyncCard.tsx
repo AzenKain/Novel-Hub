@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Copy, Check, QrCode, Library, Server, Globe } from "lucide-react";
 import { toast } from "react-toastify";
 import { CustomQRCode } from "@/components/common/CustomQRCode";
+import { withBasePath } from "@/config/basePath";
 import { copyText } from "@/utils/clipboard";
 
 export const CalibreSyncCard: React.FC = () => {
@@ -11,8 +12,8 @@ export const CalibreSyncCard: React.FC = () => {
   const [showQr, setShowQr] = useState<boolean>(false);
 
   const origin = window.location.origin;
-  const calibreUrl = `${origin}/calibre`;
-  const calibreAjaxUrl = `${origin}/calibre/ajax/library-info`;
+  const calibreUrl = `${origin}${withBasePath("/calibre")}`;
+  const calibreAjaxUrl = `${origin}${withBasePath("/calibre/ajax/library-info")}`;
 
   const copyToClipboard = (url: string, label: string) => {
     copyText(url).then((success) => {

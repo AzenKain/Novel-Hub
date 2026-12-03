@@ -2,6 +2,7 @@ import { bookService, featureService, libraryService } from "@/services";
 import { useConvertJobStore } from "@/stores";
 import {
   DEFAULT_CONVERT_TARGETS,
+  type ClubMember,
   type Collection,
   type ConvertBookPayload,
   type BulkConvertPayload,
@@ -13,6 +14,7 @@ import {
   ReadingHistory,
   SmartCollection,
   SmartCollectionRule,
+  type UpsertClubMemberPayload,
 } from "@/types";
 import i18n from "@/i18n";
 import {
@@ -358,6 +360,70 @@ export function useConvertBookMutation() {
         void queryClient.invalidateQueries({ queryKey: ["book"] });
         void queryClient.invalidateQueries({ queryKey: ["library"] });
       }
+    },
+  });
+}
+
+export function useCollectionMembersQuery(
+  id: string | undefined,
+  enabled = true,
+) {
+  return useQuery<ClubMember[]>({
+    queryKey: ["collection", id, "members"],
+    queryFn: async () => {
+      const res = await featureService.getCollectionMembers(id!);
+      if (!res.status)
+        throw new Error(res.message || "Failed to fetch collection members");
+      return res.data || [];
+    },
+    enabled: Boolean(id && enabled),
+  });
+}
+
+export function useUpsertCollectionMemberMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: UpsertClubMemberPayload;
+    }) => {
+      const res = await featureService.upsertCollectionMember(id, payload);
+      if (!res.status)
+        throw new Error(res.message || "Failed to update collection member");
+      return res.data || [];
+    },
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ["collections"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["collection", variables.id, "members"],
+      });
+    },
+  });
+}
+
+export function useRemoveCollectionMemberMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      id,
+      memberUserId,
+    }: {
+      id: string;
+      memberUserId: string;
+    }) => {
+      const res = await featureService.removeCollectionMember(id, memberUserId);
+      if (!res.status)
+        throw new Error(res.message || "Failed to remove collection member");
+      return res;
+    },
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ["collections"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["collection", variables.id, "members"],
+      });
     },
   });
 }

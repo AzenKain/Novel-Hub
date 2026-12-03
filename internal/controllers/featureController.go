@@ -60,8 +60,12 @@ func (c *FeatureController) GetCollections(ctx fiber.Ctx) error {
 
 	cursorCreatedAt, cursorID := dto.ParseCursor()
 	limit := dto.GetLimit()
+	includePublic := true
+	if dto.IncludePublic != nil {
+		includePublic = *dto.IncludePublic
+	}
 
-	collections, err := c.service.GetUserCollections(reqCtx, userID, cursorCreatedAt, cursorID, limit)
+	collections, err := c.service.GetUserCollectionsWithOptions(reqCtx, userID, includePublic, cursorCreatedAt, cursorID, limit)
 	if err != nil {
 		return apperrors.HandleError(ctx, err)
 	}
@@ -100,7 +104,7 @@ func (c *FeatureController) CreateCollection(ctx fiber.Ctx) error {
 		return ctx.Status(fiber.StatusForbidden).JSON(response.CommonResponse{Status: false, Message: "Collections are not allowed"})
 	}
 
-	col, err := c.service.CreateCollection(reqCtx, dto.Name, userID)
+	col, err := c.service.CreateCollectionWithOptions(reqCtx, *dto, userID)
 	if err != nil {
 		return apperrors.HandleError(ctx, err)
 	}
@@ -133,7 +137,7 @@ func (c *FeatureController) UpdateCollection(ctx fiber.Ctx) error {
 		return ctx.Status(fiber.StatusBadRequest).JSON(response.CommonResponse{Status: false, Errors: err})
 	}
 
-	col, err := c.service.UpdateCollection(reqCtx, id, dto.Name, userID)
+	col, err := c.service.UpdateCollectionWithOptions(reqCtx, id, *dto, userID)
 	if err != nil {
 		return apperrors.HandleError(ctx, err)
 	}
@@ -142,6 +146,54 @@ func (c *FeatureController) UpdateCollection(ctx fiber.Ctx) error {
 		Status: true,
 		Data:   col,
 	})
+}
+
+func (c *FeatureController) GetCollectionMembers(ctx fiber.Ctx) error {
+	reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	userID, ok := getUserIdFromLocals(ctx)
+	if !ok {
+		return ctx.Status(fiber.StatusUnauthorized).JSON(response.CommonResponse{Status: false, Message: "unauthorized"})
+	}
+	members, err := c.service.GetCollectionMembers(reqCtx, ctx.Params("id"), userID)
+	if err != nil {
+		return apperrors.HandleError(ctx, err)
+	}
+	return ctx.JSON(response.CommonResponse{Status: true, Data: members})
+}
+
+func (c *FeatureController) UpsertCollectionMember(ctx fiber.Ctx) error {
+	reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	userID, ok := getUserIdFromLocals(ctx)
+	if !ok {
+		return ctx.Status(fiber.StatusUnauthorized).JSON(response.CommonResponse{Status: false, Message: "unauthorized"})
+	}
+	dto := &request.UpsertClubMemberDto{}
+	if err := validator.ValidateBodyDto(ctx, dto); err != nil {
+		return ctx.Status(fiber.StatusBadRequest).JSON(response.CommonResponse{Status: false, Errors: err})
+	}
+	members, err := c.service.UpsertCollectionMember(reqCtx, ctx.Params("id"), userID, *dto)
+	if err != nil {
+		return apperrors.HandleError(ctx, err)
+	}
+	return ctx.JSON(response.CommonResponse{Status: true, Data: members})
+}
+
+func (c *FeatureController) RemoveCollectionMember(ctx fiber.Ctx) error {
+	reqCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	userID, ok := getUserIdFromLocals(ctx)
+	if !ok {
+		return ctx.Status(fiber.StatusUnauthorized).JSON(response.CommonResponse{Status: false, Message: "unauthorized"})
+	}
+	if err := c.service.RemoveCollectionMember(reqCtx, ctx.Params("id"), userID, ctx.Params("memberId")); err != nil {
+		return apperrors.HandleError(ctx, err)
+	}
+	return ctx.JSON(response.CommonResponse{Status: true})
 }
 
 func (c *FeatureController) DeleteCollection(ctx fiber.Ctx) error {

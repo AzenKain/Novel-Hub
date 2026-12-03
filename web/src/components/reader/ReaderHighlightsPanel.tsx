@@ -9,6 +9,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import React, { useMemo, useState } from "react";
@@ -34,7 +35,12 @@ type ReaderHighlightsPanelProps = {
   imageBookmarks?: ImageBookmark[];
   chapters?: Chapter[];
   onSelect?: (highlight: Highlight) => void;
-  onUpdate: (id: string, color: string, note?: string) => void;
+  onUpdate: (
+    id: string,
+    color: string,
+    note?: string,
+    is_shared?: boolean,
+  ) => void;
   onDelete: (id: string) => void;
   onSelectImageBookmark?: (bm: ImageBookmark) => void;
   onDeleteImageBookmark?: (id: string) => void;
@@ -74,6 +80,7 @@ export const ReaderHighlightsPanel: React.FC<ReaderHighlightsPanelProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState("");
   const [draftColor, setDraftColor] = useState(HIGHLIGHT_COLORS[0]);
+  const [draftShared, setDraftShared] = useState(false);
 
   const chaptersMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -177,15 +184,17 @@ export const ReaderHighlightsPanel: React.FC<ReaderHighlightsPanelProps> = ({
     setEditingId(highlight.id);
     setDraftNote(highlight.note || "");
     setDraftColor(highlight.color || HIGHLIGHT_COLORS[0]);
+    setDraftShared(Boolean(highlight.is_shared));
   };
 
   const stopEditing = () => {
     setEditingId(null);
     setDraftNote("");
+    setDraftShared(false);
   };
 
   const saveEditing = (id: string) => {
-    onUpdate(id, draftColor, draftNote.trim() || undefined);
+    onUpdate(id, draftColor, draftNote.trim() || undefined, draftShared);
     stopEditing();
   };
 
@@ -425,13 +434,26 @@ export const ReaderHighlightsPanel: React.FC<ReaderHighlightsPanelProps> = ({
                             style={{ backgroundColor: highlight.color }}
                             aria-hidden="true"
                           />
-                          <button
-                            type="button"
-                            onClick={() => onSelect?.(highlight)}
-                            className="line-clamp-3 flex-1 text-left text-xs leading-snug hover:underline text-(--reader-ui-text) cursor-pointer"
-                          >
-                            {highlight.text_content}
-                          </button>
+                          <div className="min-w-0 flex-1">
+                            {(highlight.is_club_shared || highlight.is_shared) && (
+                              <div className="mb-1 flex items-center gap-1 text-[10px] font-medium text-primary">
+                                <Users className="h-3 w-3 shrink-0" />
+                                <span className="truncate">
+                                  {highlight.is_club_shared &&
+                                  highlight.author_display_name
+                                    ? highlight.author_display_name
+                                    : t("reader.club_shared_badge", "Book Club")}
+                                </span>
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onSelect?.(highlight)}
+                              className="line-clamp-3 w-full text-left text-xs leading-snug hover:underline text-(--reader-ui-text) cursor-pointer"
+                            >
+                              {highlight.text_content}
+                            </button>
+                          </div>
                         </div>
 
                         {isEditing ? (
@@ -474,6 +496,21 @@ export const ReaderHighlightsPanel: React.FC<ReaderHighlightsPanelProps> = ({
                               )}
                               className="textarea textarea-bordered textarea-xs w-full rounded-lg text-xs bg-(--reader-ui-soft) border-(--reader-ui-border) text-(--reader-ui-text)"
                             />
+                            <label className="flex items-center gap-1.5 text-[11px] text-(--reader-ui-text)/80 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                className="checkbox checkbox-xs checkbox-primary"
+                                checked={draftShared}
+                                onChange={(e) => setDraftShared(e.target.checked)}
+                              />
+                              <Users className="h-3 w-3 shrink-0" />
+                              <span>
+                                {t(
+                                  "reader.share_highlight_club",
+                                  "Share with Book Club",
+                                )}
+                              </span>
+                            </label>
                             <div className="flex justify-end gap-1">
                               <button
                                 type="button"
@@ -534,38 +571,42 @@ export const ReaderHighlightsPanel: React.FC<ReaderHighlightsPanelProps> = ({
                                   </button>
                                 </div>
                               )}
-                              <div
-                                className="tooltip tooltip-top tooltip-end"
-                                data-tip={t(
-                                  "reader.edit_highlight",
-                                  "Edit note",
-                                )}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => startEditing(highlight)}
-                                  className="btn btn-ghost btn-xs text-(--reader-ui-text) opacity-70 hover:opacity-100"
-                                  aria-label={t(
-                                    "reader.edit_highlight",
-                                    "Edit note",
-                                  )}
-                                >
-                                  <Pencil className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                              <div
-                                className="tooltip tooltip-top tooltip-end"
-                                data-tip={t("common.delete", "Delete")}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => onDelete(highlight.id)}
-                                  className="btn btn-ghost btn-xs text-error hover:bg-error/20"
-                                  aria-label={t("common.delete", "Delete")}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
+                              {!highlight.is_club_shared && (
+                                <>
+                                  <div
+                                    className="tooltip tooltip-top tooltip-end"
+                                    data-tip={t(
+                                      "reader.edit_highlight",
+                                      "Edit note",
+                                    )}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditing(highlight)}
+                                      className="btn btn-ghost btn-xs text-(--reader-ui-text) opacity-70 hover:opacity-100"
+                                      aria-label={t(
+                                        "reader.edit_highlight",
+                                        "Edit note",
+                                      )}
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                  <div
+                                    className="tooltip tooltip-top tooltip-end"
+                                    data-tip={t("common.delete", "Delete")}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => onDelete(highlight.id)}
+                                      className="btn btn-ghost btn-xs text-error hover:bg-error/20"
+                                      aria-label={t("common.delete", "Delete")}
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </>
+                              )}
                             </div>
                           </>
                         )}

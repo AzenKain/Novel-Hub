@@ -8,8 +8,9 @@ import (
 )
 
 type GetReadListsDto struct {
-	Limit  int64  `json:"limit,omitempty" query:"limit" validate:"omitempty,min=1,max=100"`
-	Cursor string `json:"cursor,omitempty" query:"cursor" validate:"omitempty,readlist_cursor"`
+	Limit         int64  `json:"limit,omitempty" query:"limit" validate:"omitempty,min=1,max=100"`
+	Cursor        string `json:"cursor,omitempty" query:"cursor" validate:"omitempty,readlist_cursor"`
+	IncludePublic *bool  `json:"include_public,omitempty" query:"include_public"`
 }
 
 func (d *GetReadListsDto) GetLimit() int64 {
@@ -38,13 +39,17 @@ func (d *GetReadListsDto) ParseCursor() (*time.Time, string) {
 }
 
 type CreateReadListDto struct {
-	Name        string `json:"name" validate:"required,min=1,max=200"`
-	Description string `json:"description" validate:"max=2000"`
+	Name            string `json:"name" validate:"required,min=1,max=200"`
+	Description     string `json:"description" validate:"max=2000"`
+	Visibility      string `json:"visibility" validate:"omitempty,oneof=private shared public"`
+	ShareHighlights bool   `json:"share_highlights"`
 }
 
 type UpdateReadListDto struct {
-	Name        string `json:"name" validate:"required,min=1,max=200"`
-	Description string `json:"description" validate:"max=2000"`
+	Name            string `json:"name" validate:"required,min=1,max=200"`
+	Description     string `json:"description" validate:"max=2000"`
+	Visibility      string `json:"visibility" validate:"omitempty,oneof=private shared public"`
+	ShareHighlights bool   `json:"share_highlights"`
 }
 
 type AddReadListBookDto struct {

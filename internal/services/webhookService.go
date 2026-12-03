@@ -408,6 +408,10 @@ func (s *webhookService) formatBodyByTemplate(templateType, eventType string, ra
 			"metadata.updated":  "📝 Book Metadata Updated",
 			"reading.completed": "🎉 Reading Completed",
 			"job.failed":        "⚠️ Background Job Failed",
+			"request.created":   "🙏 New Book Request",
+			"request.approved":  "👍 Book Request Approved",
+			"request.fulfilled": "✅ Book Request Fulfilled",
+			"request.rejected":  "❌ Book Request Declined",
 		}
 		titleText, ok := eventTitles[eventType]
 		if !ok {
@@ -416,12 +420,14 @@ func (s *webhookService) formatBodyByTemplate(templateType, eventType string, ra
 
 		color := 3447003
 		switch eventType {
-		case "book.deleted":
+		case "book.deleted", "request.rejected":
 			color = 15158332
-		case "reading.completed":
+		case "reading.completed", "request.fulfilled":
 			color = 3066993
-		case "metadata.updated":
+		case "metadata.updated", "request.created":
 			color = 15844367
+		case "request.approved":
+			color = 3447003
 		case "job.failed":
 			color = 15158332
 		}

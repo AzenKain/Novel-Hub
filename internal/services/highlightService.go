@@ -110,6 +110,10 @@ func (s *highlightService) CreateHighlight(ctx context.Context, userID string, d
 	}
 
 	id := uuid.Must(uuid.NewV7()).String()
+	isShared := int64(0)
+	if dto.IsShared {
+		isShared = 1
+	}
 	h, err := s.repo.Create(ctx, sqlc.CreateHighlightParams{
 		ID:          id,
 		UserID:      userID,
@@ -121,6 +125,7 @@ func (s *highlightService) CreateHighlight(ctx context.Context, userID string, d
 		Color:       dto.Color,
 		Note:        convert.StrPtrToNullString(dto.Note),
 		CfiRange:    convert.StrPtrToNullString(dto.CfiRange),
+		IsShared:    isShared,
 	})
 	if err != nil {
 		return nil, apperrors.New(apperrors.ErrInternalError, "Failed to create highlight")
@@ -139,6 +144,10 @@ func (s *highlightService) GetHighlights(ctx context.Context, userID string, cha
 		if err != nil {
 			return nil, apperrors.New(apperrors.ErrInternalError, "Failed to get highlights")
 		}
+		clubHighlights, clubErr := s.repo.GetClubByChapter(ctx, resolvedBookID, chapterID, userID)
+		if clubErr == nil && len(clubHighlights) > 0 {
+			highlights = append(highlights, clubHighlights...)
+		}
 
 		return models.HighlightEntitiesToResponse(highlights), nil
 	}
@@ -151,9 +160,14 @@ func (s *highlightService) GetHighlights(ctx context.Context, userID string, cha
 		if err != nil {
 			return nil, apperrors.New(apperrors.ErrInternalError, "Failed to get highlights")
 		}
-		responses := make([]*response.HighlightResponse, len(items))
-		for i, item := range items {
-			responses[i] = item.ToResponse()
+		responses := make([]*response.HighlightResponse, 0, len(items))
+		for _, item := range items {
+			responses = append(responses, item.ToResponse())
+		}
+		if clubItems, clubErr := s.repo.GetClubByBook(ctx, bookID, userID); clubErr == nil && len(clubItems) > 0 {
+			for _, ci := range clubItems {
+				responses = append(responses, ci.ToResponse())
+			}
 		}
 		return responses, nil
 	}
@@ -166,11 +180,23 @@ func (s *highlightService) UpdateHighlightNote(ctx context.Context, userID strin
 	if err != nil || len(items) != 1 || items[0].UserID != userID || !s.canHighlight(ctx, items[0].BookID, items[0].ChapterID, claims) {
 		return nil, apperrors.New(apperrors.ErrForbidden, "Highlight is not accessible")
 	}
+	isShared := int64(0)
+	if items[0].IsShared {
+		isShared = 1
+	}
+	if dto.IsShared != nil {
+		if *dto.IsShared {
+			isShared = 1
+		} else {
+			isShared = 0
+		}
+	}
 	h, err := s.repo.UpdateNote(ctx, sqlc.UpdateHighlightNoteParams{
-		Note:   convert.StrPtrToNullString(dto.Note),
-		Color:  dto.Color,
-		ID:     id,
-		UserID: userID,
+		Note:     convert.StrPtrToNullString(dto.Note),
+		Color:    dto.Color,
+		IsShared: isShared,
+		ID:       id,
+		UserID:   userID,
 	})
 	if err != nil {
 		return nil, apperrors.New(apperrors.ErrInternalError, "Failed to update highlight note")

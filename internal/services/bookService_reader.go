@@ -13,10 +13,12 @@ import (
 	"novelhub/internal/dtos/response"
 	"novelhub/pkg/apperrors"
 	"novelhub/pkg/cache"
+	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/deckdoc"
 	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/ebookparse/archivebook"
+	"novelhub/pkg/ebookparse/epub"
 	"novelhub/pkg/griddoc"
 	"novelhub/pkg/jsonx"
 
@@ -89,7 +91,7 @@ func (s *bookService) GetPresentationDeck(ctx context.Context, bookID string, fi
 			if parseErr != nil {
 				return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to parse presentation: "+parseErr.Error())
 			}
-			assetPrefix := `/api/v1/reader/` + url.PathEscape(bookID) + `/asset`
+			assetPrefix := config.WithBasePath(`/api/v1/reader/` + url.PathEscape(bookID) + `/asset`)
 			return deck.ToRenderDTO(assetPrefix, file.ID), nil
 		}
 
@@ -216,7 +218,7 @@ func (s *bookService) GetSpreadsheet(ctx context.Context, bookID string, fileID 
 			wb = v.(*griddoc.Workbook)
 		}
 
-		assetPrefix := `/api/v1/reader/` + url.PathEscape(bookID) + `/asset`
+		assetPrefix := config.WithBasePath(`/api/v1/reader/` + url.PathEscape(bookID) + `/asset`)
 		return wb.ToRenderDTO(assetPrefix, file.ID, sheetIdx, rowStart, rowLimit), nil
 	}
 
@@ -251,7 +253,7 @@ func fileChapterIndex(fileID string, chapterID string) (int, bool) {
 }
 
 func rawFileReaderHTML(bookID string, fileID string, filePath string) string {
-	sourceURL := `/api/v1/reader/` + url.PathEscape(bookID) + `/file?file_id=` + url.QueryEscape(fileID)
+	sourceURL := config.WithBasePath(`/api/v1/reader/` + url.PathEscape(bookID) + `/file?file_id=` + url.QueryEscape(fileID))
 	title := html.EscapeString(ebookparse.TitleFromPath(filePath))
 	return `<div class="novelhub-raw-reader" style="width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden;"><iframe title="` + title + `" src="` + sourceURL + `" style="width: 100%; height: 100%; border: 0; background: #fff;" loading="eager"></iframe></div>`
 }
@@ -283,7 +285,7 @@ func rewriteReaderHTML(content string, bookID string, contentPath string, fileID
 					}
 
 					resolved := filepath.ToSlash(filepath.Join(baseDir, value))
-					assetURL := `/api/v1/reader/` + url.PathEscape(bookID) + `/asset/` + escapeAssetPath(resolved)
+					assetURL := config.WithBasePath(`/api/v1/reader/` + url.PathEscape(bookID) + `/asset/` + escapeAssetPath(resolved))
 					if fileID != "" {
 						assetURL += `?file_id=` + url.QueryEscape(fileID)
 					}
@@ -510,6 +512,10 @@ func readerAssetContentType(assetPath string) string {
 		return "audio/wav"
 	case ".aac":
 		return "audio/aac"
+	case ".opus":
+		return "audio/opus"
+	case ".smil":
+		return "application/smil+xml"
 	case ".mp4", ".m4v":
 		return "video/mp4"
 	case ".webm":
@@ -519,4 +525,106 @@ func readerAssetContentType(assetPath string) string {
 	default:
 		return "application/octet-stream"
 	}
+}
+
+func (s *bookService) GetMediaOverlay(ctx context.Context, bookID string, chapterID string, fileID string) (*response.MediaOverlayResponse, error) {
+	file, err := s.GetBookFile(ctx, bookID, fileID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(filepath.Ext(file.Path), ".epub") && !strings.EqualFold(file.Format, "epub") {
+		return &response.MediaOverlayResponse{
+			Segments: []response.MediaOverlaySegmentResponse{},
+			HasSmil:  false,
+		}, nil
+	}
+
+	parser, err := s.parserForFile(file)
+	if err != nil {
+		return nil, err
+	}
+
+	var contentPath string
+	if fileID != "" {
+		if targetIndex, ok := fileChapterIndex(file.ID, chapterID); ok {
+			if spine, sErr := parser.ParseSpine(file.Path); sErr == nil {
+				for _, ch := range spine {
+					if ch.Index == targetIndex {
+						contentPath = ch.ContentPath
+						break
+					}
+				}
+			}
+		}
+	} else {
+		if chapters, cErr := s.ListChapters(ctx, bookID); cErr == nil {
+			for _, ch := range chapters {
+				if ch.ID == chapterID && ch.ContentPath != nil {
+					contentPath = *ch.ContentPath
+					break
+				}
+			}
+		}
+		if contentPath == "" {
+			if targetIndex, ok := fileChapterIndex(file.ID, chapterID); ok {
+				if spine, sErr := parser.ParseSpine(file.Path); sErr == nil {
+					for _, ch := range spine {
+						if ch.Index == targetIndex {
+							contentPath = ch.ContentPath
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if contentPath == "" || contentPath == ebookparse.RawFileContentPath {
+		return &response.MediaOverlayResponse{
+			Segments: []response.MediaOverlaySegmentResponse{},
+			HasSmil:  false,
+		}, nil
+	}
+
+	overlay, err := epub.NewParser().ParseMediaOverlay(file.Path, contentPath)
+	if err != nil || overlay == nil || len(overlay.Segments) == 0 {
+		return &response.MediaOverlayResponse{
+			Segments: []response.MediaOverlaySegmentResponse{},
+			HasSmil:  false,
+		}, nil
+	}
+
+	buildAssetURL := func(relPath string) string {
+		if relPath == "" {
+			return ""
+		}
+		escapedSegments := strings.Split(strings.TrimLeft(relPath, "/"), "/")
+		for i, seg := range escapedSegments {
+			escapedSegments[i] = url.PathEscape(seg)
+		}
+		u := config.WithBasePath("/api/v1/reader/" + url.PathEscape(bookID) + "/asset/" + strings.Join(escapedSegments, "/"))
+		if fileID != "" {
+			u += "?file_id=" + url.QueryEscape(fileID)
+		}
+		return u
+	}
+
+	segments := make([]response.MediaOverlaySegmentResponse, len(overlay.Segments))
+	for i, seg := range overlay.Segments {
+		segments[i] = response.MediaOverlaySegmentResponse{
+			ID:           seg.ID,
+			FragmentID:   seg.FragmentID,
+			AudioPath:    seg.AudioPath,
+			AudioURL:     buildAssetURL(seg.AudioPath),
+			ClipBeginSec: seg.ClipBeginSec,
+			ClipEndSec:   seg.ClipEndSec,
+		}
+	}
+
+	return &response.MediaOverlayResponse{
+		SmilPath: overlay.SmilPath,
+		AudioURL: buildAssetURL(overlay.AudioPath),
+		Segments: segments,
+		HasSmil:  true,
+	}, nil
 }

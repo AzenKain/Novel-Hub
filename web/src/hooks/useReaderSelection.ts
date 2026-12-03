@@ -168,6 +168,7 @@ type UseReaderSelectionArgs = {
     color: string,
     cfi_range?: string,
     note?: string,
+    is_shared?: boolean,
   ) => Promise<unknown>;
   speak: (text: string) => void;
   speakFromRange?: (
@@ -396,7 +397,11 @@ export function useReaderSelection({
     };
   }, [columnsRef, contentRef, savedSelectionRef, disabled]);
 
-  const handleHighlight = async (color: string, note?: string) => {
+  const handleHighlight = async (
+    color: string,
+    note?: string,
+    isShared?: boolean,
+  ) => {
     const saved = savedSelectionRef.current;
     const container = columnsRef.current || contentRef.current;
 
@@ -461,7 +466,19 @@ export function useReaderSelection({
     }
 
     const trimmedNote = note?.trim() || undefined;
-    await addHighlight(selectedText, start, end, color, cfiRange, trimmedNote);
+    if (isShared !== undefined) {
+      await addHighlight(
+        selectedText,
+        start,
+        end,
+        color,
+        cfiRange,
+        trimmedNote,
+        isShared,
+      );
+    } else {
+      await addHighlight(selectedText, start, end, color, cfiRange, trimmedNote);
+    }
     window.getSelection()?.removeAllRanges();
     clearActiveSelectionHighlight();
     savedSelectionRef.current = null;

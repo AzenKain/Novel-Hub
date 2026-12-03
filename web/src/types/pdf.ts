@@ -70,6 +70,7 @@ export interface PdfReaderProps {
     pageNumber: number,
     color: string,
     note?: string,
+    isShared?: boolean,
   ) => void;
   onOpenQuoteCard?: (text: string) => void;
   ttsSupported?: boolean;

@@ -16,6 +16,7 @@ type ReadListBooksPanelProps = {
   books: ReadListBook[];
   isLoading: boolean;
   isReordering: boolean;
+  readOnly?: boolean;
   onReorder: (bookIds: string[]) => void;
   onRemove: (bookId: string) => void;
   onOpenBook: (bookId: string) => void;
@@ -35,6 +36,7 @@ export const ReadListBooksPanel: React.FC<ReadListBooksPanelProps> = ({
   books,
   isLoading,
   isReordering,
+  readOnly = false,
   onReorder,
   onRemove,
   onOpenBook,
@@ -108,13 +110,15 @@ export const ReadListBooksPanel: React.FC<ReadListBooksPanelProps> = ({
           return (
             <li
               key={entry.book.id}
-              draggable
-              onDragStart={() => setDraggedIndex(index)}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={() => handleDrop(index)}
+              draggable={!readOnly}
+              onDragStart={() => !readOnly && setDraggedIndex(index)}
+              onDragOver={(e) => !readOnly && e.preventDefault()}
+              onDrop={() => !readOnly && handleDrop(index)}
               className="flex items-center gap-3 rounded-xl border border-base-200 bg-base-100 p-3 shadow-2xs transition-all hover:border-primary/40 hover:shadow-md"
             >
-              <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-base-content/30 active:cursor-grabbing" />
+              {!readOnly && (
+                <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-base-content/30 active:cursor-grabbing" />
+              )}
               <span className="w-7 shrink-0 text-center font-mono text-xs font-bold text-base-content/40">
                 {index + 1}
               </span>
@@ -148,34 +152,36 @@ export const ReadListBooksPanel: React.FC<ReadListBooksPanelProps> = ({
                 </div>
               </button>
 
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  className="btn btn-ghost btn-xs btn-square"
-                  disabled={index === 0 || isReordering}
-                  onClick={() => onReorder(movedOrder(books, index, index - 1))}
-                  title={t("library.readlist_move_up", "Move up")}
-                >
-                  <ChevronUp className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  className="btn btn-ghost btn-xs btn-square"
-                  disabled={index === books.length - 1 || isReordering}
-                  onClick={() => onReorder(movedOrder(books, index, index + 1))}
-                  title={t("library.readlist_move_down", "Move down")}
-                >
-                  <ChevronDown className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  className="btn btn-ghost btn-xs btn-square text-error hover:bg-error/10"
-                  onClick={() => onRemove(entry.book.id)}
-                  title={t(
-                    "library.readlist_remove_book",
-                    "Remove from read list",
-                  )}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              {!readOnly && (
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    className="btn btn-ghost btn-xs btn-square"
+                    disabled={index === 0 || isReordering}
+                    onClick={() => onReorder(movedOrder(books, index, index - 1))}
+                    title={t("library.readlist_move_up", "Move up")}
+                  >
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    className="btn btn-ghost btn-xs btn-square"
+                    disabled={index === books.length - 1 || isReordering}
+                    onClick={() => onReorder(movedOrder(books, index, index + 1))}
+                    title={t("library.readlist_move_down", "Move down")}
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    className="btn btn-ghost btn-xs btn-square text-error hover:bg-error/10"
+                    onClick={() => onRemove(entry.book.id)}
+                    title={t(
+                      "library.readlist_remove_book",
+                      "Remove from read list",
+                    )}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
             </li>
           );
         })}

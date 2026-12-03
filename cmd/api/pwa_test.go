@@ -55,6 +55,7 @@ func TestRevisionlessAssetsUseAShortMaxAge(t *testing.T) {
 		"/locales/id.json",
 		"/locales/th.json",
 		"/locales/it.json",
+		"/pdfjs/wasm/jbig2.wasm",
 		"/favicon.ico",
 		"/logo.svg",
 		"/pwa-192x192.png",

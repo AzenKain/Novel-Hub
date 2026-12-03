@@ -576,7 +576,12 @@
     "preview_mode_active": "プレビュー表示中",
     "bulk_download_short": "ダウンロード",
     "bulk_edit_short": "メタデータ編集",
-    "live_preview": "プレビュー"
+    "live_preview": "プレビュー",
+    "perm_book_request_create": "書籍リクエストを送信",
+    "perm_book_request_manage": "書籍リクエストを審査・管理",
+    "requests": "書籍リクエスト",
+    "requests_subtitle": "読者からのリクエストを確認し、登録済み書籍のリンクや通知を行います。",
+    "requests_empty": "一致する書籍リクエストはありません。"
   },
   "download_manager": {
     "title": "ダウンロード",
@@ -761,7 +766,13 @@
     "disabled": "無効",
     "refresh": "更新",
     "show_qr": "QRコードを表示",
-    "unknown_author": "不明な著者"
+    "unknown_author": "不明な著者",
+    "name": "名前",
+    "description": "説明",
+    "remove": "削除",
+    "auto": "自動",
+    "status": "ステータス",
+    "actions": "操作"
   },
   "library": {
     "selected": "選択中",
@@ -1013,7 +1024,37 @@
     "items_modified_notice": "{{count}}冊の変更が保存可能です",
     "bulk_save_failed": "メタデータの一括更新に失敗しました",
     "cleaner_footer_tip": "「適用」をクリックしてエディタに反映",
-    "use_raw_value": "値を使用"
+    "use_raw_value": "値を使用",
+    "club_create_title": "共有リスト / 読書クラブを作成",
+    "club_settings_title": "共有 & 読書クラブ設定",
+    "club_description_placeholder": "読書クラブのメモやトピック（任意）...",
+    "visibility_label": "公開範囲",
+    "visibility_private": "非公開（自分のみ）",
+    "visibility_shared": "共有クラブ（招待メンバー）",
+    "visibility_public": "公開（サインイン済み全員）",
+    "visibility_private_hint": "このリストはあなただけが閲覧できます。",
+    "visibility_shared_hint": "招待されたクラブメンバーのみがアクセス・編集できます。",
+    "visibility_public_hint": "この NovelHub のすべてのユーザーが閲覧できます。",
+    "visibility_public_short": "公開",
+    "visibility_shared_short": "クラブ",
+    "club_share_highlights": "メンバー間でハイライトを共有",
+    "club_members": "クラブメンバー",
+    "club_invite_email_placeholder": "メールアドレスでメンバーを招待...",
+    "club_role_member": "メンバー",
+    "club_role_editor": "編集者",
+    "club_role_viewer": "閲覧者",
+    "club_invite_btn": "招待",
+    "club_no_members": "まだメンバーがいません。上の欄から招待してください。",
+    "club_leave": "クラブを退会",
+    "club_member_added": "読書クラブにメンバーを追加しました",
+    "club_member_add_failed": "メンバーの追加に失敗しました",
+    "club_role_updated": "メンバーの権限を更新しました",
+    "club_role_update_failed": "権限の更新に失敗しました",
+    "club_member_removed": "メンバーを削除しました",
+    "club_member_remove_failed": "メンバーの削除に失敗しました",
+    "collection_updated": "コレクションを更新しました",
+    "fail_update_collection": "コレクションの更新に失敗しました",
+    "edit_or_share": "編集 & 共有"
   },
   "user": {
     "profile": "プロフィール",
@@ -1327,7 +1368,9 @@
       "drag_to_move": "ドラッグして移動",
       "resize_object": "角をドラッグしてサイズ変更",
       "reset_object_position": "位置をリセット"
-    }
+    },
+    "share_highlight_club": "読書クラブと共有",
+    "club_shared_badge": "読書クラブ"
   },
   "analytics": {
     "title": "読書分析と統計",
@@ -1681,7 +1724,11 @@
     "event_book_deleted": "書籍削除",
     "event_metadata_updated": "メタデータ更新",
     "event_reading_completed": "読書完了",
-    "event_job_failed": "ジョブ失敗"
+    "event_job_failed": "ジョブ失敗",
+    "event_request_created": "書籍リクエスト作成",
+    "event_request_approved": "書籍リクエスト承認",
+    "event_request_fulfilled": "書籍リクエスト完了",
+    "event_request_rejected": "書籍リクエスト却下"
   },
   "email": {
     "invalid": "有効なメールアドレスを入力してください",
@@ -2264,5 +2311,63 @@
   },
   "library_scope_short": "範囲",
   "scope_all_short": "すべて",
-  "scope_specific_short": "指定"
+  "scope_specific_short": "指定",
+  "audio": {
+    "play": "再生",
+    "pause": "一時停止"
+  },
+  "requests": {
+    "title": "書籍リクエスト",
+    "subtitle": "未登録の本をリクエストするか、オンライン検索で自動入力します。",
+    "new_request": "新規リクエスト",
+    "lookup_label": "オンライン検索 (Google Books / OpenLibrary / AniList)",
+    "lookup_placeholder": "タイトル・著者・ISBN で検索...",
+    "lookup_no_results": "該当なし — 手動で入力できます。",
+    "lookup_failed": "オンライン検索に失敗しました",
+    "note_label": "メモ / 形式",
+    "note_placeholder": "希望形式 (EPUB, PDF, Audiobook) や巻数...",
+    "submit_btn": "リクエスト送信",
+    "my_requests": "自分のリクエスト",
+    "status_pending": "保留中",
+    "status_approved": "承認済み",
+    "status_fulfilled": "追加完了",
+    "status_rejected": "却下",
+    "empty_mine": "まだ書籍リクエストはありません。",
+    "staff_note": "スタッフメモ",
+    "open_fulfilled": "本を開く",
+    "delete_title": "リクエストを削除",
+    "delete_confirm": "この書籍リクエストを削除してもよろしいですか？",
+    "requester": "リクエスト者",
+    "review_btn": "審査",
+    "fulfilled_book_id": "追加済み書籍 ID（任意）",
+    "fulfilled_book_id_placeholder": "ライブラリ内の書籍 UUID",
+    "submitted": "リクエストを送信しました！",
+    "submit_failed": "リクエストの送信に失敗しました",
+    "updated": "リクエストステータスを更新しました",
+    "update_failed": "ステータスの更新に失敗しました",
+    "deleted": "リクエストを削除しました",
+    "delete_failed": "リクエストの削除に失敗しました"
+  },
+  "read_along": {
+    "title": "Read-Along & 音声ペアリング",
+    "pair_ebook": "eBook をペア設定",
+    "pair_audiobook": "オーディオブックをペア設定",
+    "search_partner_placeholder": "リンクする本またはオーディオブックを検索...",
+    "link_btn": "リンク",
+    "no_matches": "一致するタイトルが見つかりません。",
+    "empty_hint": "オーディオブックとペア設定して同期再生するか、.smil 付き EPUB3 を開きます。",
+    "paired_audiobook": "ペア済みオーディオブック",
+    "paired_ebook": "ペア済み eBook",
+    "open_read_along": "Read-Along",
+    "linked": "Read-Along 用にペアリングしました",
+    "link_failed": "ペアリングに失敗しました",
+    "unlinked": "ペアリングを解除しました",
+    "switch_to_ebook": "eBook リーダーに切替",
+    "open_smil": "Read-Along 音声",
+    "open_companion": "連動オーディオ",
+    "smil_badge": "EPUB3 同期 Read-Along",
+    "sync_chapter": "現在の音声チャプターへ移動",
+    "switch_to_audio": "オーディオプレーヤーで開く",
+    "switch_to_audio_short": "音声"
+  }
 }

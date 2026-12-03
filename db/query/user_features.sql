@@ -7,22 +7,31 @@ SELECT
 
 -- name: CreateCollection :one
 INSERT INTO collections (
-    id, user_id, name
+    id, user_id, name, description, visibility, share_highlights
 ) VALUES (
-    ?, ?, ?
+    ?, ?, ?, ?, ?, ?
 )
-RETURNING id, user_id, name, created_at, updated_at;
+RETURNING id, user_id, name, description, visibility, share_highlights, created_at, updated_at;
 
 -- name: GetUserCollectionIDs :many
-SELECT id FROM collections
-WHERE user_id = sqlc.arg('user_id') AND
-    (created_at <= COALESCE(CAST(sqlc.narg('cursor_created_at') AS TEXT), '9999-12-31 23:59:59')
-     AND (sqlc.narg('cursor_created_at') IS NULL OR created_at < CAST(sqlc.narg('cursor_created_at') AS TEXT) OR id < sqlc.narg('cursor_id')))
-ORDER BY created_at DESC, id DESC
+SELECT c.id FROM collections c
+WHERE (
+    c.user_id = sqlc.arg('user_id')
+    OR EXISTS (SELECT 1 FROM collection_members cm WHERE cm.collection_id = c.id AND cm.user_id = sqlc.arg('user_id'))
+    OR (sqlc.arg('include_public') = 1 AND c.visibility = 'public')
+) AND
+    (c.created_at <= COALESCE(CAST(sqlc.narg('cursor_created_at') AS TEXT), '9999-12-31 23:59:59')
+     AND (sqlc.narg('cursor_created_at') IS NULL OR c.created_at < CAST(sqlc.narg('cursor_created_at') AS TEXT) OR c.id < sqlc.narg('cursor_id')))
+ORDER BY c.created_at DESC, c.id DESC
 LIMIT sqlc.arg('limit');
 
 -- name: GetCollectionsByIDs :many
-SELECT id, user_id, name, created_at, updated_at FROM collections WHERE id IN (sqlc.slice('ids'));
+SELECT c.id, c.user_id, COALESCE(u.full_name, u.email, '') AS owner_name, c.name, c.description, c.visibility, c.share_highlights, c.created_at, c.updated_at,
+       (SELECT COUNT(*) FROM collection_books cb WHERE cb.collection_id = c.id) AS book_count,
+       (SELECT COUNT(*) FROM collection_members cm WHERE cm.collection_id = c.id) AS member_count
+FROM collections c
+LEFT JOIN users u ON u.id = c.user_id
+WHERE c.id IN (sqlc.slice('ids'));
 
 -- name: CollectionOwnedByUser :one
 SELECT EXISTS(
@@ -30,15 +39,43 @@ SELECT EXISTS(
     WHERE id = ? AND user_id = ?
 );
 
+-- name: GetCollectionAccessRole :one
+SELECT COALESCE(
+    CASE
+        WHEN c.user_id = sqlc.arg('user_id') THEN 'owner'
+        ELSE (SELECT cm.role FROM collection_members cm WHERE cm.collection_id = c.id AND cm.user_id = sqlc.arg('user_id') LIMIT 1)
+    END,
+    CASE WHEN c.visibility = 'public' THEN 'viewer' ELSE '' END
+) AS access_role
+FROM collections c
+WHERE c.id = sqlc.arg('collection_id')
+LIMIT 1;
+
 -- name: DeleteCollection :exec
 DELETE FROM collections
 WHERE id = ? AND user_id = ?;
 
 -- name: UpdateCollection :one
 UPDATE collections
-SET name = ?
+SET name = ?, description = ?, visibility = ?, share_highlights = ?, updated_at = CURRENT_TIMESTAMP
 WHERE id = ? AND user_id = ?
-RETURNING id, user_id, name, created_at, updated_at;
+RETURNING id, user_id, name, description, visibility, share_highlights, created_at, updated_at;
+
+-- name: UpsertCollectionMember :exec
+INSERT INTO collection_members (collection_id, user_id, role)
+VALUES (?, ?, ?)
+ON CONFLICT(collection_id, user_id) DO UPDATE SET role = excluded.role;
+
+-- name: RemoveCollectionMember :exec
+DELETE FROM collection_members
+WHERE collection_id = ? AND user_id = ?;
+
+-- name: GetCollectionMembers :many
+SELECT cm.collection_id, cm.user_id, cm.role, cm.added_at, u.email, COALESCE(u.full_name, u.email) AS display_name, u.avatar_url
+FROM collection_members cm
+JOIN users u ON u.id = cm.user_id
+WHERE cm.collection_id = ? AND u.is_deleted = 0
+ORDER BY cm.added_at ASC;
 
 -- name: AddBookToCollection :exec
 INSERT INTO collection_books (

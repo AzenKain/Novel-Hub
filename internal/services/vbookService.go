@@ -17,6 +17,7 @@ import (
 	"novelhub/internal/repositories"
 	"novelhub/pkg/apperrors"
 	"novelhub/pkg/cache"
+	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/jsonx"
 )
@@ -391,7 +392,7 @@ func (s *vbookService) GetAudioPlaylist(ctx context.Context, bookID string, clai
 			}
 			tracks = append(tracks, &response.VBookAudioTrack{
 				Name: name,
-				URL:  "/api/v1/vbook/audio/stream?book_id=" + url.QueryEscape(bookID) + "&file_id=" + url.QueryEscape(f.ID),
+				URL:  config.WithBasePath("/api/v1/vbook/audio/stream?book_id=" + url.QueryEscape(bookID) + "&file_id=" + url.QueryEscape(f.ID)),
 			})
 		}
 	}
@@ -494,7 +495,7 @@ func (s *vbookService) GetTOC(ctx context.Context, baseURL string, bookID string
 		}
 		items = append(items, &response.VBookTOCItem{
 			Name: title,
-			URL:  "/api/v1/vbook/chap?book_id=" + bookID + "&chapter_id=" + c.ID,
+			URL:  config.WithBasePath("/api/v1/vbook/chap?book_id=" + bookID + "&chapter_id=" + c.ID),
 			Host: baseURL,
 		})
 	}

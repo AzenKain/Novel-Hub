@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { toast } from "react-toastify";
 import { CustomQRCode } from "@/components/common/CustomQRCode";
+import { withBasePath } from "@/config/basePath";
 import { copyText } from "@/utils/clipboard";
 
 export const VBookSyncCard: React.FC = () => {
@@ -19,9 +20,9 @@ export const VBookSyncCard: React.FC = () => {
   const [showQr, setShowQr] = useState(false);
 
   const origin = window.location.origin;
-  const pluginUrl = `${origin}/api/v1/vbook/plugin.json`;
-  const pluginZipUrl = `${origin}/api/v1/vbook/plugin.zip`;
-  const pluginAudioZipUrl = `${origin}/api/v1/vbook/plugin-audio.zip`;
+  const pluginUrl = `${origin}${withBasePath("/api/v1/vbook/plugin.json")}`;
+  const pluginZipUrl = `${origin}${withBasePath("/api/v1/vbook/plugin.zip")}`;
+  const pluginAudioZipUrl = `${origin}${withBasePath("/api/v1/vbook/plugin-audio.zip")}`;
 
   const copyToClipboard = (url: string, label: string) => {
     copyText(url).then((success) => {

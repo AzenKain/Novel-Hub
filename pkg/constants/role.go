@@ -30,6 +30,8 @@ const (
 	PermBookReviewDelete = "book.review.delete"
 	PermUserStatsRead    = "user.stats.read"
 	PermTrackerSync      = "tracker.sync"
+	PermBookRequestCreate = "book_request.create"
+	PermBookRequestManage = "book_request.manage"
 
 	PermBookUpload          = "book.upload"
 	PermBookEdit            = "book.edit"
@@ -106,6 +108,7 @@ func GetDefaultPermissionsForRole(role RoleType) []string {
 			PermBookReviewCreate,
 			PermUserStatsRead,
 			PermTrackerSync,
+			PermBookRequestCreate,
 			PermLibraryRead,
 			PermOPDSRead,
 			PermOPDSDownload,
@@ -133,6 +136,8 @@ func GetDefaultPermissionsForRole(role RoleType) []string {
 			PermBookReviewDelete,
 			PermUserStatsRead,
 			PermTrackerSync,
+			PermBookRequestCreate,
+			PermBookRequestManage,
 			PermBookUpload,
 			PermBookEdit,
 			PermBookRepair,
@@ -160,7 +165,7 @@ func GetDefaultPermissionsForRole(role RoleType) []string {
 	case RoleTypeAdmin:
 		return []string{
 			PermBookRead, PermBookTTS, PermBookSearchDeep, PermBookDownload, PermBookOffline, PermBookSendEmail, PermBookShare,
-			PermBookBookmark, PermBookCollection, PermBookHighlight, PermBookReviewCreate, PermBookReviewDelete, PermUserStatsRead, PermTrackerSync,
+			PermBookBookmark, PermBookCollection, PermBookHighlight, PermBookReviewCreate, PermBookReviewDelete, PermUserStatsRead, PermTrackerSync, PermBookRequestCreate, PermBookRequestManage,
 			PermBookUpload, PermBookEdit, PermBookRepair, PermBookMetadataFetch, PermBookDelete, PermBookDuplicateManage, PermBookArchive, PermBookBulkManage,
 			PermLibraryRead, PermLibraryManage,
 			PermOPDSRead, PermOPDSDownload, PermWebDAVRead, PermWebDAVDownload, PermKoboSync, PermKomgaSync, PermCalibreSync, PermPodcastManage,

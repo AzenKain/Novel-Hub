@@ -111,6 +111,13 @@ vi.mock("@/lib/pdfWorker", () => ({
     },
   },
   extractPdfOutlines: mocks.mockExtractOutlines,
+  getPdfAssetUrls: () => ({
+    wasmUrl: "/pdfjs/wasm/",
+    cMapUrl: "/pdfjs/cmaps/",
+    cMapPacked: true,
+    standardFontDataUrl: "/pdfjs/standard_fonts/",
+    iccUrl: "/pdfjs/iccs/",
+  }),
 }));
 
 import { PdfReader } from "./PdfReader";

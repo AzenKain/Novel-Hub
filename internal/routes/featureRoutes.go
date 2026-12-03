@@ -51,6 +51,9 @@ func FeatureRoutes(app fiber.Router, featureController *controllers.FeatureContr
 	collectionGroup.Delete("/:id", featureController.DeleteCollection)
 	collectionGroup.Post("/:id/books", featureController.AddBookToCollection)
 	collectionGroup.Delete("/:id/books/:bookId", featureController.RemoveBookFromCollection)
+	collectionGroup.Get("/:id/members", featureController.GetCollectionMembers)
+	collectionGroup.Post("/:id/members", featureController.UpsertCollectionMember)
+	collectionGroup.Delete("/:id/members/:memberId", featureController.RemoveCollectionMember)
 
 	readListGroup := app.Group("/read-lists", middlewares.JwtAccess(userRepo))
 	readListGroup.Use(middlewares.RequirePermission(permissionCache, constants.PermBookCollection))
@@ -65,6 +68,9 @@ func FeatureRoutes(app fiber.Router, featureController *controllers.FeatureContr
 	readListGroup.Delete("/:id/books/:bookId", readListController.RemoveBook)
 	readListGroup.Put("/:id/order", readListController.Reorder)
 	readListGroup.Get("/:id/next", readListController.NextInOrder)
+	readListGroup.Get("/:id/members", readListController.GetReadListMembers)
+	readListGroup.Post("/:id/members", readListController.UpsertReadListMember)
+	readListGroup.Delete("/:id/members/:memberId", readListController.RemoveReadListMember)
 
 	smartCollectionGroup := app.Group("/smart-collections", middlewares.JwtAccess(userRepo))
 	smartCollectionGroup.Use(middlewares.RequirePermission(permissionCache, constants.PermBookCollection))

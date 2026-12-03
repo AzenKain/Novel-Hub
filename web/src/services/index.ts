@@ -22,3 +22,5 @@ export * from "./audiobookService";
 export * from "./podcastService";
 export * from "./customizationService";
 export * from "./bookDoctorService";
+export * from "./bookRequestService";
+export * from "./readAlongService";

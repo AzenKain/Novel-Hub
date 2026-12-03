@@ -28,9 +28,16 @@ import (
 type FeatureService interface {
 	GetLibraryStats(ctx context.Context, claims *response.JWTClaims) (*response.LibraryStatsResponse, error)
 	CreateCollection(ctx context.Context, name string, userID string) (*response.CollectionResponse, error)
+	CreateCollectionWithOptions(ctx context.Context, dto request.CreateCollectionDto, userID string) (*response.CollectionResponse, error)
 	UpdateCollection(ctx context.Context, id, name string, userID string) (*response.CollectionResponse, error)
+	UpdateCollectionWithOptions(ctx context.Context, id string, dto request.UpdateCollectionDto, userID string) (*response.CollectionResponse, error)
 	DeleteCollection(ctx context.Context, id string, userID string) error
 	GetUserCollections(ctx context.Context, userID string, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*response.CollectionResponse, error)
+	GetUserCollectionsWithOptions(ctx context.Context, userID string, includePublic bool, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*response.CollectionResponse, error)
+	GetCollectionMembers(ctx context.Context, id string, userID string) ([]*response.ClubMemberResponse, error)
+	UpsertCollectionMember(ctx context.Context, id string, ownerUserID string, dto request.UpsertClubMemberDto) ([]*response.ClubMemberResponse, error)
+	RemoveCollectionMember(ctx context.Context, id string, actorUserID string, memberUserID string) error
+	SetUserRepository(userRepo repositories.UserRepository)
 	GetRecentReadingHistory(ctx context.Context, userID string, cursor *time.Time, cursorID string, limit int64) ([]*response.ReadingHistoryResponse, error)
 	GetReadingProgress(ctx context.Context, userID string, bookID string) (*response.ReadingProgressResponse, error)
 	RecordReadingActivity(ctx context.Context, input models.ReadingActivityInput, claims *response.JWTClaims) (*response.ReadingActivityResponse, error)
@@ -80,6 +87,7 @@ type FeatureService interface {
 type featureService struct {
 	repo           repositories.FeatureRepository
 	bookRepo       repositories.BookDBRepository
+	userRepo       repositories.UserRepository
 	settings       SettingsService
 	permissions    PermissionCache
 	txManager      database.TxManager
@@ -100,6 +108,10 @@ func (s *featureService) SetWebhookService(webhook WebhookService) {
 	s.webhookService = webhook
 }
 
+func (s *featureService) SetUserRepository(userRepo repositories.UserRepository) {
+	s.userRepo = userRepo
+}
+
 func (s *featureService) GetLibraryStats(ctx context.Context, claims *response.JWTClaims) (*response.LibraryStatsResponse, error) {
 	if isGuestClaims(claims) {
 		settings, err := s.settings.Public(ctx)
@@ -115,12 +127,18 @@ func (s *featureService) GetLibraryStats(ctx context.Context, claims *response.J
 }
 
 func (s *featureService) CreateCollection(ctx context.Context, name string, userID string) (*response.CollectionResponse, error) {
+	return s.CreateCollectionWithOptions(ctx, request.CreateCollectionDto{Name: name}, userID)
+}
+
+func (s *featureService) CreateCollectionWithOptions(ctx context.Context, dto request.CreateCollectionDto, userID string) (*response.CollectionResponse, error) {
 	id := uuid.Must(uuid.NewV7()).String()
-	col, err := s.repo.CreateCollection(ctx, id, name, userID)
+	col, err := s.repo.CreateCollectionWithOptions(ctx, id, strings.TrimSpace(dto.Name), dto.Description, dto.Visibility, dto.ShareHighlights, userID)
 	if err != nil {
 		return nil, err
 	}
-	return col.ToResponse(), nil
+	res := col.ToResponse()
+	res.AccessRole = "owner"
+	return res, nil
 }
 
 func (s *featureService) UpdateCollection(ctx context.Context, id, name string, userID string) (*response.CollectionResponse, error) {
@@ -128,7 +146,26 @@ func (s *featureService) UpdateCollection(ctx context.Context, id, name string, 
 	if err != nil {
 		return nil, err
 	}
-	return col.ToResponse(), nil
+	res := col.ToResponse()
+	res.AccessRole = "owner"
+	return res, nil
+}
+
+func (s *featureService) UpdateCollectionWithOptions(ctx context.Context, id string, dto request.UpdateCollectionDto, userID string) (*response.CollectionResponse, error) {
+	owned, err := s.repo.CollectionOwnedByUser(ctx, id, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !owned {
+		return nil, apperrors.New(apperrors.ErrForbidden, "Only the owner can update this collection")
+	}
+	col, err := s.repo.UpdateCollectionWithOptions(ctx, id, strings.TrimSpace(dto.Name), dto.Description, dto.Visibility, dto.ShareHighlights, userID)
+	if err != nil {
+		return nil, err
+	}
+	res := col.ToResponse()
+	res.AccessRole = "owner"
+	return res, nil
 }
 
 func (s *featureService) DeleteCollection(ctx context.Context, id string, userID string) error {
@@ -136,14 +173,78 @@ func (s *featureService) DeleteCollection(ctx context.Context, id string, userID
 }
 
 func (s *featureService) GetUserCollections(ctx context.Context, userID string, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*response.CollectionResponse, error) {
+	return s.GetUserCollectionsWithOptions(ctx, userID, true, cursorCreatedAt, cursorID, limit)
+}
+
+func (s *featureService) GetUserCollectionsWithOptions(ctx context.Context, userID string, includePublic bool, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*response.CollectionResponse, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	cols, err := s.repo.GetUserCollections(ctx, userID, cursorCreatedAt, cursorID, limit)
+	cols, err := s.repo.GetUserCollectionsWithOptions(ctx, userID, includePublic, cursorCreatedAt, cursorID, limit)
 	if err != nil {
 		return nil, err
 	}
-	return models.CollectionEntitiesToResponse(cols), nil
+	out := models.CollectionEntitiesToResponse(cols)
+	for _, item := range out {
+		if item.UserID == userID {
+			item.AccessRole = "owner"
+			continue
+		}
+		if role, rErr := s.repo.GetCollectionAccessRole(ctx, item.ID, userID); rErr == nil {
+			item.AccessRole = role
+		}
+	}
+	return out, nil
+}
+
+func (s *featureService) GetCollectionMembers(ctx context.Context, id string, userID string) ([]*response.ClubMemberResponse, error) {
+	role, err := s.repo.GetCollectionAccessRole(ctx, id, userID)
+	if err != nil {
+		return nil, err
+	}
+	if role == "" {
+		return nil, apperrors.New(apperrors.ErrForbidden, "Collection is not accessible")
+	}
+	return s.repo.GetCollectionMembers(ctx, id)
+}
+
+func (s *featureService) UpsertCollectionMember(ctx context.Context, id string, ownerUserID string, dto request.UpsertClubMemberDto) ([]*response.ClubMemberResponse, error) {
+	owned, err := s.repo.CollectionOwnedByUser(ctx, id, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	if !owned {
+		return nil, apperrors.New(apperrors.ErrForbidden, "Only the collection owner can manage members")
+	}
+	if s.userRepo == nil {
+		return nil, apperrors.New(apperrors.ErrInternalError, "User lookup is unavailable")
+	}
+	target, err := s.userRepo.GetByEmail(ctx, strings.TrimSpace(dto.Email))
+	if err != nil || target == nil {
+		return nil, apperrors.New(apperrors.ErrNotFound, "User with that email was not found")
+	}
+	if target.ID == ownerUserID {
+		return nil, apperrors.New(apperrors.ErrBadRequest, "Collection owner is already part of the club")
+	}
+	role := dto.Role
+	if role != "editor" {
+		role = "member"
+	}
+	if err := s.repo.UpsertCollectionMember(ctx, id, target.ID, role); err != nil {
+		return nil, err
+	}
+	return s.repo.GetCollectionMembers(ctx, id)
+}
+
+func (s *featureService) RemoveCollectionMember(ctx context.Context, id string, actorUserID string, memberUserID string) error {
+	owned, err := s.repo.CollectionOwnedByUser(ctx, id, actorUserID)
+	if err != nil {
+		return err
+	}
+	if !owned && actorUserID != memberUserID {
+		return apperrors.New(apperrors.ErrForbidden, "Only the owner or member themselves can remove membership")
+	}
+	return s.repo.RemoveCollectionMember(ctx, id, memberUserID)
 }
 
 func (s *featureService) GetRecentReadingHistory(ctx context.Context, userID string, cursor *time.Time, cursorID string, limit int64) ([]*response.ReadingHistoryResponse, error) {
@@ -581,24 +682,27 @@ func cleanStringPtr(value *string) *string {
 	return &next
 }
 
-func (s *featureService) AddBookToCollection(ctx context.Context, userID string, collectionID string, bookID string) error {
-	owned, err := s.repo.CollectionOwnedByUser(ctx, collectionID, userID)
+func (s *featureService) canEditCollection(ctx context.Context, collectionID, userID string) error {
+	role, err := s.repo.GetCollectionAccessRole(ctx, collectionID, userID)
 	if err != nil {
 		return err
 	}
-	if !owned {
+	if role != "owner" && role != "editor" {
 		return apperrors.New(apperrors.ErrForbidden, "Collection permission denied")
+	}
+	return nil
+}
+
+func (s *featureService) AddBookToCollection(ctx context.Context, userID string, collectionID string, bookID string) error {
+	if err := s.canEditCollection(ctx, collectionID, userID); err != nil {
+		return err
 	}
 	return s.repo.AddBookToCollection(ctx, collectionID, bookID)
 }
 
 func (s *featureService) RemoveBookFromCollection(ctx context.Context, userID string, collectionID string, bookID string) error {
-	owned, err := s.repo.CollectionOwnedByUser(ctx, collectionID, userID)
-	if err != nil {
+	if err := s.canEditCollection(ctx, collectionID, userID); err != nil {
 		return err
-	}
-	if !owned {
-		return apperrors.New(apperrors.ErrForbidden, "Collection permission denied")
 	}
 	return s.repo.RemoveBookFromCollection(ctx, collectionID, bookID)
 }

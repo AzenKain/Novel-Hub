@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"strings"
+	"time"
 )
 
 const appendBookToReadList = `-- name: AppendBookToReadList :exec
@@ -68,33 +69,50 @@ func (q *Queries) CountBooksInReadLists(ctx context.Context, readListIds interfa
 
 const createReadList = `-- name: CreateReadList :one
 INSERT INTO read_lists (
-    id, user_id, name, description
+    id, user_id, name, description, visibility, share_highlights
 ) VALUES (
-    ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?
 )
-RETURNING id, user_id, name, description, created_at, updated_at
+RETURNING id, user_id, name, description, visibility, share_highlights, created_at, updated_at
 `
 
 type CreateReadListParams struct {
-	ID          string         `json:"id"`
-	UserID      string         `json:"user_id"`
-	Name        string         `json:"name"`
-	Description sql.NullString `json:"description"`
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
 }
 
-func (q *Queries) CreateReadList(ctx context.Context, arg CreateReadListParams) (ReadList, error) {
+type CreateReadListRow struct {
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       sql.NullTime   `json:"updated_at"`
+}
+
+func (q *Queries) CreateReadList(ctx context.Context, arg CreateReadListParams) (CreateReadListRow, error) {
 	row := q.queryRow(ctx, q.createReadListStmt, createReadList,
 		arg.ID,
 		arg.UserID,
 		arg.Name,
 		arg.Description,
+		arg.Visibility,
+		arg.ShareHighlights,
 	)
-	var i ReadList
+	var i CreateReadListRow
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
 		&i.Name,
 		&i.Description,
+		&i.Visibility,
+		&i.ShareHighlights,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -169,6 +187,31 @@ func (q *Queries) GetNextInReadList(ctx context.Context, arg GetNextInReadListPa
 	return i, err
 }
 
+const getReadListAccessRole = `-- name: GetReadListAccessRole :one
+SELECT COALESCE(
+    CASE
+        WHEN rl.user_id = ?1 THEN 'owner'
+        ELSE (SELECT rm.role FROM read_list_members rm WHERE rm.read_list_id = rl.id AND rm.user_id = ?1 LIMIT 1)
+    END,
+    CASE WHEN rl.visibility = 'public' THEN 'viewer' ELSE '' END
+) AS access_role
+FROM read_lists rl
+WHERE rl.id = ?2
+LIMIT 1
+`
+
+type GetReadListAccessRoleParams struct {
+	UserID     string `json:"user_id"`
+	ReadListID string `json:"read_list_id"`
+}
+
+func (q *Queries) GetReadListAccessRole(ctx context.Context, arg GetReadListAccessRoleParams) (interface{}, error) {
+	row := q.queryRow(ctx, q.getReadListAccessRoleStmt, getReadListAccessRole, arg.UserID, arg.ReadListID)
+	var access_role interface{}
+	err := row.Scan(&access_role)
+	return access_role, err
+}
+
 const getReadListBookIDs = `-- name: GetReadListBookIDs :many
 SELECT book_id FROM read_list_books
 WHERE read_list_id = ?
@@ -198,12 +241,77 @@ func (q *Queries) GetReadListBookIDs(ctx context.Context, readListID string) ([]
 	return items, nil
 }
 
-const getReadListsByIDs = `-- name: GetReadListsByIDs :many
-SELECT id, user_id, name, description, created_at, updated_at
-FROM read_lists WHERE id IN (/*SLICE:ids*/?)
+const getReadListMembers = `-- name: GetReadListMembers :many
+SELECT rm.read_list_id, rm.user_id, rm.role, rm.added_at, u.email, COALESCE(u.full_name, u.email) AS display_name, u.avatar_url
+FROM read_list_members rm
+JOIN users u ON u.id = rm.user_id
+WHERE rm.read_list_id = ? AND u.is_deleted = 0
+ORDER BY rm.added_at ASC
 `
 
-func (q *Queries) GetReadListsByIDs(ctx context.Context, ids []string) ([]ReadList, error) {
+type GetReadListMembersRow struct {
+	ReadListID  string         `json:"read_list_id"`
+	UserID      string         `json:"user_id"`
+	Role        string         `json:"role"`
+	AddedAt     sql.NullTime   `json:"added_at"`
+	Email       string         `json:"email"`
+	DisplayName string         `json:"display_name"`
+	AvatarUrl   sql.NullString `json:"avatar_url"`
+}
+
+func (q *Queries) GetReadListMembers(ctx context.Context, readListID string) ([]GetReadListMembersRow, error) {
+	rows, err := q.query(ctx, q.getReadListMembersStmt, getReadListMembers, readListID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetReadListMembersRow{}
+	for rows.Next() {
+		var i GetReadListMembersRow
+		if err := rows.Scan(
+			&i.ReadListID,
+			&i.UserID,
+			&i.Role,
+			&i.AddedAt,
+			&i.Email,
+			&i.DisplayName,
+			&i.AvatarUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getReadListsByIDs = `-- name: GetReadListsByIDs :many
+SELECT rl.id, rl.user_id, COALESCE(u.full_name, u.email, '') AS owner_name, rl.name, rl.description, rl.visibility, rl.share_highlights, rl.created_at, rl.updated_at,
+       (SELECT COUNT(*) FROM read_list_members rm WHERE rm.read_list_id = rl.id) AS member_count
+FROM read_lists rl
+LEFT JOIN users u ON u.id = rl.user_id
+WHERE rl.id IN (/*SLICE:ids*/?)
+`
+
+type GetReadListsByIDsRow struct {
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	OwnerName       string         `json:"owner_name"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       sql.NullTime   `json:"updated_at"`
+	MemberCount     int64          `json:"member_count"`
+}
+
+func (q *Queries) GetReadListsByIDs(ctx context.Context, ids []string) ([]GetReadListsByIDsRow, error) {
 	query := getReadListsByIDs
 	var queryParams []interface{}
 	if len(ids) > 0 {
@@ -219,16 +327,20 @@ func (q *Queries) GetReadListsByIDs(ctx context.Context, ids []string) ([]ReadLi
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ReadList{}
+	items := []GetReadListsByIDsRow{}
 	for rows.Next() {
-		var i ReadList
+		var i GetReadListsByIDsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserID,
+			&i.OwnerName,
 			&i.Name,
 			&i.Description,
+			&i.Visibility,
+			&i.ShareHighlights,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.MemberCount,
 		); err != nil {
 			return nil, err
 		}
@@ -244,16 +356,21 @@ func (q *Queries) GetReadListsByIDs(ctx context.Context, ids []string) ([]ReadLi
 }
 
 const getUserReadListIDs = `-- name: GetUserReadListIDs :many
-SELECT id FROM read_lists
-WHERE user_id = ?1 AND
-    (created_at <= COALESCE(CAST(?2 AS TEXT), '9999-12-31 23:59:59')
-     AND (?2 IS NULL OR created_at < CAST(?2 AS TEXT) OR id < ?3))
-ORDER BY created_at DESC, id DESC
-LIMIT ?4
+SELECT rl.id FROM read_lists rl
+WHERE (
+    rl.user_id = ?1
+    OR EXISTS (SELECT 1 FROM read_list_members rm WHERE rm.read_list_id = rl.id AND rm.user_id = ?1)
+    OR (?2 = 1 AND rl.visibility = 'public')
+) AND
+    (rl.created_at <= COALESCE(CAST(?3 AS TEXT), '9999-12-31 23:59:59')
+     AND (?3 IS NULL OR rl.created_at < CAST(?3 AS TEXT) OR rl.id < ?4))
+ORDER BY rl.created_at DESC, rl.id DESC
+LIMIT ?5
 `
 
 type GetUserReadListIDsParams struct {
 	UserID          string         `json:"user_id"`
+	IncludePublic   interface{}    `json:"include_public"`
 	CursorCreatedAt sql.NullString `json:"cursor_created_at"`
 	CursorID        sql.NullString `json:"cursor_id"`
 	Limit           int64          `json:"limit"`
@@ -262,6 +379,7 @@ type GetUserReadListIDsParams struct {
 func (q *Queries) GetUserReadListIDs(ctx context.Context, arg GetUserReadListIDsParams) ([]string, error) {
 	rows, err := q.query(ctx, q.getUserReadListIDsStmt, getUserReadListIDs,
 		arg.UserID,
+		arg.IncludePublic,
 		arg.CursorCreatedAt,
 		arg.CursorID,
 		arg.Limit,
@@ -359,6 +477,21 @@ func (q *Queries) RemoveBookFromReadList(ctx context.Context, arg RemoveBookFrom
 	return err
 }
 
+const removeReadListMember = `-- name: RemoveReadListMember :exec
+DELETE FROM read_list_members
+WHERE read_list_id = ? AND user_id = ?
+`
+
+type RemoveReadListMemberParams struct {
+	ReadListID string `json:"read_list_id"`
+	UserID     string `json:"user_id"`
+}
+
+func (q *Queries) RemoveReadListMember(ctx context.Context, arg RemoveReadListMemberParams) error {
+	_, err := q.exec(ctx, q.removeReadListMemberStmt, removeReadListMember, arg.ReadListID, arg.UserID)
+	return err
+}
+
 const setReadListBookPosition = `-- name: SetReadListBookPosition :exec
 UPDATE read_list_books
 SET position = ?1
@@ -378,33 +511,67 @@ func (q *Queries) SetReadListBookPosition(ctx context.Context, arg SetReadListBo
 
 const updateReadList = `-- name: UpdateReadList :one
 UPDATE read_lists
-SET name = ?, description = ?, updated_at = CURRENT_TIMESTAMP
+SET name = ?, description = ?, visibility = ?, share_highlights = ?, updated_at = CURRENT_TIMESTAMP
 WHERE id = ? AND user_id = ?
-RETURNING id, user_id, name, description, created_at, updated_at
+RETURNING id, user_id, name, description, visibility, share_highlights, created_at, updated_at
 `
 
 type UpdateReadListParams struct {
-	Name        string         `json:"name"`
-	Description sql.NullString `json:"description"`
-	ID          string         `json:"id"`
-	UserID      string         `json:"user_id"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
 }
 
-func (q *Queries) UpdateReadList(ctx context.Context, arg UpdateReadListParams) (ReadList, error) {
+type UpdateReadListRow struct {
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       sql.NullTime   `json:"updated_at"`
+}
+
+func (q *Queries) UpdateReadList(ctx context.Context, arg UpdateReadListParams) (UpdateReadListRow, error) {
 	row := q.queryRow(ctx, q.updateReadListStmt, updateReadList,
 		arg.Name,
 		arg.Description,
+		arg.Visibility,
+		arg.ShareHighlights,
 		arg.ID,
 		arg.UserID,
 	)
-	var i ReadList
+	var i UpdateReadListRow
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
 		&i.Name,
 		&i.Description,
+		&i.Visibility,
+		&i.ShareHighlights,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const upsertReadListMember = `-- name: UpsertReadListMember :exec
+INSERT INTO read_list_members (read_list_id, user_id, role)
+VALUES (?, ?, ?)
+ON CONFLICT(read_list_id, user_id) DO UPDATE SET role = excluded.role
+`
+
+type UpsertReadListMemberParams struct {
+	ReadListID string `json:"read_list_id"`
+	UserID     string `json:"user_id"`
+	Role       string `json:"role"`
+}
+
+func (q *Queries) UpsertReadListMember(ctx context.Context, arg UpsertReadListMemberParams) error {
+	_, err := q.exec(ctx, q.upsertReadListMemberStmt, upsertReadListMember, arg.ReadListID, arg.UserID, arg.Role)
+	return err
 }

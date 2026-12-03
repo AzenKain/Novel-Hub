@@ -62,6 +62,7 @@ type BookService interface {
 	GetReaderBootstrap(ctx context.Context, bookID string, fileID string) (*models.ReaderBootstrapEntity, error)
 	GetReaderBootstrapWithAccess(ctx context.Context, bookID string, fileID string, claims *response.JWTClaims) (*response.ReaderBootstrapResponse, error)
 	GetChapterHTML(ctx context.Context, bookID string, chapterID string, fileID string) (string, error)
+	GetMediaOverlay(ctx context.Context, bookID string, chapterID string, fileID string) (*response.MediaOverlayResponse, error)
 	GetPresentationDeck(ctx context.Context, bookID string, fileID string) (*response.DeckDocumentResponse, error)
 	GetSpreadsheet(ctx context.Context, bookID string, fileID string, sheet *int, rowStart int, rowLimit int) (*response.GridDocumentResponse, error)
 	GetAsset(ctx context.Context, bookID string, assetPath string, fileID string) (*models.ReaderAssetEntity, error)

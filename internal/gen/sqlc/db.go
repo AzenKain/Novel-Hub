@@ -114,6 +114,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.countAuditLogsStmt, err = db.PrepareContext(ctx, countAuditLogs); err != nil {
 		return nil, fmt.Errorf("error preparing query CountAuditLogs: %w", err)
 	}
+	if q.countBookRequestsStmt, err = db.PrepareContext(ctx, countBookRequests); err != nil {
+		return nil, fmt.Errorf("error preparing query CountBookRequests: %w", err)
+	}
 	if q.countBooksInReadListsStmt, err = db.PrepareContext(ctx, countBooksInReadLists); err != nil {
 		return nil, fmt.Errorf("error preparing query CountBooksInReadLists: %w", err)
 	}
@@ -158,6 +161,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.createBookFileStmt, err = db.PrepareContext(ctx, createBookFile); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateBookFile: %w", err)
+	}
+	if q.createBookRequestStmt, err = db.PrepareContext(ctx, createBookRequest); err != nil {
+		return nil, fmt.Errorf("error preparing query CreateBookRequest: %w", err)
 	}
 	if q.createBookShareEventStmt, err = db.PrepareContext(ctx, createBookShareEvent); err != nil {
 		return nil, fmt.Errorf("error preparing query CreateBookShareEvent: %w", err)
@@ -264,6 +270,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.deleteBookReadStatsStmt, err = db.PrepareContext(ctx, deleteBookReadStats); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteBookReadStats: %w", err)
 	}
+	if q.deleteBookRequestStmt, err = db.PrepareContext(ctx, deleteBookRequest); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteBookRequest: %w", err)
+	}
 	if q.deleteBookReviewStmt, err = db.PrepareContext(ctx, deleteBookReview); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteBookReview: %w", err)
 	}
@@ -341,6 +350,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.deletePodcastStmt, err = db.PrepareContext(ctx, deletePodcast); err != nil {
 		return nil, fmt.Errorf("error preparing query DeletePodcast: %w", err)
+	}
+	if q.deleteReadAlongLinkStmt, err = db.PrepareContext(ctx, deleteReadAlongLink); err != nil {
+		return nil, fmt.Errorf("error preparing query DeleteReadAlongLink: %w", err)
 	}
 	if q.deleteReadListStmt, err = db.PrepareContext(ctx, deleteReadList); err != nil {
 		return nil, fmt.Errorf("error preparing query DeleteReadList: %w", err)
@@ -453,6 +465,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getBookReadStatsStmt, err = db.PrepareContext(ctx, getBookReadStats); err != nil {
 		return nil, fmt.Errorf("error preparing query GetBookReadStats: %w", err)
 	}
+	if q.getBookRequestByIDStmt, err = db.PrepareContext(ctx, getBookRequestByID); err != nil {
+		return nil, fmt.Errorf("error preparing query GetBookRequestByID: %w", err)
+	}
+	if q.getBookRequestsByIDsStmt, err = db.PrepareContext(ctx, getBookRequestsByIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query GetBookRequestsByIDs: %w", err)
+	}
 	if q.getBookReviewStmt, err = db.PrepareContext(ctx, getBookReview); err != nil {
 		return nil, fmt.Errorf("error preparing query GetBookReview: %w", err)
 	}
@@ -482,6 +500,18 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.getChaptersByIDsStmt, err = db.PrepareContext(ctx, getChaptersByIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetChaptersByIDs: %w", err)
+	}
+	if q.getClubHighlightsByBookStmt, err = db.PrepareContext(ctx, getClubHighlightsByBook); err != nil {
+		return nil, fmt.Errorf("error preparing query GetClubHighlightsByBook: %w", err)
+	}
+	if q.getClubHighlightsByChapterStmt, err = db.PrepareContext(ctx, getClubHighlightsByChapter); err != nil {
+		return nil, fmt.Errorf("error preparing query GetClubHighlightsByChapter: %w", err)
+	}
+	if q.getCollectionAccessRoleStmt, err = db.PrepareContext(ctx, getCollectionAccessRole); err != nil {
+		return nil, fmt.Errorf("error preparing query GetCollectionAccessRole: %w", err)
+	}
+	if q.getCollectionMembersStmt, err = db.PrepareContext(ctx, getCollectionMembers); err != nil {
+		return nil, fmt.Errorf("error preparing query GetCollectionMembers: %w", err)
 	}
 	if q.getCollectionsByIDsStmt, err = db.PrepareContext(ctx, getCollectionsByIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetCollectionsByIDs: %w", err)
@@ -615,8 +645,17 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.getRandomBookIDsStmt, err = db.PrepareContext(ctx, getRandomBookIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetRandomBookIDs: %w", err)
 	}
+	if q.getReadAlongLinkByIDStmt, err = db.PrepareContext(ctx, getReadAlongLinkByID); err != nil {
+		return nil, fmt.Errorf("error preparing query GetReadAlongLinkByID: %w", err)
+	}
+	if q.getReadListAccessRoleStmt, err = db.PrepareContext(ctx, getReadListAccessRole); err != nil {
+		return nil, fmt.Errorf("error preparing query GetReadListAccessRole: %w", err)
+	}
 	if q.getReadListBookIDsStmt, err = db.PrepareContext(ctx, getReadListBookIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetReadListBookIDs: %w", err)
+	}
+	if q.getReadListMembersStmt, err = db.PrepareContext(ctx, getReadListMembers); err != nil {
+		return nil, fmt.Errorf("error preparing query GetReadListMembers: %w", err)
 	}
 	if q.getReadListsByIDsStmt, err = db.PrepareContext(ctx, getReadListsByIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query GetReadListsByIDs: %w", err)
@@ -780,6 +819,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listBookIDsByLibraryStmt, err = db.PrepareContext(ctx, listBookIDsByLibrary); err != nil {
 		return nil, fmt.Errorf("error preparing query ListBookIDsByLibrary: %w", err)
 	}
+	if q.listBookRequestIDsStmt, err = db.PrepareContext(ctx, listBookRequestIDs); err != nil {
+		return nil, fmt.Errorf("error preparing query ListBookRequestIDs: %w", err)
+	}
 	if q.listBookReviewCompositeKeysStmt, err = db.PrepareContext(ctx, listBookReviewCompositeKeys); err != nil {
 		return nil, fmt.Errorf("error preparing query ListBookReviewCompositeKeys: %w", err)
 	}
@@ -869,6 +911,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.listRatingsWithCountStmt, err = db.PrepareContext(ctx, listRatingsWithCount); err != nil {
 		return nil, fmt.Errorf("error preparing query ListRatingsWithCount: %w", err)
+	}
+	if q.listReadAlongLinksByBookStmt, err = db.PrepareContext(ctx, listReadAlongLinksByBook); err != nil {
+		return nil, fmt.Errorf("error preparing query ListReadAlongLinksByBook: %w", err)
 	}
 	if q.listRolePermissionIDsStmt, err = db.PrepareContext(ctx, listRolePermissionIDs); err != nil {
 		return nil, fmt.Errorf("error preparing query ListRolePermissionIDs: %w", err)
@@ -1020,6 +1065,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.removeBookTagStmt, err = db.PrepareContext(ctx, removeBookTag); err != nil {
 		return nil, fmt.Errorf("error preparing query RemoveBookTag: %w", err)
 	}
+	if q.removeCollectionMemberStmt, err = db.PrepareContext(ctx, removeCollectionMember); err != nil {
+		return nil, fmt.Errorf("error preparing query RemoveCollectionMember: %w", err)
+	}
+	if q.removeReadListMemberStmt, err = db.PrepareContext(ctx, removeReadListMember); err != nil {
+		return nil, fmt.Errorf("error preparing query RemoveReadListMember: %w", err)
+	}
 	if q.repointHighlightChaptersStmt, err = db.PrepareContext(ctx, repointHighlightChapters); err != nil {
 		return nil, fmt.Errorf("error preparing query RepointHighlightChapters: %w", err)
 	}
@@ -1091,6 +1142,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.updateBookRatingStatsStmt, err = db.PrepareContext(ctx, updateBookRatingStats); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateBookRatingStats: %w", err)
+	}
+	if q.updateBookRequestStatusStmt, err = db.PrepareContext(ctx, updateBookRequestStatus); err != nil {
+		return nil, fmt.Errorf("error preparing query UpdateBookRequestStatus: %w", err)
 	}
 	if q.updateCollectionStmt, err = db.PrepareContext(ctx, updateCollection); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateCollection: %w", err)
@@ -1203,6 +1257,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.upsertBookmarkStmt, err = db.PrepareContext(ctx, upsertBookmark); err != nil {
 		return nil, fmt.Errorf("error preparing query UpsertBookmark: %w", err)
 	}
+	if q.upsertCollectionMemberStmt, err = db.PrepareContext(ctx, upsertCollectionMember); err != nil {
+		return nil, fmt.Errorf("error preparing query UpsertCollectionMember: %w", err)
+	}
 	if q.upsertKoboAuthTokenStmt, err = db.PrepareContext(ctx, upsertKoboAuthToken); err != nil {
 		return nil, fmt.Errorf("error preparing query UpsertKoboAuthToken: %w", err)
 	}
@@ -1214,6 +1271,12 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	}
 	if q.upsertPodcastEpisodeStmt, err = db.PrepareContext(ctx, upsertPodcastEpisode); err != nil {
 		return nil, fmt.Errorf("error preparing query UpsertPodcastEpisode: %w", err)
+	}
+	if q.upsertReadAlongLinkStmt, err = db.PrepareContext(ctx, upsertReadAlongLink); err != nil {
+		return nil, fmt.Errorf("error preparing query UpsertReadAlongLink: %w", err)
+	}
+	if q.upsertReadListMemberStmt, err = db.PrepareContext(ctx, upsertReadListMember); err != nil {
+		return nil, fmt.Errorf("error preparing query UpsertReadListMember: %w", err)
 	}
 	if q.upsertReadingProgressStmt, err = db.PrepareContext(ctx, upsertReadingProgress); err != nil {
 		return nil, fmt.Errorf("error preparing query UpsertReadingProgress: %w", err)
@@ -1394,6 +1457,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing countAuditLogsStmt: %w", cerr)
 		}
 	}
+	if q.countBookRequestsStmt != nil {
+		if cerr := q.countBookRequestsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing countBookRequestsStmt: %w", cerr)
+		}
+	}
 	if q.countBooksInReadListsStmt != nil {
 		if cerr := q.countBooksInReadListsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing countBooksInReadListsStmt: %w", cerr)
@@ -1467,6 +1535,11 @@ func (q *Queries) Close() error {
 	if q.createBookFileStmt != nil {
 		if cerr := q.createBookFileStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing createBookFileStmt: %w", cerr)
+		}
+	}
+	if q.createBookRequestStmt != nil {
+		if cerr := q.createBookRequestStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing createBookRequestStmt: %w", cerr)
 		}
 	}
 	if q.createBookShareEventStmt != nil {
@@ -1644,6 +1717,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing deleteBookReadStatsStmt: %w", cerr)
 		}
 	}
+	if q.deleteBookRequestStmt != nil {
+		if cerr := q.deleteBookRequestStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteBookRequestStmt: %w", cerr)
+		}
+	}
 	if q.deleteBookReviewStmt != nil {
 		if cerr := q.deleteBookReviewStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing deleteBookReviewStmt: %w", cerr)
@@ -1772,6 +1850,11 @@ func (q *Queries) Close() error {
 	if q.deletePodcastStmt != nil {
 		if cerr := q.deletePodcastStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing deletePodcastStmt: %w", cerr)
+		}
+	}
+	if q.deleteReadAlongLinkStmt != nil {
+		if cerr := q.deleteReadAlongLinkStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing deleteReadAlongLinkStmt: %w", cerr)
 		}
 	}
 	if q.deleteReadListStmt != nil {
@@ -1959,6 +2042,16 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getBookReadStatsStmt: %w", cerr)
 		}
 	}
+	if q.getBookRequestByIDStmt != nil {
+		if cerr := q.getBookRequestByIDStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getBookRequestByIDStmt: %w", cerr)
+		}
+	}
+	if q.getBookRequestsByIDsStmt != nil {
+		if cerr := q.getBookRequestsByIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getBookRequestsByIDsStmt: %w", cerr)
+		}
+	}
 	if q.getBookReviewStmt != nil {
 		if cerr := q.getBookReviewStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getBookReviewStmt: %w", cerr)
@@ -2007,6 +2100,26 @@ func (q *Queries) Close() error {
 	if q.getChaptersByIDsStmt != nil {
 		if cerr := q.getChaptersByIDsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getChaptersByIDsStmt: %w", cerr)
+		}
+	}
+	if q.getClubHighlightsByBookStmt != nil {
+		if cerr := q.getClubHighlightsByBookStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getClubHighlightsByBookStmt: %w", cerr)
+		}
+	}
+	if q.getClubHighlightsByChapterStmt != nil {
+		if cerr := q.getClubHighlightsByChapterStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getClubHighlightsByChapterStmt: %w", cerr)
+		}
+	}
+	if q.getCollectionAccessRoleStmt != nil {
+		if cerr := q.getCollectionAccessRoleStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getCollectionAccessRoleStmt: %w", cerr)
+		}
+	}
+	if q.getCollectionMembersStmt != nil {
+		if cerr := q.getCollectionMembersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getCollectionMembersStmt: %w", cerr)
 		}
 	}
 	if q.getCollectionsByIDsStmt != nil {
@@ -2229,9 +2342,24 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing getRandomBookIDsStmt: %w", cerr)
 		}
 	}
+	if q.getReadAlongLinkByIDStmt != nil {
+		if cerr := q.getReadAlongLinkByIDStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getReadAlongLinkByIDStmt: %w", cerr)
+		}
+	}
+	if q.getReadListAccessRoleStmt != nil {
+		if cerr := q.getReadListAccessRoleStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getReadListAccessRoleStmt: %w", cerr)
+		}
+	}
 	if q.getReadListBookIDsStmt != nil {
 		if cerr := q.getReadListBookIDsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing getReadListBookIDsStmt: %w", cerr)
+		}
+	}
+	if q.getReadListMembersStmt != nil {
+		if cerr := q.getReadListMembersStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing getReadListMembersStmt: %w", cerr)
 		}
 	}
 	if q.getReadListsByIDsStmt != nil {
@@ -2504,6 +2632,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listBookIDsByLibraryStmt: %w", cerr)
 		}
 	}
+	if q.listBookRequestIDsStmt != nil {
+		if cerr := q.listBookRequestIDsStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listBookRequestIDsStmt: %w", cerr)
+		}
+	}
 	if q.listBookReviewCompositeKeysStmt != nil {
 		if cerr := q.listBookReviewCompositeKeysStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listBookReviewCompositeKeysStmt: %w", cerr)
@@ -2652,6 +2785,11 @@ func (q *Queries) Close() error {
 	if q.listRatingsWithCountStmt != nil {
 		if cerr := q.listRatingsWithCountStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing listRatingsWithCountStmt: %w", cerr)
+		}
+	}
+	if q.listReadAlongLinksByBookStmt != nil {
+		if cerr := q.listReadAlongLinksByBookStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listReadAlongLinksByBookStmt: %w", cerr)
 		}
 	}
 	if q.listRolePermissionIDsStmt != nil {
@@ -2904,6 +3042,16 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing removeBookTagStmt: %w", cerr)
 		}
 	}
+	if q.removeCollectionMemberStmt != nil {
+		if cerr := q.removeCollectionMemberStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing removeCollectionMemberStmt: %w", cerr)
+		}
+	}
+	if q.removeReadListMemberStmt != nil {
+		if cerr := q.removeReadListMemberStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing removeReadListMemberStmt: %w", cerr)
+		}
+	}
 	if q.repointHighlightChaptersStmt != nil {
 		if cerr := q.repointHighlightChaptersStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing repointHighlightChaptersStmt: %w", cerr)
@@ -3022,6 +3170,11 @@ func (q *Queries) Close() error {
 	if q.updateBookRatingStatsStmt != nil {
 		if cerr := q.updateBookRatingStatsStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateBookRatingStatsStmt: %w", cerr)
+		}
+	}
+	if q.updateBookRequestStatusStmt != nil {
+		if cerr := q.updateBookRequestStatusStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing updateBookRequestStatusStmt: %w", cerr)
 		}
 	}
 	if q.updateCollectionStmt != nil {
@@ -3209,6 +3362,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing upsertBookmarkStmt: %w", cerr)
 		}
 	}
+	if q.upsertCollectionMemberStmt != nil {
+		if cerr := q.upsertCollectionMemberStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing upsertCollectionMemberStmt: %w", cerr)
+		}
+	}
 	if q.upsertKoboAuthTokenStmt != nil {
 		if cerr := q.upsertKoboAuthTokenStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing upsertKoboAuthTokenStmt: %w", cerr)
@@ -3227,6 +3385,16 @@ func (q *Queries) Close() error {
 	if q.upsertPodcastEpisodeStmt != nil {
 		if cerr := q.upsertPodcastEpisodeStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing upsertPodcastEpisodeStmt: %w", cerr)
+		}
+	}
+	if q.upsertReadAlongLinkStmt != nil {
+		if cerr := q.upsertReadAlongLinkStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing upsertReadAlongLinkStmt: %w", cerr)
+		}
+	}
+	if q.upsertReadListMemberStmt != nil {
+		if cerr := q.upsertReadListMemberStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing upsertReadListMemberStmt: %w", cerr)
 		}
 	}
 	if q.upsertReadingProgressStmt != nil {
@@ -3338,6 +3506,7 @@ type Queries struct {
 	countActiveAdminUsersStmt          *sql.Stmt
 	countAdminUsersStmt                *sql.Stmt
 	countAuditLogsStmt                 *sql.Stmt
+	countBookRequestsStmt              *sql.Stmt
 	countBooksInReadListsStmt          *sql.Stmt
 	countCompletedBooksThisYearStmt    *sql.Stmt
 	countFilesForBookStmt              *sql.Stmt
@@ -3353,6 +3522,7 @@ type Queries struct {
 	createAuthorStmt                   *sql.Stmt
 	createBookStmt                     *sql.Stmt
 	createBookFileStmt                 *sql.Stmt
+	createBookRequestStmt              *sql.Stmt
 	createBookShareEventStmt           *sql.Stmt
 	createChapterStmt                  *sql.Stmt
 	createCollectionStmt               *sql.Stmt
@@ -3388,6 +3558,7 @@ type Queries struct {
 	deleteBookLanguagesStmt            *sql.Stmt
 	deleteBookPublishersStmt           *sql.Stmt
 	deleteBookReadStatsStmt            *sql.Stmt
+	deleteBookRequestStmt              *sql.Stmt
 	deleteBookReviewStmt               *sql.Stmt
 	deleteBookReviewsStmt              *sql.Stmt
 	deleteBookSeriesStmt               *sql.Stmt
@@ -3414,6 +3585,7 @@ type Queries struct {
 	deleteKosyncCredentialStmt         *sql.Stmt
 	deleteLibraryStmt                  *sql.Stmt
 	deletePodcastStmt                  *sql.Stmt
+	deleteReadAlongLinkStmt            *sql.Stmt
 	deleteReadListStmt                 *sql.Stmt
 	deleteReadListBooksStmt            *sql.Stmt
 	deleteReadingProgressStmt          *sql.Stmt
@@ -3451,6 +3623,8 @@ type Queries struct {
 	getBookIDsInCollectionStmt         *sql.Stmt
 	getBookRatingSummaryStmt           *sql.Stmt
 	getBookReadStatsStmt               *sql.Stmt
+	getBookRequestByIDStmt             *sql.Stmt
+	getBookRequestsByIDsStmt           *sql.Stmt
 	getBookReviewStmt                  *sql.Stmt
 	getBookSeriesStmt                  *sql.Stmt
 	getBookSocialStatsStmt             *sql.Stmt
@@ -3461,6 +3635,10 @@ type Queries struct {
 	getBooksByIDsStmt                  *sql.Stmt
 	getChapterStmt                     *sql.Stmt
 	getChaptersByIDsStmt               *sql.Stmt
+	getClubHighlightsByBookStmt        *sql.Stmt
+	getClubHighlightsByChapterStmt     *sql.Stmt
+	getCollectionAccessRoleStmt        *sql.Stmt
+	getCollectionMembersStmt           *sql.Stmt
 	getCollectionsByIDsStmt            *sql.Stmt
 	getContentWarningsStmt             *sql.Stmt
 	getContentWarningsByIDsStmt        *sql.Stmt
@@ -3505,7 +3683,10 @@ type Queries struct {
 	getPodcastEpisodeStmt              *sql.Stmt
 	getPublisherByNameStmt             *sql.Stmt
 	getRandomBookIDsStmt               *sql.Stmt
+	getReadAlongLinkByIDStmt           *sql.Stmt
+	getReadListAccessRoleStmt          *sql.Stmt
 	getReadListBookIDsStmt             *sql.Stmt
+	getReadListMembersStmt             *sql.Stmt
 	getReadListsByIDsStmt              *sql.Stmt
 	getReadingHeatmapStmt              *sql.Stmt
 	getReadingProgressStmt             *sql.Stmt
@@ -3560,6 +3741,7 @@ type Queries struct {
 	listAuthorsWithCountStmt           *sql.Stmt
 	listBookIDsStmt                    *sql.Stmt
 	listBookIDsByLibraryStmt           *sql.Stmt
+	listBookRequestIDsStmt             *sql.Stmt
 	listBookReviewCompositeKeysStmt    *sql.Stmt
 	listBookReviewsStmt                *sql.Stmt
 	listBooksTitleAuthorStmt           *sql.Stmt
@@ -3590,6 +3772,7 @@ type Queries struct {
 	listPodcastsWithCountsStmt         *sql.Stmt
 	listPublishersWithCountStmt        *sql.Stmt
 	listRatingsWithCountStmt           *sql.Stmt
+	listReadAlongLinksByBookStmt       *sql.Stmt
 	listRolePermissionIDsStmt          *sql.Stmt
 	listRolePermissionsStmt            *sql.Stmt
 	listSeriesWithCountStmt            *sql.Stmt
@@ -3640,6 +3823,8 @@ type Queries struct {
 	removeBookFromCollectionStmt       *sql.Stmt
 	removeBookFromReadListStmt         *sql.Stmt
 	removeBookTagStmt                  *sql.Stmt
+	removeCollectionMemberStmt         *sql.Stmt
+	removeReadListMemberStmt           *sql.Stmt
 	repointHighlightChaptersStmt       *sql.Stmt
 	repointReadingProgressFileStmt     *sql.Stmt
 	restoreUserStmt                    *sql.Stmt
@@ -3664,6 +3849,7 @@ type Queries struct {
 	updateBookStmt                     *sql.Stmt
 	updateBookAgeRatingStmt            *sql.Stmt
 	updateBookRatingStatsStmt          *sql.Stmt
+	updateBookRequestStatusStmt        *sql.Stmt
 	updateCollectionStmt               *sql.Stmt
 	updateCustomThemeStmt              *sql.Stmt
 	updateEpisodeDownloadedStmt        *sql.Stmt
@@ -3701,10 +3887,13 @@ type Queries struct {
 	upsertBookShareStatsStmt           *sql.Stmt
 	upsertBookTrackerMappingStmt       *sql.Stmt
 	upsertBookmarkStmt                 *sql.Stmt
+	upsertCollectionMemberStmt         *sql.Stmt
 	upsertKoboAuthTokenStmt            *sql.Stmt
 	upsertKosyncCredentialStmt         *sql.Stmt
 	upsertKosyncProgressStmt           *sql.Stmt
 	upsertPodcastEpisodeStmt           *sql.Stmt
+	upsertReadAlongLinkStmt            *sql.Stmt
+	upsertReadListMemberStmt           *sql.Stmt
 	upsertReadingProgressStmt          *sql.Stmt
 	upsertReadingSessionStmt           *sql.Stmt
 	upsertRolePermissionStmt           *sql.Stmt
@@ -3749,6 +3938,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		countActiveAdminUsersStmt:          q.countActiveAdminUsersStmt,
 		countAdminUsersStmt:                q.countAdminUsersStmt,
 		countAuditLogsStmt:                 q.countAuditLogsStmt,
+		countBookRequestsStmt:              q.countBookRequestsStmt,
 		countBooksInReadListsStmt:          q.countBooksInReadListsStmt,
 		countCompletedBooksThisYearStmt:    q.countCompletedBooksThisYearStmt,
 		countFilesForBookStmt:              q.countFilesForBookStmt,
@@ -3764,6 +3954,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		createAuthorStmt:                   q.createAuthorStmt,
 		createBookStmt:                     q.createBookStmt,
 		createBookFileStmt:                 q.createBookFileStmt,
+		createBookRequestStmt:              q.createBookRequestStmt,
 		createBookShareEventStmt:           q.createBookShareEventStmt,
 		createChapterStmt:                  q.createChapterStmt,
 		createCollectionStmt:               q.createCollectionStmt,
@@ -3799,6 +3990,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		deleteBookLanguagesStmt:            q.deleteBookLanguagesStmt,
 		deleteBookPublishersStmt:           q.deleteBookPublishersStmt,
 		deleteBookReadStatsStmt:            q.deleteBookReadStatsStmt,
+		deleteBookRequestStmt:              q.deleteBookRequestStmt,
 		deleteBookReviewStmt:               q.deleteBookReviewStmt,
 		deleteBookReviewsStmt:              q.deleteBookReviewsStmt,
 		deleteBookSeriesStmt:               q.deleteBookSeriesStmt,
@@ -3825,6 +4017,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		deleteKosyncCredentialStmt:         q.deleteKosyncCredentialStmt,
 		deleteLibraryStmt:                  q.deleteLibraryStmt,
 		deletePodcastStmt:                  q.deletePodcastStmt,
+		deleteReadAlongLinkStmt:            q.deleteReadAlongLinkStmt,
 		deleteReadListStmt:                 q.deleteReadListStmt,
 		deleteReadListBooksStmt:            q.deleteReadListBooksStmt,
 		deleteReadingProgressStmt:          q.deleteReadingProgressStmt,
@@ -3862,6 +4055,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getBookIDsInCollectionStmt:         q.getBookIDsInCollectionStmt,
 		getBookRatingSummaryStmt:           q.getBookRatingSummaryStmt,
 		getBookReadStatsStmt:               q.getBookReadStatsStmt,
+		getBookRequestByIDStmt:             q.getBookRequestByIDStmt,
+		getBookRequestsByIDsStmt:           q.getBookRequestsByIDsStmt,
 		getBookReviewStmt:                  q.getBookReviewStmt,
 		getBookSeriesStmt:                  q.getBookSeriesStmt,
 		getBookSocialStatsStmt:             q.getBookSocialStatsStmt,
@@ -3872,6 +4067,10 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getBooksByIDsStmt:                  q.getBooksByIDsStmt,
 		getChapterStmt:                     q.getChapterStmt,
 		getChaptersByIDsStmt:               q.getChaptersByIDsStmt,
+		getClubHighlightsByBookStmt:        q.getClubHighlightsByBookStmt,
+		getClubHighlightsByChapterStmt:     q.getClubHighlightsByChapterStmt,
+		getCollectionAccessRoleStmt:        q.getCollectionAccessRoleStmt,
+		getCollectionMembersStmt:           q.getCollectionMembersStmt,
 		getCollectionsByIDsStmt:            q.getCollectionsByIDsStmt,
 		getContentWarningsStmt:             q.getContentWarningsStmt,
 		getContentWarningsByIDsStmt:        q.getContentWarningsByIDsStmt,
@@ -3916,7 +4115,10 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		getPodcastEpisodeStmt:              q.getPodcastEpisodeStmt,
 		getPublisherByNameStmt:             q.getPublisherByNameStmt,
 		getRandomBookIDsStmt:               q.getRandomBookIDsStmt,
+		getReadAlongLinkByIDStmt:           q.getReadAlongLinkByIDStmt,
+		getReadListAccessRoleStmt:          q.getReadListAccessRoleStmt,
 		getReadListBookIDsStmt:             q.getReadListBookIDsStmt,
+		getReadListMembersStmt:             q.getReadListMembersStmt,
 		getReadListsByIDsStmt:              q.getReadListsByIDsStmt,
 		getReadingHeatmapStmt:              q.getReadingHeatmapStmt,
 		getReadingProgressStmt:             q.getReadingProgressStmt,
@@ -3971,6 +4173,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listAuthorsWithCountStmt:           q.listAuthorsWithCountStmt,
 		listBookIDsStmt:                    q.listBookIDsStmt,
 		listBookIDsByLibraryStmt:           q.listBookIDsByLibraryStmt,
+		listBookRequestIDsStmt:             q.listBookRequestIDsStmt,
 		listBookReviewCompositeKeysStmt:    q.listBookReviewCompositeKeysStmt,
 		listBookReviewsStmt:                q.listBookReviewsStmt,
 		listBooksTitleAuthorStmt:           q.listBooksTitleAuthorStmt,
@@ -4001,6 +4204,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listPodcastsWithCountsStmt:         q.listPodcastsWithCountsStmt,
 		listPublishersWithCountStmt:        q.listPublishersWithCountStmt,
 		listRatingsWithCountStmt:           q.listRatingsWithCountStmt,
+		listReadAlongLinksByBookStmt:       q.listReadAlongLinksByBookStmt,
 		listRolePermissionIDsStmt:          q.listRolePermissionIDsStmt,
 		listRolePermissionsStmt:            q.listRolePermissionsStmt,
 		listSeriesWithCountStmt:            q.listSeriesWithCountStmt,
@@ -4051,6 +4255,8 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		removeBookFromCollectionStmt:       q.removeBookFromCollectionStmt,
 		removeBookFromReadListStmt:         q.removeBookFromReadListStmt,
 		removeBookTagStmt:                  q.removeBookTagStmt,
+		removeCollectionMemberStmt:         q.removeCollectionMemberStmt,
+		removeReadListMemberStmt:           q.removeReadListMemberStmt,
 		repointHighlightChaptersStmt:       q.repointHighlightChaptersStmt,
 		repointReadingProgressFileStmt:     q.repointReadingProgressFileStmt,
 		restoreUserStmt:                    q.restoreUserStmt,
@@ -4075,6 +4281,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		updateBookStmt:                     q.updateBookStmt,
 		updateBookAgeRatingStmt:            q.updateBookAgeRatingStmt,
 		updateBookRatingStatsStmt:          q.updateBookRatingStatsStmt,
+		updateBookRequestStatusStmt:        q.updateBookRequestStatusStmt,
 		updateCollectionStmt:               q.updateCollectionStmt,
 		updateCustomThemeStmt:              q.updateCustomThemeStmt,
 		updateEpisodeDownloadedStmt:        q.updateEpisodeDownloadedStmt,
@@ -4112,10 +4319,13 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		upsertBookShareStatsStmt:           q.upsertBookShareStatsStmt,
 		upsertBookTrackerMappingStmt:       q.upsertBookTrackerMappingStmt,
 		upsertBookmarkStmt:                 q.upsertBookmarkStmt,
+		upsertCollectionMemberStmt:         q.upsertCollectionMemberStmt,
 		upsertKoboAuthTokenStmt:            q.upsertKoboAuthTokenStmt,
 		upsertKosyncCredentialStmt:         q.upsertKosyncCredentialStmt,
 		upsertKosyncProgressStmt:           q.upsertKosyncProgressStmt,
 		upsertPodcastEpisodeStmt:           q.upsertPodcastEpisodeStmt,
+		upsertReadAlongLinkStmt:            q.upsertReadAlongLinkStmt,
+		upsertReadListMemberStmt:           q.upsertReadListMemberStmt,
 		upsertReadingProgressStmt:          q.upsertReadingProgressStmt,
 		upsertReadingSessionStmt:           q.upsertReadingSessionStmt,
 		upsertRolePermissionStmt:           q.upsertRolePermissionStmt,

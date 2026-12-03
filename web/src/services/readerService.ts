@@ -6,6 +6,7 @@ import type {
   DeckDocument,
   GridWorkbook,
   LibraryBreakdown,
+  MediaOverlayResponse,
   ReadingETA,
   ReadingGoal,
   ReadingStatsSummary,
@@ -236,6 +237,25 @@ export const readerService = {
     } catch (error) {
       if (axios.isAxiosError(error) && error.response)
         return error.response.data as CommonResponse<ReadingGoal>;
+      throw error;
+    }
+  },
+
+  async getMediaOverlay(
+    book_id: string,
+    chapter_id: string,
+    file_id?: string,
+  ): Promise<CommonResponse<MediaOverlayResponse>> {
+    try {
+      const query = file_id ? `?file_id=${encodeURIComponent(file_id)}` : "";
+      const res = await api.get(
+        `/reader/${encodeURIComponent(book_id)}/media-overlay/${encodeURIComponent(chapter_id)}${query}`,
+      );
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response) {
+        return error.response.data as CommonResponse<MediaOverlayResponse>;
+      }
       throw error;
     }
   },

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "react-toastify";
 import { CustomQRCode } from "@/components/common/CustomQRCode";
+import { withBasePath } from "@/config/basePath";
 import { ConfirmModal } from "@/components/common";
 import {
   useKosyncSetupQuery,
@@ -47,7 +48,9 @@ export const KOReaderSyncCard: React.FC = () => {
     variant: "info",
   });
 
-  const serverUrl = setup?.server_url ?? `${window.location.origin}/api/v1/sync/koreader`;
+  const serverUrl =
+    setup?.server_url ??
+    `${window.location.origin}${withBasePath("/api/v1/sync/koreader")}`;
   const username = setup?.username ?? "";
   const syncKey = setup?.sync_key ?? "";
   const isConfigured = Boolean(setup?.configured && syncKey);

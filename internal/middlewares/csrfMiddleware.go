@@ -8,6 +8,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"novelhub/internal/dtos/response"
+	"novelhub/pkg/config"
 )
 
 func isLoopbackHost(h string) bool {
@@ -78,7 +79,7 @@ func CSRFProtection() fiber.Handler {
 			return c.Next()
 		}
 
-		path := c.Path()
+		path := config.StripBasePath(c.Path())
 		if strings.HasPrefix(path, "/kobo/") || strings.HasPrefix(path, "/komga/") || strings.HasPrefix(path, "/api/opds/") || strings.HasPrefix(path, "/api/v1/sync/koreader/") || strings.HasPrefix(path, "/api/v1/vbook/") {
 			return c.Next()
 		}

@@ -6,6 +6,7 @@ import type {
   Bookmark,
   BookReview,
   BookUserState,
+  ClubMember,
   Collection,
   CommonResponse,
   CursorPaginatedResponse,
@@ -16,6 +17,8 @@ import type {
   RecordReadingActivityPayload,
   SmartCollection,
   SmartCollectionRule,
+  UpsertClubMemberPayload,
+  VisibilityMode,
 } from "@/types";
 import axios from "axios";
 
@@ -51,9 +54,14 @@ export const featureService = {
 
   createCollection: async (
     name: string,
+    options?: {
+      description?: string;
+      visibility?: VisibilityMode;
+      share_highlights?: boolean;
+    },
   ): Promise<CommonResponse<Collection>> => {
     try {
-      const res = await api.post("/collections", { name });
+      const res = await api.post("/collections", { name, ...options });
       return res.data;
     } catch (error) {
       if (axios.isAxiosError(error) && error.response)
@@ -233,13 +241,64 @@ export const featureService = {
   updateCollection: async (
     id: string,
     name: string,
+    options?: {
+      description?: string;
+      visibility?: VisibilityMode;
+      share_highlights?: boolean;
+    },
   ): Promise<CommonResponse<Collection>> => {
     try {
-      const res = await api.put(`/collections/${id}`, { name });
+      const res = await api.put(`/collections/${id}`, { name, ...options });
       return res.data;
     } catch (error) {
       if (axios.isAxiosError(error) && error.response)
         return error.response.data as CommonResponse<Collection>;
+      throw error;
+    }
+  },
+
+  getCollectionMembers: async (
+    id: string,
+  ): Promise<CommonResponse<ClubMember[]>> => {
+    try {
+      const res = await api.get(`/collections/${encodeURIComponent(id)}/members`);
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response)
+        return error.response.data as CommonResponse<ClubMember[]>;
+      throw error;
+    }
+  },
+
+  upsertCollectionMember: async (
+    id: string,
+    payload: UpsertClubMemberPayload,
+  ): Promise<CommonResponse<ClubMember[]>> => {
+    try {
+      const res = await api.post(
+        `/collections/${encodeURIComponent(id)}/members`,
+        payload,
+      );
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response)
+        return error.response.data as CommonResponse<ClubMember[]>;
+      throw error;
+    }
+  },
+
+  removeCollectionMember: async (
+    id: string,
+    memberUserId: string,
+  ): Promise<CommonResponse<null>> => {
+    try {
+      const res = await api.delete(
+        `/collections/${encodeURIComponent(id)}/members/${encodeURIComponent(memberUserId)}`,
+      );
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response)
+        return error.response.data as CommonResponse<null>;
       throw error;
     }
   },

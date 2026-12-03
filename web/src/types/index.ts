@@ -20,3 +20,5 @@ export * from "./grid";
 export * from "./doctor";
 export * from "./pdf";
 export * from "./reader";
+export * from "./bookRequest";
+export * from "./readAlong";

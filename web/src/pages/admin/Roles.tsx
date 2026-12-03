@@ -69,6 +69,8 @@ const PERM_CATEGORIES = [
       "book.highlight",
       "book.review.create",
       "book.review.delete",
+      "book_request.create",
+      "book_request.manage",
       "user.stats.read",
       "tracker.sync",
       "user.font.manage",

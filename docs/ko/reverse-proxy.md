@@ -157,8 +157,7 @@ ports:
 
 ## 참고
 
-**서브패스로 서비스하기**(`example.com/novelhub`)는 지원되지 않습니다. 프론트엔드가
-절대 에셋 경로로 빌드되기 때문입니다. 대신 서브도메인을 사용하십시오.
+**서브패스로 서비스하기**(`example.com/novelhub`)는 `.env`에 `BASE_PATH=/novelhub`를 설정하여 지원됩니다(변경 후 NovelHub 재시작 필요). NovelHub가 API, 리더, OPDS/Kobo/WebDAV 라우트와 쿠키를 모두 `BASE_PATH` 하위에 직접 마운트하므로 리버스 프록시에서 경로 접두사를 제거**하지 마세요**(nginx는 `proxy_pass http://127.0.0.1:3434;` 뒤에 경로를 붙이지 않고, Caddy는 `handle /novelhub*` 내부에 `reverse_proxy 127.0.0.1:3434` 사용). 설정에서 `server.url`을 함께 지정해도 `/novelhub`가 중복되지 않도록 자동 처리됩니다.
 
 **WebSocket**은 사용하지 않으므로 업그레이드 헤더가 필요하지 않습니다.
 

@@ -158,8 +158,7 @@ ports:
 
 ## Notes
 
-**Serving under a subpath** (`example.com/novelhub`) is not supported. The
-frontend is built with absolute asset paths. Use a subdomain instead.
+**Serving under a subpath** (`example.com/novelhub`) is supported via `BASE_PATH=/novelhub` in `.env` (restart NovelHub after changing). Do **not** strip the prefix in the proxy (`proxy_pass http://127.0.0.1:3434;` without a trailing path in nginx, or `reverse_proxy 127.0.0.1:3434` inside `handle /novelhub*` in Caddy), because NovelHub mounts its API, reader, OPDS/Kobo/WebDAV routes, and cookies directly under `BASE_PATH`. If you also set `server.url` in Settings, omit or match the `/novelhub` suffix cleanly.
 
 **WebSockets** are not used, so no upgrade headers are required.
 

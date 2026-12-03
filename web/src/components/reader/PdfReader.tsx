@@ -11,6 +11,7 @@ import {
 } from "@/lib/pdfTheme";
 import {
   extractPdfOutlines,
+  getPdfAssetUrls,
   pdfjsLib,
   type PDFDocumentProxy,
 } from "@/lib/pdfWorker";
@@ -155,6 +156,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       url,
       withCredentials: !url.startsWith("blob:"),
       password: submittedPassword,
+      ...getPdfAssetUrls(),
     });
 
     const destroyPdfDocument = (doc: PDFDocumentProxy | null | undefined) => {
@@ -715,12 +717,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           }}
           onHighlight={
             allowHighlights && onCreateHighlight
-              ? (color, note) => {
+              ? (color, note, isShared) => {
                   onCreateHighlight(
                     selectionState.text,
                     selectionState.pageNumber,
                     color,
                     note,
+                    isShared,
                   );
                   window.getSelection()?.removeAllRanges();
                   setSelectionState(null);

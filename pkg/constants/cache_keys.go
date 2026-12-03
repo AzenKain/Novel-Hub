@@ -36,7 +36,11 @@ const (
 	CacheKeyChapterPattern           = "chapter*"
 	CacheKeyChapterByBookPattern     = "chapter:book:*"
 	CacheKeyCollectionOwnedPattern   = "collection:owned:*"
+	CacheKeyCollectionUserPattern    = "collection:user:*"
+	CacheKeyCollectionAccessPattern  = "collection:access:*"
 	CacheKeyReadListOwnedPattern     = "read_list:owned:*"
+	CacheKeyReadListUserPattern      = "read_list:user:*"
+	CacheKeyReadListAccessPattern    = "read_list:access:*"
 	CacheKeyReadListCountsPattern    = "read_list:counts:*"
 	CacheKeyFTSPattern               = "fts:*"
 	CacheKeyFTSBookSearchPattern     = "fts:book-search*"
@@ -65,4 +69,6 @@ const (
 	CacheKeyBookFileKOReaderMD5Pattern = "book_file:koreader_md5:*"
 	CacheKeyReaderDeck                 = "reader:deck"
 	CacheKeyReaderGrid                 = "reader:grid"
+	CacheKeyBookRequestPattern         = "book_request:*"
+	CacheKeyReadAlongPattern           = "read_along:*"
 )

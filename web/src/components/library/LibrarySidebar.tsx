@@ -3,7 +3,9 @@ import {
   MoreVertical,
   Edit2,
   Filter,
+  Globe,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import React, { useState } from "react";
@@ -12,6 +14,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { featureService } from "@/services";
 import { toast } from "react-toastify";
 import { DeleteConfirmModal } from "@/components/admin/books/DeleteConfirmModal";
+import { ClubSharingModal } from "./ClubSharingModal";
 import { usePublicSettings } from "@/hooks/useSettings";
 import type {
   Collection,
@@ -105,11 +108,10 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
     </li>
   );
 
-  const [editingCollection, setEditingCollection] = useState<{
-    id: string;
-    name: string;
-  } | null>(null);
-  const [editingName, setEditingName] = useState("");
+  const [editingCollection, setEditingCollection] = useState<Collection | null>(
+    null,
+  );
+  const [savingCollection, setSavingCollection] = useState(false);
   const [editingSmartId, setEditingSmartId] = useState<string | null>(null);
   const [editingSmartName, setEditingSmartName] = useState("");
   const [deletingCollectionTarget, setDeletingCollectionTarget] = useState<{
@@ -131,23 +133,43 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
     setEditingSmartId(null);
   };
 
-  const handleEditCollection = async () => {
-    if (!editingCollection || !editingName.trim()) return;
+  const handleEditCollection = async (payload: {
+    name: string;
+    description: string;
+    visibility: "private" | "shared" | "public";
+    share_highlights: boolean;
+  }) => {
+    if (!editingCollection || !payload.name.trim()) return;
+    setSavingCollection(true);
     try {
       const res = await featureService.updateCollection(
         editingCollection.id,
-        editingName,
+        payload.name.trim(),
+        {
+          description: payload.description,
+          visibility: payload.visibility,
+          share_highlights: payload.share_highlights,
+        },
       );
-      if (res.status) {
+      if (res.status && res.data) {
         await queryClient.invalidateQueries({ queryKey: ["collections"] });
         if (activeCollection === editingCollection.name) {
-          onCollectionClick(res.data!.name);
+          onCollectionClick(res.data.name);
         }
+        toast.success(
+          t("library.collection_updated", "Collection updated successfully"),
+        );
+        setEditingCollection(null);
+      } else {
+        toast.error(
+          res.message ||
+            t("library.fail_update_collection", "Failed to update collection"),
+        );
       }
     } catch (e) {
       console.error(e);
     } finally {
-      setEditingCollection(null);
+      setSavingCollection(false);
     }
   };
 
@@ -269,12 +291,18 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                         {collection.name.charAt(0)}
                       </span>
                       <span className="truncate">{collection.name}</span>
+                      {collection.visibility === "public" && (
+                        <Globe className="w-3 h-3 shrink-0 text-success/80" />
+                      )}
+                      {collection.visibility === "shared" && (
+                        <Users className="w-3 h-3 shrink-0 text-primary/80" />
+                      )}
                     </button>
                     {user && (
                       <div className="dropdown dropdown-top dropdown-end">
                         <button
                           tabIndex={0}
-                          className="btn btn-ghost btn-xs btn-square opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity mr-1"
+                          className="btn btn-ghost btn-xs btn-square opacity-60 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-opacity mr-1"
                           aria-label={t(
                             "library.collection_options",
                             "Collection options",
@@ -288,14 +316,13 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                         </button>
                         <ul
                           tabIndex={0}
-                          className="dropdown-content z-30 menu p-1.5 shadow-xl bg-base-100 rounded-xl w-36 border border-base-200 mb-1"
+                          className="dropdown-content z-30 menu p-1.5 shadow-xl bg-base-100 rounded-xl w-44 border border-base-200 mb-1"
                         >
                           <li>
                             <button
                               type="button"
                               onClick={() => {
                                 setEditingCollection(collection);
-                                setEditingName(collection.name);
                                 if (
                                   document.activeElement instanceof HTMLElement
                                 ) {
@@ -304,30 +331,47 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                               }}
                               className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg hover:bg-base-200/60"
                             >
-                              <Edit2 className="w-3.5 h-3.5 text-base-content/70" />
-                              <span>{t("common.edit", "Edit")}</span>
+                              {collection.visibility === "shared" ||
+                              collection.visibility === "public" ? (
+                                <Users className="w-3.5 h-3.5 text-primary" />
+                              ) : (
+                                <Edit2 className="w-3.5 h-3.5 text-base-content/70" />
+                              )}
+                              <span>
+                                {collection.access_role &&
+                                collection.access_role !== "owner" &&
+                                collection.access_role !== "editor"
+                                  ? t("library.club_members", "Club Members")
+                                  : t(
+                                      "library.edit_or_share",
+                                      "Edit & Share",
+                                    )}
+                              </span>
                             </button>
                           </li>
-                          <li>
-                            <button
-                              type="button"
-                              className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg text-error hover:bg-error/10"
-                              onClick={() => {
-                                setDeletingCollectionTarget({
-                                  id: collection.id,
-                                  name: collection.name,
-                                });
-                                if (
-                                  document.activeElement instanceof HTMLElement
-                                ) {
-                                  document.activeElement.blur();
-                                }
-                              }}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>{t("common.delete", "Delete")}</span>
-                            </button>
-                          </li>
+                          {(!collection.access_role ||
+                            collection.access_role === "owner") && (
+                            <li>
+                              <button
+                                type="button"
+                                className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg text-error hover:bg-error/10"
+                                onClick={() => {
+                                  setDeletingCollectionTarget({
+                                    id: collection.id,
+                                    name: collection.name,
+                                  });
+                                  if (
+                                    document.activeElement instanceof HTMLElement
+                                  ) {
+                                    document.activeElement.blur();
+                                  }
+                                }}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{t("common.delete", "Delete")}</span>
+                              </button>
+                            </li>
+                          )}
                         </ul>
                       </div>
                     )}
@@ -505,69 +549,21 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
         )}
       </div>
 
-      {/* Edit Collection Modal */}
+      {/* Edit / Share Collection Club Modal */}
       {editingCollection && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4">
-          <button
-            className="absolute inset-0 bg-black/50"
-            aria-label={t("common.close", "Close")}
-            onClick={() => setEditingCollection(null)}
-          />
-          <div className="relative z-10 w-full max-w-sm max-h-[80dvh] sm:max-h-[85vh] flex flex-col rounded-2xl sm:rounded-3xl border border-base-200 bg-base-100 p-0 shadow-2xl overflow-hidden">
-            {/* Fixed Header */}
-            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-base-200 flex items-center justify-between gap-3 shrink-0 bg-base-100">
-              <h3 className="text-base sm:text-lg font-bold text-base-content leading-tight truncate">
-                {t("library.edit_collection", "Edit collection")}
-              </h3>
-              <button
-                type="button"
-                className="btn btn-ghost btn-circle btn-sm -mr-1.5 text-base-content/70 hover:text-base-content shrink-0"
-                onClick={() => setEditingCollection(null)}
-                aria-label={t("common.close", "Close")}
-              >
-                <X className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.5]" />
-              </button>
-            </div>
-
-            {/* Scrollable Body */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleEditCollection();
-              }}
-              className="p-4 sm:p-6 overflow-y-auto flex-1 min-h-0 space-y-4"
-            >
-              <div>
-                <label className="text-xs font-medium text-base-content/70 mb-1 block">
-                  {t("library.collection_name", "Collection name")}
-                </label>
-                <input
-                  type="text"
-                  className="input input-bordered w-full rounded-xl"
-                  value={editingName}
-                  onChange={(e) => setEditingName(e.target.value)}
-                  autoFocus
-                />
-              </div>
-              <div className="modal-action border-t border-base-200 pt-4 mt-6">
-                <button
-                  type="button"
-                  className="btn btn-ghost rounded-xl"
-                  onClick={() => setEditingCollection(null)}
-                >
-                  {t("common.cancel", "Cancel")}
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary rounded-xl"
-                  disabled={!editingName.trim()}
-                >
-                  {t("common.save", "Save")}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <ClubSharingModal
+          isOpen={true}
+          onClose={() => setEditingCollection(null)}
+          kind="collection"
+          itemId={editingCollection.id}
+          initialName={editingCollection.name}
+          initialDescription={editingCollection.description}
+          initialVisibility={editingCollection.visibility || "private"}
+          initialShareHighlights={editingCollection.share_highlights}
+          accessRole={editingCollection.access_role || "owner"}
+          isSubmitting={savingCollection}
+          onSaveSettings={handleEditCollection}
+        />
       )}
       {/* Delete Confirmation Modal */}
       {deletingCollectionTarget && (

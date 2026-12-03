@@ -89,6 +89,7 @@ var administrativePermissions = map[string]struct{}{
 	constants.PermSystemLogRead:         {},
 	constants.PermSystemBackup:          {},
 	constants.PermWebhookManage:         {},
+	constants.PermBookRequestManage:     {},
 }
 
 func isAdministrativePermission(key string) bool {

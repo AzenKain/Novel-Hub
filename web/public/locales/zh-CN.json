@@ -576,7 +576,12 @@
     "preview_mode_active": "实时预览模式",
     "bulk_download_short": "下载",
     "bulk_edit_short": "编辑元数据",
-    "live_preview": "预览"
+    "live_preview": "预览",
+    "perm_book_request_create": "提交求书请求",
+    "perm_book_request_manage": "审核与管理求书请求",
+    "requests": "求书列表",
+    "requests_subtitle": "审核读者求书请求，关联已入库书籍并发送通知。",
+    "requests_empty": "暂无匹配的求书请求。"
   },
   "download_manager": {
     "title": "下载",
@@ -761,7 +766,13 @@
     "disabled": "已禁用",
     "refresh": "刷新",
     "show_qr": "显示二维码",
-    "unknown_author": "未知作者"
+    "unknown_author": "未知作者",
+    "name": "名称",
+    "description": "描述",
+    "remove": "移除",
+    "auto": "自动",
+    "status": "状态",
+    "actions": "操作"
   },
   "library": {
     "selected": "已选择",
@@ -1013,7 +1024,37 @@
     "items_modified_notice": "{{count}} 本书修改待保存",
     "bulk_save_failed": "批量更新元数据失败",
     "cleaner_footer_tip": "点击“应用”将更改同步至编辑器",
-    "use_raw_value": "使用此值"
+    "use_raw_value": "使用此值",
+    "club_create_title": "创建共享书单 / 读书会",
+    "club_settings_title": "共享与读书会设置",
+    "club_description_placeholder": "可选读书会简介或主题...",
+    "visibility_label": "可见范围",
+    "visibility_private": "仅自己可见",
+    "visibility_shared": "共享读书会（受邀成员）",
+    "visibility_public": "公开（所有登录用户）",
+    "visibility_private_hint": "只有您可以查看此列表。",
+    "visibility_shared_hint": "仅受邀读书会成员可访问和协作。",
+    "visibility_public_hint": "此 NovelHub 实例中的所有用户均可浏览。",
+    "visibility_public_short": "公开",
+    "visibility_shared_short": "读书会",
+    "club_share_highlights": "与成员共享划线批注",
+    "club_members": "读书会成员",
+    "club_invite_email_placeholder": "通过邮箱邀请成员...",
+    "club_role_member": "成员",
+    "club_role_editor": "编辑",
+    "club_role_viewer": "访客",
+    "club_invite_btn": "邀请",
+    "club_no_members": "暂无受邀成员，请在上方输入邮箱邀请。",
+    "club_leave": "退出读书会",
+    "club_member_added": "已将成员添加到读书会",
+    "club_member_add_failed": "添加成员失败",
+    "club_role_updated": "成员权限已更新",
+    "club_role_update_failed": "更新权限失败",
+    "club_member_removed": "已移除成员",
+    "club_member_remove_failed": "移除成员失败",
+    "collection_updated": "合集更新成功",
+    "fail_update_collection": "更新合集失败",
+    "edit_or_share": "编辑与共享"
   },
   "user": {
     "profile": "资料",
@@ -1327,7 +1368,9 @@
       "drag_to_move": "拖动以移动",
       "resize_object": "拖动边角以调整大小",
       "reset_object_position": "重置位置"
-    }
+    },
+    "share_highlight_club": "分享给读书会",
+    "club_shared_badge": "读书会"
   },
   "analytics": {
     "title": "阅读分析与统计",
@@ -1681,7 +1724,11 @@
     "event_book_deleted": "删除书籍",
     "event_metadata_updated": "元数据已更新",
     "event_reading_completed": "阅读完成",
-    "event_job_failed": "任务失败"
+    "event_job_failed": "任务失败",
+    "event_request_created": "新求书请求",
+    "event_request_approved": "求书已批准",
+    "event_request_fulfilled": "求书已入库",
+    "event_request_rejected": "求书已拒绝"
   },
   "email": {
     "invalid": "请输入有效的邮箱地址",
@@ -2264,5 +2311,63 @@
   },
   "library_scope_short": "范围",
   "scope_all_short": "全部",
-  "scope_specific_short": "指定"
+  "scope_specific_short": "指定",
+  "audio": {
+    "play": "播放",
+    "pause": "暂停"
+  },
+  "requests": {
+    "title": "求书愿望单",
+    "subtitle": "提交想看的书籍或在线搜索自动填充元数据。",
+    "new_request": "新建求书请求",
+    "lookup_label": "快速查询 (Google Books / OpenLibrary / AniList)",
+    "lookup_placeholder": "搜索书名、作者或 ISBN...",
+    "lookup_no_results": "未找到匹配结果 — 可手动填写信息。",
+    "lookup_failed": "在线查询失败",
+    "note_label": "备注 / 格式",
+    "note_placeholder": "期望格式 (EPUB, PDF, 有声书) 或卷次...",
+    "submit_btn": "提交请求",
+    "my_requests": "我的请求",
+    "status_pending": "待处理",
+    "status_approved": "已批准",
+    "status_fulfilled": "已入库",
+    "status_rejected": "已拒绝",
+    "empty_mine": "您尚未提交任何求书请求。",
+    "staff_note": "管理员备注",
+    "open_fulfilled": "打开书籍",
+    "delete_title": "删除请求",
+    "delete_confirm": "确定要取消这条求书请求吗？",
+    "requester": "申请人",
+    "review_btn": "审核",
+    "fulfilled_book_id": "关联入库书籍 ID（可选）",
+    "fulfilled_book_id_placeholder": "书库内书籍的 UUID",
+    "submitted": "求书请求已提交！",
+    "submit_failed": "提交求书请求失败",
+    "updated": "求书状态已更新",
+    "update_failed": "更新状态失败",
+    "deleted": "求书请求已删除",
+    "delete_failed": "删除请求失败"
+  },
+  "read_along": {
+    "title": "伴读与有声书配对",
+    "pair_ebook": "关联电子书",
+    "pair_audiobook": "关联有声书",
+    "search_partner_placeholder": "搜索要关联的电子书或有声书...",
+    "link_btn": "关联",
+    "no_matches": "未找到匹配的书籍。",
+    "empty_hint": "配对有声书同步听读，或打开支持 Media Overlays (.smil) 的 EPUB3。",
+    "paired_audiobook": "已配对有声书",
+    "paired_ebook": "已配对电子书",
+    "open_read_along": "伴读模式",
+    "linked": "已成功配对伴读版本",
+    "link_failed": "配对失败",
+    "unlinked": "已取消伴读配对",
+    "switch_to_ebook": "切换至电子书阅读器",
+    "open_smil": "伴读音频",
+    "open_companion": "伴随音频",
+    "smil_badge": "EPUB3 同步伴读",
+    "sync_chapter": "跳转到当前音频章节",
+    "switch_to_audio": "在音频播放器中打开",
+    "switch_to_audio_short": "音频"
+  }
 }

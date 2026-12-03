@@ -8,34 +8,56 @@ import (
 )
 
 type ReadListEntity struct {
-	ID          string    `json:"id"`
-	UserID      string    `json:"user_id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	BookCount   int64     `json:"book_count,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID              string    `json:"id"`
+	UserID          string    `json:"user_id"`
+	OwnerName       string    `json:"owner_name,omitempty"`
+	Name            string    `json:"name"`
+	Description     string    `json:"description"`
+	Visibility      string    `json:"visibility"`
+	ShareHighlights bool      `json:"share_highlights"`
+	BookCount       int64     `json:"book_count,omitempty"`
+	MemberCount     int64     `json:"member_count,omitempty"`
+	AccessRole      string    `json:"access_role,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
-func (e *ReadListEntity) FromSqlc(res sqlc.ReadList) *ReadListEntity {
+func (e *ReadListEntity) FromCreateRow(res sqlc.CreateReadListRow) *ReadListEntity {
 	e.ID = res.ID
 	e.UserID = res.UserID
 	e.Name = res.Name
 	e.Description = res.Description.String
+	e.Visibility = normalizeVisibility(res.Visibility)
+	e.ShareHighlights = res.ShareHighlights != 0
 	e.CreatedAt = res.CreatedAt
 	e.UpdatedAt = res.UpdatedAt.Time
 	return e
 }
 
-type ReadListEntities []*ReadListEntity
+func (e *ReadListEntity) FromUpdateRow(res sqlc.UpdateReadListRow) *ReadListEntity {
+	e.ID = res.ID
+	e.UserID = res.UserID
+	e.Name = res.Name
+	e.Description = res.Description.String
+	e.Visibility = normalizeVisibility(res.Visibility)
+	e.ShareHighlights = res.ShareHighlights != 0
+	e.CreatedAt = res.CreatedAt
+	e.UpdatedAt = res.UpdatedAt.Time
+	return e
+}
 
-func (e *ReadListEntities) FromSqlc(rows []sqlc.ReadList) []*ReadListEntity {
-	slice := make([]*ReadListEntity, len(rows))
-	flat := make([]ReadListEntity, len(rows))
-	for i, row := range rows {
-		slice[i] = flat[i].FromSqlc(row)
-	}
-	return slice
+func (e *ReadListEntity) FromByIDsRow(res sqlc.GetReadListsByIDsRow) *ReadListEntity {
+	e.ID = res.ID
+	e.UserID = res.UserID
+	e.OwnerName = res.OwnerName
+	e.Name = res.Name
+	e.Description = res.Description.String
+	e.Visibility = normalizeVisibility(res.Visibility)
+	e.ShareHighlights = res.ShareHighlights != 0
+	e.MemberCount = res.MemberCount
+	e.CreatedAt = res.CreatedAt
+	e.UpdatedAt = res.UpdatedAt.Time
+	return e
 }
 
 func (e *ReadListEntity) ToResponse(bookCount int64) *response.ReadListResponse {
@@ -47,13 +69,18 @@ func (e *ReadListEntity) ToResponse(bookCount int64) *response.ReadListResponse 
 		count = e.BookCount
 	}
 	return &response.ReadListResponse{
-		ID:          e.ID,
-		UserID:      e.UserID,
-		Name:        e.Name,
-		Description: e.Description,
-		BookCount:   count,
-		CreatedAt:   e.CreatedAt,
-		UpdatedAt:   e.UpdatedAt,
+		ID:              e.ID,
+		UserID:          e.UserID,
+		OwnerName:       e.OwnerName,
+		Name:            e.Name,
+		Description:     e.Description,
+		Visibility:      normalizeVisibility(e.Visibility),
+		ShareHighlights: e.ShareHighlights,
+		BookCount:       count,
+		MemberCount:     e.MemberCount,
+		AccessRole:      e.AccessRole,
+		CreatedAt:       e.CreatedAt,
+		UpdatedAt:       e.UpdatedAt,
 	}
 }
 

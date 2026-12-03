@@ -245,6 +245,10 @@ export interface Highlight {
   color: string;
   note?: string;
   cfi_range?: string;
+  is_shared?: boolean;
+  is_club_shared?: boolean;
+  author_display_name?: string;
+  author_avatar_url?: string;
   created_at: string;
   updated_at: string;
 }

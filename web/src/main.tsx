@@ -6,6 +6,7 @@ import {
   UpdatePrompt,
 } from "@/components/common";
 import "@/i18n";
+import { routerBasename } from "@/config/basePath";
 import { queryClient } from "@/config/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useSettingsStore } from "@/stores";
@@ -40,6 +41,9 @@ const Operations = lazy(() =>
 const Reviews = lazy(() =>
   import("@/pages/admin").then((m) => ({ default: m.Reviews })),
 );
+const Requests = lazy(() =>
+  import("@/pages/admin").then((m) => ({ default: m.Requests })),
+);
 const Roles = lazy(() =>
   import("@/pages/admin").then((m) => ({ default: m.Roles })),
 );
@@ -71,6 +75,9 @@ const LibraryWorkspace = lazy(() =>
 );
 const ReadListPage = lazy(() =>
   import("@/pages/library").then((m) => ({ default: m.ReadListPage })),
+);
+const BookRequestsPage = lazy(() =>
+  import("@/pages/library").then((m) => ({ default: m.BookRequestsPage })),
 );
 const AdvancedSearchPage = lazy(() =>
   import("@/pages/library/AdvancedSearchPage").then((m) => ({
@@ -215,7 +222,7 @@ function App() {
   }
 
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={routerBasename()}>
       <ThemeInitializer>
         <SetupGuard>
           <Suspense
@@ -237,6 +244,18 @@ function App() {
                 <Route path="/books/:book_id" element={<LibraryWorkspace />} />
                 <Route path="/reader/:book_id" element={<ReaderWorkspace />} />
                 <Route path="/read-lists" element={<ReadListPage />} />
+                <Route
+                  element={
+                    <ProtectedRoute
+                      requiredAnyPermissions={[
+                        "book_request.create",
+                        "book_request.manage",
+                      ]}
+                    />
+                  }
+                >
+                  <Route path="/requests" element={<BookRequestsPage />} />
+                </Route>
                 <Route element={<ProtectedRoute />}>
                   <Route path="/profile" element={<ProfilePage />} />
                 </Route>
@@ -264,6 +283,7 @@ function App() {
                         "job.manage",
                         "system.log.read",
                         "system.backup",
+                        "book_request.manage",
                       ]}
                     />
                   }
@@ -334,6 +354,13 @@ function App() {
                       }
                     >
                       <Route path="reviews" element={<Reviews />} />
+                    </Route>
+                    <Route
+                      element={
+                        <ProtectedRoute requiredPermission="book_request.manage" />
+                      }
+                    >
+                      <Route path="requests" element={<Requests />} />
                     </Route>
                   </Route>
                 </Route>

@@ -151,8 +151,7 @@ ports:
 
 ## 备注
 
-**部署在子路径下**(`example.com/novelhub`)不受支持。前端是以绝对资源路径构建的。
-请改用子域名。
+**部署在子路径下**(`example.com/novelhub`)现已通过 `.env` 中的 `BASE_PATH=/novelhub` 支持（修改后请重启 NovelHub）。NovelHub 会将 API、阅读器、OPDS/Kobo/WebDAV 路由及 Cookie 统一挂载在 `BASE_PATH` 下，请**不要**在反向代理中剥离该前缀（nginx 中 `proxy_pass http://127.0.0.1:3434;` 末尾不要加路径，Caddy 可在 `handle /novelhub*` 中使用 `reverse_proxy 127.0.0.1:3434`）。即使在设置中同时配置了 `server.url`，系统也会自动避免前缀重复拼接。
 
 **WebSocket** 未被使用,所以不需要任何 upgrade 请求头。
 

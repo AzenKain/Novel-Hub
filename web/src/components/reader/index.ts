@@ -12,3 +12,4 @@ export * from "./ReaderDocumentStage";
 export * from "./ReaderNextBookCard";
 export * from "./ReaderStage";
 export * from "./ReaderOverlays";
+export * from "./ReaderReadAlongBar";

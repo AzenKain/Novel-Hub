@@ -8,8 +8,9 @@ import (
 )
 
 type GetUserCollectionsDto struct {
-	Limit  int64  `json:"limit,omitempty" query:"limit" validate:"omitempty,min=1,max=100"`
-	Cursor string `json:"cursor,omitempty" query:"cursor" validate:"omitempty,readlist_cursor"`
+	Limit         int64  `json:"limit,omitempty" query:"limit" validate:"omitempty,min=1,max=100"`
+	Cursor        string `json:"cursor,omitempty" query:"cursor" validate:"omitempty,readlist_cursor"`
+	IncludePublic *bool  `json:"include_public,omitempty" query:"include_public"`
 }
 
 func (d *GetUserCollectionsDto) GetLimit() int64 {
@@ -43,11 +44,22 @@ type GetHighlightsQueryDto struct {
 }
 
 type CreateCollectionDto struct {
-	Name string `json:"name" validate:"required,min=1,max=100"`
+	Name            string `json:"name" validate:"required,min=1,max=100"`
+	Description     string `json:"description" validate:"omitempty,max=2000"`
+	Visibility      string `json:"visibility" validate:"omitempty,oneof=private shared public"`
+	ShareHighlights bool   `json:"share_highlights"`
 }
 
 type UpdateCollectionDto struct {
-	Name string `json:"name" validate:"required,min=1,max=100"`
+	Name            string `json:"name" validate:"required,min=1,max=100"`
+	Description     string `json:"description" validate:"omitempty,max=2000"`
+	Visibility      string `json:"visibility" validate:"omitempty,oneof=private shared public"`
+	ShareHighlights bool   `json:"share_highlights"`
+}
+
+type UpsertClubMemberDto struct {
+	Email string `json:"email" validate:"required,email,max=255"`
+	Role  string `json:"role" validate:"omitempty,oneof=member editor"`
 }
 
 type RecordReadingActivityDto struct {
@@ -114,11 +126,13 @@ type CreateHighlightDto struct {
 	Color       string  `json:"color" validate:"required"`
 	Note        *string `json:"note,omitempty"`
 	CfiRange    *string `json:"cfi_range,omitempty"`
+	IsShared    bool    `json:"is_shared"`
 }
 
 type UpdateHighlightNoteDto struct {
-	Note  *string `json:"note,omitempty"`
-	Color string  `json:"color" validate:"required"`
+	Note     *string `json:"note,omitempty"`
+	Color    string  `json:"color" validate:"required"`
+	IsShared *bool   `json:"is_shared,omitempty"`
 }
 
 type ExportHighlightsDto struct {

@@ -44,7 +44,7 @@ Danh sách các hạng mục cải thiện và tính năng mới cho dự án No
 
 ## Phần 2: Tính năng mới mở rộng
 
-- [ ] **7. Read-Along / Ghép cặp eBook + Audiobook (hỗ trợ EPUB3 Media Overlays `.smil`)**
+- [x] **7. Read-Along / Ghép cặp eBook + Audiobook (hỗ trợ EPUB3 Media Overlays `.smil`)**
   - Cho phép liên kết một Audiobook với một eBook trong thư viện.
   - Hỗ trợ chuẩn EPUB3 Media Overlays (`.smil`): vừa nghe giọng đọc thật vừa highlight đồng bộ theo câu/đoạn.
   - Cho phép chuyển đổi liền mạch giữa chế độ nghe và đọc tiếp tại đúng vị trí.
@@ -53,19 +53,19 @@ Danh sách các hạng mục cải thiện và tính năng mới cho dự án No
   - Hỗ trợ nạp và tra cứu từ điển đơn từ (IPA, từ loại, nghĩa gốc, ví dụ) chạy được offline trong PWA.
   - Tích hợp nút 1-click lưu từ vựng kèm câu ngữ cảnh vào sổ từ vựng cá nhân và đồng bộ sang Anki (`.apkg` / AnkiConnect).
 
-- [ ] **9. Chia sẻ Collection / Read List & Book Clubs nhẹ**
+- [x] **9. Chia sẻ Collection / Read List & Book Clubs nhẹ**
   - Thêm chế độ `visibility` (`private` / `shared` / `public`) cho `collections` và `read_lists`.
   - Cho phép chia sẻ lộ trình đọc chung cho gia đình / nhóm bạn và tuỳ chọn chia sẻ highlight trong nhóm đọc (Book Club).
 
-- [ ] **10. Book Requests / Wishlist cho môi trường multi-user**
+- [x] **10. Book Requests / Wishlist cho môi trường multi-user**
   - Cho phép người dùng gửi yêu cầu thêm sách/truyện mới (tích hợp tìm kiếm metadata nhanh từ Google Books / OpenLibrary / AniList sẵn có).
   - Xây dựng luồng Admin duyệt yêu cầu, đánh dấu hoàn thành và tự động gửi thông báo qua Webhook / Email.
 
-- [ ] **11. Hỗ trợ chạy dưới Subpath (`BASE_PATH`)**
+- [x] **11. Hỗ trợ chạy dưới Subpath (`BASE_PATH`)**
   - Hỗ trợ cấu hình `BASE_PATH` (ví dụ `example.com/novelhub`) xuyên suốt từ Vite build base path, Fiber router prefix, cookie path đến các redirect/link nội bộ (OPDS, Kobo, WebDAV).
   - Cập nhật tài liệu reverse proxy (`docs/*/reverse-proxy.md`).
 
-- [ ] **12. File Watcher thời gian thực cho thư mục Inbox (`fsnotify`)**
+- [x] **12. File Watcher thời gian thực cho thư mục Inbox (`fsnotify`)**
   - Theo dõi thư mục `data/inbox/` theo thời gian thực để tự động import ngay khi thả file vào.
   - Giữ cơ chế debounce 10 giây tránh đọc nhầm file đang copy dở và xử lý an toàn song song với job định kỳ.
 

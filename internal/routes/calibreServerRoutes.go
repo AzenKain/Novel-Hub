@@ -10,7 +10,7 @@ import (
 )
 
 func CalibreServerRoutes(
-	app *fiber.App,
+	app fiber.Router,
 	controller *controllers.CalibreServerController,
 	authService services.AuthService,
 	settingsService services.SettingsService,

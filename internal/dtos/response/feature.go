@@ -7,18 +7,22 @@ import (
 )
 
 type HighlightResponse struct {
-	ID          string    `json:"id"`
-	UserID      string    `json:"user_id"`
-	BookID      string    `json:"book_id"`
-	ChapterID   string    `json:"chapter_id"`
-	TextContent string    `json:"text_content"`
-	StartIndex  int64     `json:"start_index"`
-	EndIndex    int64     `json:"end_index"`
-	Color       string    `json:"color"`
-	Note        *string   `json:"note,omitempty"`
-	CfiRange    *string   `json:"cfi_range,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID                string    `json:"id"`
+	UserID            string    `json:"user_id"`
+	BookID            string    `json:"book_id"`
+	ChapterID         string    `json:"chapter_id"`
+	TextContent       string    `json:"text_content"`
+	StartIndex        int64     `json:"start_index"`
+	EndIndex          int64     `json:"end_index"`
+	Color             string    `json:"color"`
+	Note              *string   `json:"note,omitempty"`
+	CfiRange          *string   `json:"cfi_range,omitempty"`
+	IsShared          bool      `json:"is_shared"`
+	IsClubShared      bool      `json:"is_club_shared,omitempty"`
+	AuthorDisplayName string    `json:"author_display_name,omitempty"`
+	AuthorAvatarURL   *string   `json:"author_avatar_url,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 type ReadingSessionResponse struct {
@@ -95,11 +99,27 @@ type ListeningMonthCount struct {
 }
 
 type CollectionResponse struct {
-	ID        string    `json:"id"`
-	UserID    string    `json:"user_id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID              string    `json:"id"`
+	UserID          string    `json:"user_id"`
+	OwnerName       string    `json:"owner_name,omitempty"`
+	Name            string    `json:"name"`
+	Description     string    `json:"description,omitempty"`
+	Visibility      string    `json:"visibility"`
+	ShareHighlights bool      `json:"share_highlights"`
+	BookCount       int64     `json:"book_count"`
+	MemberCount     int64     `json:"member_count"`
+	AccessRole      string    `json:"access_role,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type ClubMemberResponse struct {
+	UserID      string    `json:"user_id"`
+	Role        string    `json:"role"`
+	Email       string    `json:"email"`
+	DisplayName string    `json:"display_name"`
+	AvatarURL   *string   `json:"avatar_url,omitempty"`
+	AddedAt     time.Time `json:"added_at"`
 }
 
 type LibraryStatsResponse struct {

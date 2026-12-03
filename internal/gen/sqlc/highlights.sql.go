@@ -13,10 +13,10 @@ import (
 
 const createHighlight = `-- name: CreateHighlight :one
 INSERT INTO highlights (
-    id, user_id, book_id, chapter_id, text_content, start_index, end_index, color, note, cfi_range
+    id, user_id, book_id, chapter_id, text_content, start_index, end_index, color, note, cfi_range, is_shared
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-) RETURNING id, user_id, book_id, chapter_id, text_content, start_index, end_index, color, note, created_at, updated_at, cfi_range
+    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+) RETURNING id, user_id, book_id, chapter_id, text_content, start_index, end_index, color, note, created_at, updated_at, cfi_range, is_shared
 `
 
 type CreateHighlightParams struct {
@@ -30,6 +30,7 @@ type CreateHighlightParams struct {
 	Color       string         `json:"color"`
 	Note        sql.NullString `json:"note"`
 	CfiRange    sql.NullString `json:"cfi_range"`
+	IsShared    int64          `json:"is_shared"`
 }
 
 func (q *Queries) CreateHighlight(ctx context.Context, arg CreateHighlightParams) (Highlight, error) {
@@ -44,6 +45,7 @@ func (q *Queries) CreateHighlight(ctx context.Context, arg CreateHighlightParams
 		arg.Color,
 		arg.Note,
 		arg.CfiRange,
+		arg.IsShared,
 	)
 	var i Highlight
 	err := row.Scan(
@@ -59,6 +61,7 @@ func (q *Queries) CreateHighlight(ctx context.Context, arg CreateHighlightParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CfiRange,
+		&i.IsShared,
 	)
 	return i, err
 }
@@ -78,8 +81,216 @@ func (q *Queries) DeleteHighlight(ctx context.Context, arg DeleteHighlightParams
 	return err
 }
 
+const getClubHighlightsByBook = `-- name: GetClubHighlightsByBook :many
+SELECT h.id, h.user_id, h.book_id, h.chapter_id, h.text_content, h.start_index, h.end_index, h.color, h.note, h.created_at, h.updated_at, h.cfi_range, h.is_shared,
+       COALESCE(u.full_name, u.email, '') AS author_display_name, u.avatar_url AS author_avatar_url
+FROM highlights h
+JOIN users u ON u.id = h.user_id
+WHERE h.book_id = ?1
+  AND h.is_shared = 1
+  AND h.user_id != ?2
+  AND u.is_deleted = 0
+  AND (
+      EXISTS (
+          SELECT 1 FROM collection_books cb
+          JOIN collections c ON c.id = cb.collection_id
+          WHERE cb.book_id = h.book_id AND c.share_highlights = 1
+            AND (
+                c.visibility = 'public'
+                OR (
+                    c.visibility = 'shared'
+                    AND (c.user_id = ?2 OR EXISTS (SELECT 1 FROM collection_members cmv WHERE cmv.collection_id = c.id AND cmv.user_id = ?2))
+                    AND (c.user_id = h.user_id OR EXISTS (SELECT 1 FROM collection_members cma WHERE cma.collection_id = c.id AND cma.user_id = h.user_id))
+                )
+            )
+      )
+      OR EXISTS (
+          SELECT 1 FROM read_list_books rlb
+          JOIN read_lists rl ON rl.id = rlb.read_list_id
+          WHERE rlb.book_id = h.book_id AND rl.share_highlights = 1
+            AND (
+                rl.visibility = 'public'
+                OR (
+                    rl.visibility = 'shared'
+                    AND (rl.user_id = ?2 OR EXISTS (SELECT 1 FROM read_list_members rmv WHERE rmv.read_list_id = rl.id AND rmv.user_id = ?2))
+                    AND (rl.user_id = h.user_id OR EXISTS (SELECT 1 FROM read_list_members rma WHERE rma.read_list_id = rl.id AND rma.user_id = h.user_id))
+                )
+            )
+      )
+  )
+ORDER BY h.created_at ASC
+LIMIT 500
+`
+
+type GetClubHighlightsByBookParams struct {
+	BookID       string `json:"book_id"`
+	ViewerUserID string `json:"viewer_user_id"`
+}
+
+type GetClubHighlightsByBookRow struct {
+	ID                string         `json:"id"`
+	UserID            string         `json:"user_id"`
+	BookID            string         `json:"book_id"`
+	ChapterID         string         `json:"chapter_id"`
+	TextContent       string         `json:"text_content"`
+	StartIndex        int64          `json:"start_index"`
+	EndIndex          int64          `json:"end_index"`
+	Color             string         `json:"color"`
+	Note              sql.NullString `json:"note"`
+	CreatedAt         sql.NullTime   `json:"created_at"`
+	UpdatedAt         sql.NullTime   `json:"updated_at"`
+	CfiRange          sql.NullString `json:"cfi_range"`
+	IsShared          int64          `json:"is_shared"`
+	AuthorDisplayName string         `json:"author_display_name"`
+	AuthorAvatarUrl   sql.NullString `json:"author_avatar_url"`
+}
+
+func (q *Queries) GetClubHighlightsByBook(ctx context.Context, arg GetClubHighlightsByBookParams) ([]GetClubHighlightsByBookRow, error) {
+	rows, err := q.query(ctx, q.getClubHighlightsByBookStmt, getClubHighlightsByBook, arg.BookID, arg.ViewerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetClubHighlightsByBookRow{}
+	for rows.Next() {
+		var i GetClubHighlightsByBookRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.BookID,
+			&i.ChapterID,
+			&i.TextContent,
+			&i.StartIndex,
+			&i.EndIndex,
+			&i.Color,
+			&i.Note,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CfiRange,
+			&i.IsShared,
+			&i.AuthorDisplayName,
+			&i.AuthorAvatarUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getClubHighlightsByChapter = `-- name: GetClubHighlightsByChapter :many
+SELECT h.id, h.user_id, h.book_id, h.chapter_id, h.text_content, h.start_index, h.end_index, h.color, h.note, h.created_at, h.updated_at, h.cfi_range, h.is_shared,
+       COALESCE(u.full_name, u.email, '') AS author_display_name, u.avatar_url AS author_avatar_url
+FROM highlights h
+JOIN users u ON u.id = h.user_id
+WHERE h.book_id = ?1
+  AND h.chapter_id = ?2
+  AND h.is_shared = 1
+  AND h.user_id != ?3
+  AND u.is_deleted = 0
+  AND (
+      EXISTS (
+          SELECT 1 FROM collection_books cb
+          JOIN collections c ON c.id = cb.collection_id
+          WHERE cb.book_id = h.book_id AND c.share_highlights = 1
+            AND (
+                c.visibility = 'public'
+                OR (
+                    c.visibility = 'shared'
+                    AND (c.user_id = ?3 OR EXISTS (SELECT 1 FROM collection_members cmv WHERE cmv.collection_id = c.id AND cmv.user_id = ?3))
+                    AND (c.user_id = h.user_id OR EXISTS (SELECT 1 FROM collection_members cma WHERE cma.collection_id = c.id AND cma.user_id = h.user_id))
+                )
+            )
+      )
+      OR EXISTS (
+          SELECT 1 FROM read_list_books rlb
+          JOIN read_lists rl ON rl.id = rlb.read_list_id
+          WHERE rlb.book_id = h.book_id AND rl.share_highlights = 1
+            AND (
+                rl.visibility = 'public'
+                OR (
+                    rl.visibility = 'shared'
+                    AND (rl.user_id = ?3 OR EXISTS (SELECT 1 FROM read_list_members rmv WHERE rmv.read_list_id = rl.id AND rmv.user_id = ?3))
+                    AND (rl.user_id = h.user_id OR EXISTS (SELECT 1 FROM read_list_members rma WHERE rma.read_list_id = rl.id AND rma.user_id = h.user_id))
+                )
+            )
+      )
+  )
+ORDER BY h.start_index ASC
+LIMIT 200
+`
+
+type GetClubHighlightsByChapterParams struct {
+	BookID       string `json:"book_id"`
+	ChapterID    string `json:"chapter_id"`
+	ViewerUserID string `json:"viewer_user_id"`
+}
+
+type GetClubHighlightsByChapterRow struct {
+	ID                string         `json:"id"`
+	UserID            string         `json:"user_id"`
+	BookID            string         `json:"book_id"`
+	ChapterID         string         `json:"chapter_id"`
+	TextContent       string         `json:"text_content"`
+	StartIndex        int64          `json:"start_index"`
+	EndIndex          int64          `json:"end_index"`
+	Color             string         `json:"color"`
+	Note              sql.NullString `json:"note"`
+	CreatedAt         sql.NullTime   `json:"created_at"`
+	UpdatedAt         sql.NullTime   `json:"updated_at"`
+	CfiRange          sql.NullString `json:"cfi_range"`
+	IsShared          int64          `json:"is_shared"`
+	AuthorDisplayName string         `json:"author_display_name"`
+	AuthorAvatarUrl   sql.NullString `json:"author_avatar_url"`
+}
+
+func (q *Queries) GetClubHighlightsByChapter(ctx context.Context, arg GetClubHighlightsByChapterParams) ([]GetClubHighlightsByChapterRow, error) {
+	rows, err := q.query(ctx, q.getClubHighlightsByChapterStmt, getClubHighlightsByChapter, arg.BookID, arg.ChapterID, arg.ViewerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetClubHighlightsByChapterRow{}
+	for rows.Next() {
+		var i GetClubHighlightsByChapterRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.BookID,
+			&i.ChapterID,
+			&i.TextContent,
+			&i.StartIndex,
+			&i.EndIndex,
+			&i.Color,
+			&i.Note,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CfiRange,
+			&i.IsShared,
+			&i.AuthorDisplayName,
+			&i.AuthorAvatarUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getHighlightBooksByIDs = `-- name: GetHighlightBooksByIDs :many
-SELECT h.id, h.user_id, h.book_id, h.chapter_id, h.text_content, h.start_index, h.end_index, h.color, h.note, h.created_at, h.updated_at, h.cfi_range,
+SELECT h.id, h.user_id, h.book_id, h.chapter_id, h.text_content, h.start_index, h.end_index, h.color, h.note, h.created_at, h.updated_at, h.cfi_range, h.is_shared,
        b.title AS book_title, COALESCE(a.name, '') AS author_name
 FROM highlights h
 JOIN books b ON b.id = h.book_id
@@ -100,6 +311,7 @@ type GetHighlightBooksByIDsRow struct {
 	CreatedAt   sql.NullTime   `json:"created_at"`
 	UpdatedAt   sql.NullTime   `json:"updated_at"`
 	CfiRange    sql.NullString `json:"cfi_range"`
+	IsShared    int64          `json:"is_shared"`
 	BookTitle   string         `json:"book_title"`
 	AuthorName  string         `json:"author_name"`
 }
@@ -136,6 +348,7 @@ func (q *Queries) GetHighlightBooksByIDs(ctx context.Context, ids []string) ([]G
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CfiRange,
+			&i.IsShared,
 			&i.BookTitle,
 			&i.AuthorName,
 		); err != nil {
@@ -153,7 +366,7 @@ func (q *Queries) GetHighlightBooksByIDs(ctx context.Context, ids []string) ([]G
 }
 
 const getHighlightsByBook = `-- name: GetHighlightsByBook :many
-SELECT h.id, h.user_id, h.book_id, h.chapter_id, h.text_content, h.start_index, h.end_index, h.color, h.note, h.created_at, h.updated_at, h.cfi_range,
+SELECT h.id, h.user_id, h.book_id, h.chapter_id, h.text_content, h.start_index, h.end_index, h.color, h.note, h.created_at, h.updated_at, h.cfi_range, h.is_shared,
        b.title AS book_title, COALESCE(a.name, '') AS author_name
 FROM highlights h
 JOIN books b ON b.id = h.book_id
@@ -180,6 +393,7 @@ type GetHighlightsByBookRow struct {
 	CreatedAt   sql.NullTime   `json:"created_at"`
 	UpdatedAt   sql.NullTime   `json:"updated_at"`
 	CfiRange    sql.NullString `json:"cfi_range"`
+	IsShared    int64          `json:"is_shared"`
 	BookTitle   string         `json:"book_title"`
 	AuthorName  string         `json:"author_name"`
 }
@@ -206,6 +420,7 @@ func (q *Queries) GetHighlightsByBook(ctx context.Context, arg GetHighlightsByBo
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CfiRange,
+			&i.IsShared,
 			&i.BookTitle,
 			&i.AuthorName,
 		); err != nil {
@@ -223,7 +438,7 @@ func (q *Queries) GetHighlightsByBook(ctx context.Context, arg GetHighlightsByBo
 }
 
 const getHighlightsByChapter = `-- name: GetHighlightsByChapter :many
-SELECT id, user_id, book_id, chapter_id, text_content, start_index, end_index, color, note, created_at, updated_at, cfi_range FROM highlights
+SELECT id, user_id, book_id, chapter_id, text_content, start_index, end_index, color, note, created_at, updated_at, cfi_range, is_shared FROM highlights
 WHERE user_id = ? AND chapter_id = ?
 ORDER BY start_index ASC
 `
@@ -255,6 +470,7 @@ func (q *Queries) GetHighlightsByChapter(ctx context.Context, arg GetHighlightsB
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CfiRange,
+			&i.IsShared,
 		); err != nil {
 			return nil, err
 		}
@@ -270,7 +486,7 @@ func (q *Queries) GetHighlightsByChapter(ctx context.Context, arg GetHighlightsB
 }
 
 const getHighlightsByIDs = `-- name: GetHighlightsByIDs :many
-SELECT id, user_id, book_id, chapter_id, text_content, start_index, end_index, color, note, created_at, updated_at, cfi_range FROM highlights
+SELECT id, user_id, book_id, chapter_id, text_content, start_index, end_index, color, note, created_at, updated_at, cfi_range, is_shared FROM highlights
 WHERE id IN (/*SLICE:ids*/?)
 `
 
@@ -306,6 +522,7 @@ func (q *Queries) GetHighlightsByIDs(ctx context.Context, ids []string) ([]Highl
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.CfiRange,
+			&i.IsShared,
 		); err != nil {
 			return nil, err
 		}
@@ -322,22 +539,24 @@ func (q *Queries) GetHighlightsByIDs(ctx context.Context, ids []string) ([]Highl
 
 const updateHighlightNote = `-- name: UpdateHighlightNote :one
 UPDATE highlights
-SET note = ?, color = ?, updated_at = CURRENT_TIMESTAMP
+SET note = ?, color = ?, is_shared = ?, updated_at = CURRENT_TIMESTAMP
 WHERE id = ? AND user_id = ?
-RETURNING id, user_id, book_id, chapter_id, text_content, start_index, end_index, color, note, created_at, updated_at, cfi_range
+RETURNING id, user_id, book_id, chapter_id, text_content, start_index, end_index, color, note, created_at, updated_at, cfi_range, is_shared
 `
 
 type UpdateHighlightNoteParams struct {
-	Note   sql.NullString `json:"note"`
-	Color  string         `json:"color"`
-	ID     string         `json:"id"`
-	UserID string         `json:"user_id"`
+	Note     sql.NullString `json:"note"`
+	Color    string         `json:"color"`
+	IsShared int64          `json:"is_shared"`
+	ID       string         `json:"id"`
+	UserID   string         `json:"user_id"`
 }
 
 func (q *Queries) UpdateHighlightNote(ctx context.Context, arg UpdateHighlightNoteParams) (Highlight, error) {
 	row := q.queryRow(ctx, q.updateHighlightNoteStmt, updateHighlightNote,
 		arg.Note,
 		arg.Color,
+		arg.IsShared,
 		arg.ID,
 		arg.UserID,
 	)
@@ -355,6 +574,7 @@ func (q *Queries) UpdateHighlightNote(ctx context.Context, arg UpdateHighlightNo
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CfiRange,
+		&i.IsShared,
 	)
 	return i, err
 }

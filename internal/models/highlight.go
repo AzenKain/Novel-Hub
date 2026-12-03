@@ -10,25 +10,51 @@ import (
 )
 
 type HighlightEntity struct {
-	ID          string     `json:"id"`
-	UserID      string     `json:"user_id"`
-	BookID      string     `json:"book_id"`
-	ChapterID   string     `json:"chapter_id"`
-	TextContent string     `json:"text_content"`
-	StartIndex  int64      `json:"start_index"`
-	EndIndex    int64      `json:"end_index"`
-	Color       string     `json:"color"`
-	Note        *string    `json:"note,omitempty"`
-	CfiRange    *string    `json:"cfi_range,omitempty"`
-	CreatedAt   *time.Time `json:"created_at"`
-	UpdatedAt   *time.Time `json:"updated_at"`
+	ID                string     `json:"id"`
+	UserID            string     `json:"user_id"`
+	BookID            string     `json:"book_id"`
+	ChapterID         string     `json:"chapter_id"`
+	TextContent       string     `json:"text_content"`
+	StartIndex        int64      `json:"start_index"`
+	EndIndex          int64      `json:"end_index"`
+	Color             string     `json:"color"`
+	Note              *string    `json:"note,omitempty"`
+	CfiRange          *string    `json:"cfi_range,omitempty"`
+	IsShared          bool       `json:"is_shared"`
+	IsClubShared      bool       `json:"is_club_shared,omitempty"`
+	AuthorDisplayName string     `json:"author_display_name,omitempty"`
+	AuthorAvatarURL   *string    `json:"author_avatar_url,omitempty"`
+	CreatedAt         *time.Time `json:"created_at"`
+	UpdatedAt         *time.Time `json:"updated_at"`
 }
 
 func (e *HighlightEntity) FromSqlc(res sqlc.Highlight) *HighlightEntity {
 	return e.fillFromHighlightRow(
 		res.ID, res.UserID, res.BookID, res.ChapterID, res.TextContent, res.StartIndex,
-		res.EndIndex, res.Color, res.Note, res.CfiRange, res.CreatedAt, res.UpdatedAt,
+		res.EndIndex, res.Color, res.Note, res.CfiRange, res.IsShared, res.CreatedAt, res.UpdatedAt,
 	)
+}
+
+func (e *HighlightEntity) FromClubRow(res sqlc.GetClubHighlightsByChapterRow) *HighlightEntity {
+	e.fillFromHighlightRow(
+		res.ID, res.UserID, res.BookID, res.ChapterID, res.TextContent, res.StartIndex,
+		res.EndIndex, res.Color, res.Note, res.CfiRange, res.IsShared, res.CreatedAt, res.UpdatedAt,
+	)
+	e.IsClubShared = true
+	e.AuthorDisplayName = res.AuthorDisplayName
+	e.AuthorAvatarURL = convert.NullStringToStrPtr(res.AuthorAvatarUrl)
+	return e
+}
+
+func (e *HighlightEntity) FromClubBookRow(res sqlc.GetClubHighlightsByBookRow) *HighlightEntity {
+	e.fillFromHighlightRow(
+		res.ID, res.UserID, res.BookID, res.ChapterID, res.TextContent, res.StartIndex,
+		res.EndIndex, res.Color, res.Note, res.CfiRange, res.IsShared, res.CreatedAt, res.UpdatedAt,
+	)
+	e.IsClubShared = true
+	e.AuthorDisplayName = res.AuthorDisplayName
+	e.AuthorAvatarURL = convert.NullStringToStrPtr(res.AuthorAvatarUrl)
+	return e
 }
 
 type HighlightEntities []*HighlightEntity
@@ -54,18 +80,22 @@ func (e *HighlightEntity) ToResponse() *response.HighlightResponse {
 		updatedAt = *e.UpdatedAt
 	}
 	return &response.HighlightResponse{
-		ID:          e.ID,
-		UserID:      e.UserID,
-		BookID:      e.BookID,
-		ChapterID:   e.ChapterID,
-		TextContent: e.TextContent,
-		StartIndex:  e.StartIndex,
-		EndIndex:    e.EndIndex,
-		Color:       e.Color,
-		Note:        e.Note,
-		CfiRange:    e.CfiRange,
-		CreatedAt:   createdAt,
-		UpdatedAt:   updatedAt,
+		ID:                e.ID,
+		UserID:            e.UserID,
+		BookID:            e.BookID,
+		ChapterID:         e.ChapterID,
+		TextContent:       e.TextContent,
+		StartIndex:        e.StartIndex,
+		EndIndex:          e.EndIndex,
+		Color:             e.Color,
+		Note:              e.Note,
+		CfiRange:          e.CfiRange,
+		IsShared:          e.IsShared,
+		IsClubShared:      e.IsClubShared,
+		AuthorDisplayName: e.AuthorDisplayName,
+		AuthorAvatarURL:   e.AuthorAvatarURL,
+		CreatedAt:         createdAt,
+		UpdatedAt:         updatedAt,
 	}
 }
 
@@ -90,7 +120,7 @@ type HighlightBookEntity struct {
 func (e *HighlightBookEntity) FromSqlc(res sqlc.GetHighlightsByBookRow) *HighlightBookEntity {
 	(&e.HighlightEntity).fillFromHighlightRow(
 		res.ID, res.UserID, res.BookID, res.ChapterID, res.TextContent, res.StartIndex,
-		res.EndIndex, res.Color, res.Note, res.CfiRange, res.CreatedAt, res.UpdatedAt,
+		res.EndIndex, res.Color, res.Note, res.CfiRange, res.IsShared, res.CreatedAt, res.UpdatedAt,
 	)
 	e.BookTitle = res.BookTitle
 	e.AuthorName = res.AuthorName
@@ -100,14 +130,14 @@ func (e *HighlightBookEntity) FromSqlc(res sqlc.GetHighlightsByBookRow) *Highlig
 func (e *HighlightBookEntity) FromSqlcByIDs(res sqlc.GetHighlightBooksByIDsRow) *HighlightBookEntity {
 	(&e.HighlightEntity).fillFromHighlightRow(
 		res.ID, res.UserID, res.BookID, res.ChapterID, res.TextContent, res.StartIndex,
-		res.EndIndex, res.Color, res.Note, res.CfiRange, res.CreatedAt, res.UpdatedAt,
+		res.EndIndex, res.Color, res.Note, res.CfiRange, res.IsShared, res.CreatedAt, res.UpdatedAt,
 	)
 	e.BookTitle = res.BookTitle
 	e.AuthorName = res.AuthorName
 	return e
 }
 
-func (e *HighlightEntity) fillFromHighlightRow(id, userID, bookID, chapterID, textContent string, startIndex, endIndex int64, color string, note, cfiRange sql.NullString, createdAt, updatedAt sql.NullTime) *HighlightEntity {
+func (e *HighlightEntity) fillFromHighlightRow(id, userID, bookID, chapterID, textContent string, startIndex, endIndex int64, color string, note, cfiRange sql.NullString, isShared int64, createdAt, updatedAt sql.NullTime) *HighlightEntity {
 	e.ID = id
 	e.UserID = userID
 	e.BookID = bookID
@@ -118,6 +148,7 @@ func (e *HighlightEntity) fillFromHighlightRow(id, userID, bookID, chapterID, te
 	e.Color = color
 	e.Note = convert.NullStringToStrPtr(note)
 	e.CfiRange = convert.NullStringToStrPtr(cfiRange)
+	e.IsShared = isShared != 0
 	e.CreatedAt = convert.NullTimeToTimePtr(createdAt)
 	e.UpdatedAt = convert.NullTimeToTimePtr(updatedAt)
 	return e

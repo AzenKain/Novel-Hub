@@ -576,7 +576,12 @@
     "preview_mode_active": "即時預覽模式",
     "bulk_download_short": "下載",
     "bulk_edit_short": "編輯元數據",
-    "live_preview": "預覽"
+    "live_preview": "預覽",
+    "perm_book_request_create": "提交求書請求",
+    "perm_book_request_manage": "審核與管理求書請求",
+    "requests": "求書清單",
+    "requests_subtitle": "審核讀者求書請求，關聯已入庫書籍並發送通知。",
+    "requests_empty": "無符合條件的求書請求。"
   },
   "download_manager": {
     "title": "下載",
@@ -761,7 +766,13 @@
     "disabled": "已停用",
     "refresh": "重新整理",
     "show_qr": "顯示 QR 碼",
-    "unknown_author": "未知作者"
+    "unknown_author": "未知作者",
+    "name": "名稱",
+    "description": "描述",
+    "remove": "移除",
+    "auto": "自動",
+    "status": "狀態",
+    "actions": "操作"
   },
   "library": {
     "selected": "已選取",
@@ -1013,7 +1024,37 @@
     "items_modified_notice": "{{count}} 本書修改待儲存",
     "bulk_save_failed": "批次更新元資料失敗",
     "cleaner_footer_tip": "點擊「套用」將變更同步至編輯器",
-    "use_raw_value": "使用此值"
+    "use_raw_value": "使用此值",
+    "club_create_title": "建立共享書單 / 讀書會",
+    "club_settings_title": "共享與讀書會設定",
+    "club_description_placeholder": "選填讀書會備註或主題...",
+    "visibility_label": "可見範圍",
+    "visibility_private": "僅自己可見",
+    "visibility_shared": "共享讀書會（受邀成員）",
+    "visibility_public": "公開（所有登入用戶）",
+    "visibility_private_hint": "只有您可以檢視此清單。",
+    "visibility_shared_hint": "僅受邀讀書會成員可存取並協作。",
+    "visibility_public_hint": "此 NovelHub 實例中的所有用戶皆可瀏覽。",
+    "visibility_public_short": "公開",
+    "visibility_shared_short": "讀書會",
+    "club_share_highlights": "與成員共享劃線筆記",
+    "club_members": "讀書會成員",
+    "club_invite_email_placeholder": "透過電子郵件邀請成員...",
+    "club_role_member": "成員",
+    "club_role_editor": "編輯",
+    "club_role_viewer": "檢視者",
+    "club_invite_btn": "邀請",
+    "club_no_members": "尚無受邀成員，請在上方輸入電子郵件邀請。",
+    "club_leave": "離開讀書會",
+    "club_member_added": "已將成員加入讀書會",
+    "club_member_add_failed": "新增成員失敗",
+    "club_role_updated": "已更新成員權限",
+    "club_role_update_failed": "更新權限失敗",
+    "club_member_removed": "已移除成員",
+    "club_member_remove_failed": "移除成員失敗",
+    "collection_updated": "合集更新成功",
+    "fail_update_collection": "更新合集失敗",
+    "edit_or_share": "編輯與共享"
   },
   "user": {
     "profile": "個人資料",
@@ -1327,7 +1368,9 @@
       "drag_to_move": "拖曳以移動",
       "resize_object": "拖曳角落以調整大小",
       "reset_object_position": "重設位置"
-    }
+    },
+    "share_highlight_club": "分享給讀書會",
+    "club_shared_badge": "讀書會"
   },
   "analytics": {
     "title": "閱讀分析與統計",
@@ -1681,7 +1724,11 @@
     "event_book_deleted": "刪除書籍",
     "event_metadata_updated": "中繼資料已更新",
     "event_reading_completed": "閱讀完成",
-    "event_job_failed": "工作失敗"
+    "event_job_failed": "工作失敗",
+    "event_request_created": "新求書請求",
+    "event_request_approved": "求書已核准",
+    "event_request_fulfilled": "求書已入庫",
+    "event_request_rejected": "求書已拒絕"
   },
   "email": {
     "invalid": "請輸入有效的電子郵件地址",
@@ -2264,5 +2311,63 @@
   },
   "library_scope_short": "範圍",
   "scope_all_short": "全部",
-  "scope_specific_short": "指定"
+  "scope_specific_short": "指定",
+  "audio": {
+    "play": "播放",
+    "pause": "暫停"
+  },
+  "requests": {
+    "title": "求書願望單",
+    "subtitle": "提出想閱讀的書籍或線上搜尋以自動填入資訊。",
+    "new_request": "新增求書請求",
+    "lookup_label": "快速查詢 (Google Books / OpenLibrary / AniList)",
+    "lookup_placeholder": "搜尋書名、作者或 ISBN...",
+    "lookup_no_results": "查無相符結果 — 可手動填寫。",
+    "lookup_failed": "線上查詢失敗",
+    "note_label": "備註 / 格式",
+    "note_placeholder": "偏好格式 (EPUB, PDF, 有聲書) 或集數...",
+    "submit_btn": "送出請求",
+    "my_requests": "我的請求",
+    "status_pending": "待處理",
+    "status_approved": "已核准",
+    "status_fulfilled": "已入庫",
+    "status_rejected": "已拒絕",
+    "empty_mine": "您尚未提交任何求書請求。",
+    "staff_note": "管理員備註",
+    "open_fulfilled": "開啟書籍",
+    "delete_title": "刪除請求",
+    "delete_confirm": "確定要取消此求書請求嗎？",
+    "requester": "申請人",
+    "review_btn": "審核",
+    "fulfilled_book_id": "關聯入庫書籍 ID（選填）",
+    "fulfilled_book_id_placeholder": "書庫內書籍 UUID",
+    "submitted": "求書請求已送出！",
+    "submit_failed": "送出求書請求失敗",
+    "updated": "求書狀態已更新",
+    "update_failed": "更新狀態失敗",
+    "deleted": "求書請求已刪除",
+    "delete_failed": "刪除請求失敗"
+  },
+  "read_along": {
+    "title": "伴讀與有聲書配對",
+    "pair_ebook": "關聯電子書",
+    "pair_audiobook": "關聯有聲書",
+    "search_partner_placeholder": "搜尋要關聯的電子書或有聲書...",
+    "link_btn": "關聯",
+    "no_matches": "找不到相符的書目。",
+    "empty_hint": "配對有聲書同步聽讀，或開啟支援 Media Overlays (.smil) 的 EPUB3。",
+    "paired_audiobook": "已配對有聲書",
+    "paired_ebook": "已配對電子書",
+    "open_read_along": "伴讀模式",
+    "linked": "已成功配對伴讀版本",
+    "link_failed": "配對失敗",
+    "unlinked": "已取消伴讀配對",
+    "switch_to_ebook": "切換至電子書閱讀器",
+    "open_smil": "伴讀音訊",
+    "open_companion": "伴隨音訊",
+    "smil_badge": "EPUB3 同步伴讀",
+    "sync_chapter": "跳轉至目前音訊章節",
+    "switch_to_audio": "於音訊播放器開啟",
+    "switch_to_audio_short": "音訊"
+  }
 }

@@ -9,6 +9,7 @@ import (
 	"novelhub/internal/middlewares"
 	"novelhub/internal/repositories"
 	"novelhub/internal/services"
+	"novelhub/pkg/config"
 )
 
 func OPDSRoutes(app fiber.Router, opdsController *controllers.OPDSController, authService services.AuthService, settingsService services.SettingsService, userRepo repositories.UserRepository) {
@@ -24,7 +25,7 @@ func OPDSRoutes(app fiber.Router, opdsController *controllers.OPDSController, au
 
 	redirectHandler := func(c fiber.Ctx) error {
 		accept := c.Get(fiber.HeaderAccept)
-		base := controllers.GetOPDSBasePath(c)
+		base := config.WithBasePath(controllers.GetOPDSBasePath(c))
 		if strings.Contains(accept, "application/opds+json") {
 			return c.Redirect().To(base + "/v2/catalog")
 		}
@@ -62,10 +63,10 @@ func OPDSRoutes(app fiber.Router, opdsController *controllers.OPDSController, au
 
 	v2 := app.Group("/opds/v2", opdsCors, rateLimit, auth)
 	v2.Get("", func(c fiber.Ctx) error {
-		return c.Redirect().To(controllers.GetOPDSBasePath(c) + "/v2/catalog")
+		return c.Redirect().To(config.WithBasePath(controllers.GetOPDSBasePath(c)) + "/v2/catalog")
 	})
 	v2.Get("/", func(c fiber.Ctx) error {
-		return c.Redirect().To(controllers.GetOPDSBasePath(c) + "/v2/catalog")
+		return c.Redirect().To(config.WithBasePath(controllers.GetOPDSBasePath(c)) + "/v2/catalog")
 	})
 	v2.Get("/catalog", opdsController.GetOPDS2Catalog)
 	v2.Get("/books", opdsController.GetOPDS2AllBooks)

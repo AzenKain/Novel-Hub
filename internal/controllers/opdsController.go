@@ -12,6 +12,7 @@ import (
 	"novelhub/internal/dtos/request"
 	"novelhub/internal/services"
 	"novelhub/pkg/apperrors"
+	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/jsonx"
 
@@ -48,7 +49,7 @@ func unescapeParam(raw string) string {
 }
 
 func GetOPDSBasePath(ctx fiber.Ctx) string {
-	path := ctx.Path()
+	path := config.StripBasePath(ctx.Path())
 	if strings.HasPrefix(path, "/api/opds") {
 		return "/api/opds"
 	}
@@ -489,9 +490,18 @@ func (c *OPDSController) GetOPDS2Search(ctx fiber.Ctx) error {
 }
 
 func GetBaseURL(ctx fiber.Ctx, settings services.SettingsService) string {
+	bp := config.GetBasePath()
+	appendBP := func(origin string) string {
+		origin = strings.TrimRight(origin, "/")
+		if bp != "" && !strings.HasSuffix(origin, bp) {
+			return origin + bp
+		}
+		return origin
+	}
+
 	if settings != nil {
 		if configured := strings.TrimRight(strings.TrimSpace(settings.ServerURL()), "/"); configured != "" {
-			return configured
+			return appendBP(configured)
 		}
 	}
 	scheme := "http"
@@ -502,9 +512,9 @@ func GetBaseURL(ctx fiber.Ctx, settings services.SettingsService) string {
 	host = strings.ReplaceAll(host, "\r", "")
 	host = strings.ReplaceAll(host, "\n", "")
 	if host != "" {
-		return fmt.Sprintf("%s://%s", scheme, host)
+		return appendBP(fmt.Sprintf("%s://%s", scheme, host))
 	}
-	return "http://localhost:3434"
+	return appendBP("http://localhost:3434")
 }
 
 func getBaseURL(ctx fiber.Ctx, settings services.SettingsService) string {

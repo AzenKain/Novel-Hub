@@ -13,6 +13,7 @@ import {
   ListOrdered,
   X,
   BookOpen,
+  BookPlus,
   ChevronRight,
   Loader2,
   Podcast,
@@ -377,7 +378,7 @@ export const TopNav: React.FC<TopNavProps> = ({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+      <div className="flex shrink-0 items-center gap-0.5 sm:gap-2">
         <div
           className="sm:tooltip sm:tooltip-bottom"
           data-tip={t("common.theme", "Theme")}
@@ -405,6 +406,23 @@ export const TopNav: React.FC<TopNavProps> = ({
             </Link>
           </div>
         )}
+
+        {user &&
+          (hasPermission(user, "book_request.create") ||
+            hasPermission(user, "book_request.manage")) && (
+            <div
+              className="sm:tooltip sm:tooltip-bottom"
+              data-tip={t("requests.title", "Book Requests")}
+            >
+              <Link
+                to="/requests"
+                className="btn btn-ghost btn-circle btn-sm sm:btn-md text-base-content/70 hover:text-primary"
+                aria-label={t("requests.title", "Book Requests")}
+              >
+                <BookPlus className="w-5 h-5" />
+              </Link>
+            </div>
+          )}
 
         {user && hasPermission(user, "podcast.manage") && (
           <div
@@ -530,6 +548,15 @@ export const TopNav: React.FC<TopNavProps> = ({
                     {t("offline.title")}
                   </Link>
                 </li>
+                {(hasPermission(user, "book_request.create") ||
+                  hasPermission(user, "book_request.manage")) && (
+                  <li>
+                    <Link to="/requests" className="flex items-center gap-2">
+                      <BookPlus className="w-4 h-4 opacity-70" />
+                      {t("requests.title", "Book Requests")}
+                    </Link>
+                  </li>
+                )}
                 <li>
                   <button
                     className="text-error flex items-center gap-2"

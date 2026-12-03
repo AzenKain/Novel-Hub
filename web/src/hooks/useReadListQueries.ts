@@ -1,9 +1,12 @@
 import { readListService } from "@/services";
 import type {
+  ClubMember,
   ImportCBLResult,
   ReadList,
   ReadListBook,
   ReadListNext,
+  UpsertClubMemberPayload,
+  VisibilityMode,
 } from "@/types";
 import i18n from "@/i18n";
 import {
@@ -97,11 +100,18 @@ export function useCreateReadListMutation() {
     mutationFn: async ({
       name,
       description,
+      visibility,
+      share_highlights,
     }: {
       name: string;
       description?: string;
+      visibility?: VisibilityMode;
+      share_highlights?: boolean;
     }) => {
-      const res = await readListService.createReadList(name, description);
+      const res = await readListService.createReadList(name, description, {
+        visibility,
+        share_highlights,
+      });
       if (!res.status)
         throw new Error(res.message || "Failed to create the read list");
       return res.data;
@@ -132,12 +142,19 @@ export function useUpdateReadListMutation() {
       id,
       name,
       description,
+      visibility,
+      share_highlights,
     }: {
       id: string;
       name: string;
       description?: string;
+      visibility?: VisibilityMode;
+      share_highlights?: boolean;
     }) => {
-      const res = await readListService.updateReadList(id, name, description);
+      const res = await readListService.updateReadList(id, name, description, {
+        visibility,
+        share_highlights,
+      });
       if (!res.status)
         throw new Error(res.message || "Failed to rename the read list");
       return res.data;
@@ -297,6 +314,69 @@ export function useImportCBLMutation(
               "Could not import the .cbl file",
             ),
       );
+    },
+  });
+}
+
+export function useReadListMembersQuery(id: string | undefined, enabled = true) {
+  return useQuery<ClubMember[]>({
+    queryKey: ["read-list", id, "members"],
+    queryFn: async () => {
+      const res = await readListService.getReadListMembers(id!);
+      if (!res.status)
+        throw new Error(res.message || "Failed to fetch club members");
+      return res.data || [];
+    },
+    enabled: Boolean(id && enabled),
+  });
+}
+
+export function useUpsertReadListMemberMutation() {
+  const invalidate = useReadListInvalidation();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: UpsertClubMemberPayload;
+    }) => {
+      const res = await readListService.upsertReadListMember(id, payload);
+      if (!res.status)
+        throw new Error(res.message || "Failed to update club member");
+      return res.data || [];
+    },
+    onSuccess: (_data, variables) => {
+      invalidate(variables.id);
+      void queryClient.invalidateQueries({
+        queryKey: ["read-list", variables.id, "members"],
+      });
+    },
+  });
+}
+
+export function useRemoveReadListMemberMutation() {
+  const invalidate = useReadListInvalidation();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      id,
+      memberUserId,
+    }: {
+      id: string;
+      memberUserId: string;
+    }) => {
+      const res = await readListService.removeReadListMember(id, memberUserId);
+      if (!res.status)
+        throw new Error(res.message || "Failed to remove club member");
+      return res;
+    },
+    onSuccess: (_data, variables) => {
+      invalidate(variables.id);
+      void queryClient.invalidateQueries({
+        queryKey: ["read-list", variables.id, "members"],
+      });
     },
   });
 }

@@ -3,12 +3,14 @@ package repositories
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
+	"novelhub/internal/dtos/response"
 	"novelhub/internal/gen/sqlc"
 	"novelhub/internal/models"
 	"novelhub/pkg/cache"
@@ -25,10 +27,17 @@ type SeriesIndexMatch struct {
 
 type ReadListRepository interface {
 	CreateReadList(ctx context.Context, id, userID, name, description string) (*models.ReadListEntity, error)
+	CreateReadListWithOptions(ctx context.Context, id, userID, name, description, visibility string, shareHighlights bool) (*models.ReadListEntity, error)
 	UpdateReadList(ctx context.Context, id, userID, name, description string) (*models.ReadListEntity, error)
+	UpdateReadListWithOptions(ctx context.Context, id, userID, name, description, visibility string, shareHighlights bool) (*models.ReadListEntity, error)
 	DeleteReadList(ctx context.Context, id, userID string) error
 	ReadListOwnedByUser(ctx context.Context, readListID, userID string) (bool, error)
+	GetReadListAccessRole(ctx context.Context, readListID, userID string) (string, error)
+	UpsertReadListMember(ctx context.Context, readListID, userID, role string) error
+	RemoveReadListMember(ctx context.Context, readListID, userID string) error
+	GetReadListMembers(ctx context.Context, readListID string) ([]*response.ClubMemberResponse, error)
 	GetUserReadLists(ctx context.Context, userID string, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*models.ReadListEntity, error)
+	GetUserReadListsWithOptions(ctx context.Context, userID string, includePublic bool, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*models.ReadListEntity, error)
 	GetReadListsByIDs(ctx context.Context, ids []string) ([]*models.ReadListEntity, error)
 	GetReadListBookIDs(ctx context.Context, readListID string) ([]string, error)
 	CountBooksInReadLists(ctx context.Context, readListIDs []string) (map[string]int64, error)
@@ -75,51 +84,65 @@ func (r *readListRepository) WithTx(tx *sql.Tx) ReadListRepository {
 
 // InvalidateReadListCache drops every cached view of one list.
 func (r *readListRepository) InvalidateReadListCache(ctx context.Context, readListID, userID string) {
-	if r.c == nil {
+	if r.c == nil || r.inTx {
 		return
 	}
 	_ = r.c.Del(ctx, cache.BuildKey("read_list", "items", readListID), cache.BuildKey("read_list", "id", readListID))
 	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListCountsPattern)
-	if userID != "" {
-		_ = r.c.DelByPattern(context.Background(), cache.BuildKey("read_list", "user", userID)+"*")
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListOwnedPattern)
-	}
+	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListUserPattern)
+	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListOwnedPattern)
+	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListAccessPattern)
+	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyHighlightPattern)
 }
 
 func (r *readListRepository) CreateReadList(ctx context.Context, id, userID, name, description string) (*models.ReadListEntity, error) {
+	return r.CreateReadListWithOptions(ctx, id, userID, name, description, "private", false)
+}
+
+func (r *readListRepository) CreateReadListWithOptions(ctx context.Context, id, userID, name, description, visibility string, shareHighlights bool) (*models.ReadListEntity, error) {
 	row, err := r.queries.CreateReadList(ctx, sqlc.CreateReadListParams{
-		ID:          id,
-		UserID:      userID,
-		Name:        name,
-		Description: convert.StrPtrToNullStringNonEmpty(&description),
+		ID:              id,
+		UserID:          userID,
+		Name:            name,
+		Description:     convert.StrPtrToNullStringNonEmpty(&description),
+		Visibility:      normalizeCollectionVisibility(visibility),
+		ShareHighlights: boolToInt64(shareHighlights),
 	})
 	if err != nil {
 		return nil, err
 	}
-	result := (&models.ReadListEntity{}).FromSqlc(row)
-	if r.c != nil && !r.inTx {
-		_ = r.c.DelByPattern(context.Background(), cache.BuildKey("read_list", "user", userID)+"*")
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListOwnedPattern)
-		_ = r.c.Set(ctx, cache.BuildKey("read_list", "id", result.ID), result, constants.NormalCacheDuration)
+	result := (&models.ReadListEntity{}).FromCreateRow(row)
+	r.InvalidateReadListCache(ctx, result.ID, userID)
+	if lists, gErr := r.GetReadListsByIDs(ctx, []string{result.ID}); gErr == nil && len(lists) > 0 {
+		result = lists[0]
 	}
 	return result, nil
 }
 
 func (r *readListRepository) UpdateReadList(ctx context.Context, id, userID, name, description string) (*models.ReadListEntity, error) {
+	lists, err := r.GetReadListsByIDs(ctx, []string{id})
+	if err == nil && len(lists) > 0 {
+		return r.UpdateReadListWithOptions(ctx, id, userID, name, description, lists[0].Visibility, lists[0].ShareHighlights)
+	}
+	return r.UpdateReadListWithOptions(ctx, id, userID, name, description, "private", false)
+}
+
+func (r *readListRepository) UpdateReadListWithOptions(ctx context.Context, id, userID, name, description, visibility string, shareHighlights bool) (*models.ReadListEntity, error) {
 	row, err := r.queries.UpdateReadList(ctx, sqlc.UpdateReadListParams{
-		ID:          id,
-		UserID:      userID,
-		Name:        name,
-		Description: convert.StrPtrToNullStringNonEmpty(&description),
+		ID:              id,
+		UserID:          userID,
+		Name:            name,
+		Description:     convert.StrPtrToNullStringNonEmpty(&description),
+		Visibility:      normalizeCollectionVisibility(visibility),
+		ShareHighlights: boolToInt64(shareHighlights),
 	})
 	if err != nil {
 		return nil, err
 	}
-	result := (&models.ReadListEntity{}).FromSqlc(row)
-	if r.c != nil && !r.inTx {
-		_ = r.c.DelByPattern(context.Background(), cache.BuildKey("read_list", "user", userID)+"*")
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListOwnedPattern)
-		_ = r.c.Set(ctx, cache.BuildKey("read_list", "id", result.ID), result, constants.NormalCacheDuration)
+	result := (&models.ReadListEntity{}).FromUpdateRow(row)
+	r.InvalidateReadListCache(ctx, result.ID, userID)
+	if lists, gErr := r.GetReadListsByIDs(ctx, []string{result.ID}); gErr == nil && len(lists) > 0 {
+		result = lists[0]
 	}
 	return result, nil
 }
@@ -128,14 +151,73 @@ func (r *readListRepository) DeleteReadList(ctx context.Context, id, userID stri
 	if err := r.queries.DeleteReadList(ctx, sqlc.DeleteReadListParams{ID: id, UserID: userID}); err != nil {
 		return err
 	}
-	if r.c != nil && !r.inTx {
-		_ = r.c.DelByPattern(context.Background(), cache.BuildKey("read_list", "user", userID)+"*")
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListOwnedPattern)
-		_ = r.c.Del(ctx, cache.BuildKey("read_list", "items", id))
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListCountsPattern)
-		_ = r.c.Del(ctx, cache.BuildKey("read_list", "id", id))
-	}
+	r.InvalidateReadListCache(ctx, id, userID)
 	return nil
+}
+
+func (r *readListRepository) GetReadListAccessRole(ctx context.Context, readListID, userID string) (string, error) {
+	key := cache.BuildKey("read_list", "access", readListID, userID)
+	if r.c != nil && !r.inTx {
+		var role string
+		if err := r.c.Get(ctx, key, &role); err == nil {
+			return role, nil
+		}
+	}
+
+	value, err, _ := r.sfg.Do(key, func() (any, error) {
+		role, err := r.queries.GetReadListAccessRole(ctx, sqlc.GetReadListAccessRoleParams{
+			UserID:     userID,
+			ReadListID: readListID,
+		})
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", nil
+			}
+			return "", err
+		}
+		if r.c != nil && !r.inTx {
+			_ = r.c.Set(ctx, key, role, constants.NormalCacheDuration)
+		}
+		return role, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return value.(string), nil
+}
+
+func (r *readListRepository) UpsertReadListMember(ctx context.Context, readListID, userID, role string) error {
+	if role != "editor" {
+		role = "member"
+	}
+	if err := r.queries.UpsertReadListMember(ctx, sqlc.UpsertReadListMemberParams{
+		ReadListID: readListID,
+		UserID:     userID,
+		Role:       role,
+	}); err != nil {
+		return err
+	}
+	r.InvalidateReadListCache(ctx, readListID, userID)
+	return nil
+}
+
+func (r *readListRepository) RemoveReadListMember(ctx context.Context, readListID, userID string) error {
+	if err := r.queries.RemoveReadListMember(ctx, sqlc.RemoveReadListMemberParams{
+		ReadListID: readListID,
+		UserID:     userID,
+	}); err != nil {
+		return err
+	}
+	r.InvalidateReadListCache(ctx, readListID, userID)
+	return nil
+}
+
+func (r *readListRepository) GetReadListMembers(ctx context.Context, readListID string) ([]*response.ClubMemberResponse, error) {
+	rows, err := r.queries.GetReadListMembers(ctx, readListID)
+	if err != nil {
+		return nil, err
+	}
+	return models.ReadListMembersToResponse(rows), nil
 }
 
 func (r *readListRepository) ReadListOwnedByUser(ctx context.Context, readListID, userID string) (bool, error) {
@@ -167,9 +249,13 @@ func (r *readListRepository) ReadListOwnedByUser(ctx context.Context, readListID
 }
 
 func (r *readListRepository) GetUserReadLists(ctx context.Context, userID string, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*models.ReadListEntity, error) {
+	return r.GetUserReadListsWithOptions(ctx, userID, false, cursorCreatedAt, cursorID, limit)
+}
+
+func (r *readListRepository) GetUserReadListsWithOptions(ctx context.Context, userID string, includePublic bool, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*models.ReadListEntity, error) {
 	var key string
 	if cursorCreatedAt == nil {
-		key = cache.BuildKey("read_list", "user", userID, "limit", limit)
+		key = cache.BuildKey("read_list", "user", userID, "pub", boolToInt64(includePublic), "limit", limit)
 	}
 
 	if key != "" && r.c != nil && !r.inTx {
@@ -181,12 +267,13 @@ func (r *readListRepository) GetUserReadLists(ctx context.Context, userID string
 
 	sfKey := key
 	if sfKey == "" {
-		sfKey = fmt.Sprintf("read_list:user:%s:cursor:%v:%s:limit:%d", userID, cursorCreatedAt, cursorID, limit)
+		sfKey = fmt.Sprintf("read_list:user:%s:pub:%d:cursor:%v:%s:limit:%d", userID, boolToInt64(includePublic), cursorCreatedAt, cursorID, limit)
 	}
 
 	v, err, _ := r.sfg.Do(sfKey, func() (any, error) {
 		ids, err := r.queries.GetUserReadListIDs(ctx, sqlc.GetUserReadListIDsParams{
 			UserID:          userID,
+			IncludePublic:   boolToInt64(includePublic),
 			CursorCreatedAt: cursorTimeArg(cursorCreatedAt),
 			CursorID:        convert.StrPtrToNullString(&cursorID),
 			Limit:           limit,
@@ -238,7 +325,7 @@ func (r *readListRepository) GetReadListsByIDs(ctx context.Context, ids []string
 	}
 
 	if len(missingIDs) > 0 {
-		rows, err := queryInChunks(missingIDs, func(chunk []string) ([]sqlc.ReadList, error) {
+		rows, err := queryInChunks(missingIDs, func(chunk []string) ([]sqlc.GetReadListsByIDsRow, error) {
 			return r.queries.GetReadListsByIDs(ctx, chunk)
 		})
 		if err != nil {
@@ -247,7 +334,7 @@ func (r *readListRepository) GetReadListsByIDs(ctx context.Context, ids []string
 		counts, _ := r.CountBooksInReadLists(ctx, missingIDs)
 		fetched := make(map[string]*models.ReadListEntity, len(rows))
 		for _, row := range rows {
-			entity := (&models.ReadListEntity{}).FromSqlc(row)
+			entity := (&models.ReadListEntity{}).FromByIDsRow(row)
 			if cnt, ok := counts[entity.ID]; ok {
 				entity.BookCount = cnt
 			}

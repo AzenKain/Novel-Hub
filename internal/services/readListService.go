@@ -20,10 +20,12 @@ import (
 )
 
 type ReadListService interface {
+	SetUserRepository(userRepo repositories.UserRepository)
 	CreateReadList(ctx context.Context, userID string, dto request.CreateReadListDto) (*response.ReadListResponse, error)
 	UpdateReadList(ctx context.Context, id string, userID string, dto request.UpdateReadListDto) (*response.ReadListResponse, error)
 	DeleteReadList(ctx context.Context, id string, userID string) error
 	GetUserReadLists(ctx context.Context, userID string, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*response.ReadListResponse, error)
+	GetUserReadListsWithOptions(ctx context.Context, userID string, includePublic bool, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*response.ReadListResponse, error)
 	GetReadList(ctx context.Context, id string, userID string) (*response.ReadListResponse, error)
 	GetReadListBooks(ctx context.Context, id string, userID string, claims *response.JWTClaims) ([]*response.ReadListBookResponse, error)
 	AddBook(ctx context.Context, id string, userID string, bookID string, claims *response.JWTClaims) error
@@ -31,17 +33,25 @@ type ReadListService interface {
 	Reorder(ctx context.Context, id string, userID string, bookIDs []string) error
 	NextInOrder(ctx context.Context, id string, userID string, afterBookID string, claims *response.JWTClaims) (*response.ReadListNextResponse, error)
 	ImportCBL(ctx context.Context, userID string, r io.Reader, fallbackName string) (*response.ImportCBLResponse, error)
+	GetReadListMembers(ctx context.Context, id string, userID string) ([]*response.ClubMemberResponse, error)
+	UpsertReadListMember(ctx context.Context, id string, ownerUserID string, dto request.UpsertClubMemberDto) ([]*response.ClubMemberResponse, error)
+	RemoveReadListMember(ctx context.Context, id string, actorUserID string, memberUserID string) error
 }
 
 type readListService struct {
 	repo      repositories.ReadListRepository
 	bookRepo  repositories.BookDBRepository
+	userRepo  repositories.UserRepository
 	bookSvc   BookService
 	txManager database.TxManager
 }
 
 func NewReadListService(repo repositories.ReadListRepository, bookRepo repositories.BookDBRepository, bookSvc BookService, txManager database.TxManager) ReadListService {
 	return &readListService{repo: repo, bookRepo: bookRepo, bookSvc: bookSvc, txManager: txManager}
+}
+
+func (s *readListService) SetUserRepository(userRepo repositories.UserRepository) {
+	s.userRepo = userRepo
 }
 
 func (s *readListService) requireOwnership(ctx context.Context, readListID string, userID string) error {
@@ -55,24 +65,43 @@ func (s *readListService) requireOwnership(ctx context.Context, readListID strin
 	return nil
 }
 
+func (s *readListService) requireAccessRole(ctx context.Context, readListID string, userID string, edit bool) (string, error) {
+	role, err := s.repo.GetReadListAccessRole(ctx, readListID, userID)
+	if err != nil {
+		return "", err
+	}
+	if role == "" {
+		return "", apperrors.New(apperrors.ErrForbidden, "Read list is not accessible")
+	}
+	if edit && role != "owner" && role != "editor" {
+		return "", apperrors.New(apperrors.ErrForbidden, "Read list edit permission denied")
+	}
+	return role, nil
+}
+
 func (s *readListService) CreateReadList(ctx context.Context, userID string, dto request.CreateReadListDto) (*response.ReadListResponse, error) {
 	name := strings.TrimSpace(dto.Name)
 	if name == "" {
 		return nil, apperrors.New(apperrors.ErrBadRequest, "Name is required")
 	}
-	entity, err := s.repo.CreateReadList(ctx, uuid.Must(uuid.NewV7()).String(), userID, name, strings.TrimSpace(dto.Description))
+	entity, err := s.repo.CreateReadListWithOptions(ctx, uuid.Must(uuid.NewV7()).String(), userID, name, strings.TrimSpace(dto.Description), dto.Visibility, dto.ShareHighlights)
 	if err != nil {
 		return nil, err
 	}
-	return entity.ToResponse(0), nil
+	res := entity.ToResponse(0)
+	res.AccessRole = "owner"
+	return res, nil
 }
 
 func (s *readListService) UpdateReadList(ctx context.Context, id string, userID string, dto request.UpdateReadListDto) (*response.ReadListResponse, error) {
+	if err := s.requireOwnership(ctx, id, userID); err != nil {
+		return nil, err
+	}
 	name := strings.TrimSpace(dto.Name)
 	if name == "" {
 		return nil, apperrors.New(apperrors.ErrBadRequest, "Name is required")
 	}
-	entity, err := s.repo.UpdateReadList(ctx, id, userID, name, strings.TrimSpace(dto.Description))
+	entity, err := s.repo.UpdateReadListWithOptions(ctx, id, userID, name, strings.TrimSpace(dto.Description), dto.Visibility, dto.ShareHighlights)
 	if err != nil {
 		if apperrors.IsNotFound(err) {
 			return nil, apperrors.New(apperrors.ErrNotFound, "Read list not found")
@@ -83,7 +112,9 @@ func (s *readListService) UpdateReadList(ctx context.Context, id string, userID 
 	if err != nil {
 		return nil, err
 	}
-	return entity.ToResponse(counts[id]), nil
+	res := entity.ToResponse(counts[id])
+	res.AccessRole = "owner"
+	return res, nil
 }
 
 func (s *readListService) DeleteReadList(ctx context.Context, id string, userID string) error {
@@ -94,18 +125,33 @@ func (s *readListService) DeleteReadList(ctx context.Context, id string, userID 
 }
 
 func (s *readListService) GetUserReadLists(ctx context.Context, userID string, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*response.ReadListResponse, error) {
+	return s.GetUserReadListsWithOptions(ctx, userID, true, cursorCreatedAt, cursorID, limit)
+}
+
+func (s *readListService) GetUserReadListsWithOptions(ctx context.Context, userID string, includePublic bool, cursorCreatedAt *time.Time, cursorID string, limit int64) ([]*response.ReadListResponse, error) {
 	if limit <= 0 || limit > constants.MaxPaginationLimit {
 		limit = 50
 	}
-	lists, err := s.repo.GetUserReadLists(ctx, userID, cursorCreatedAt, cursorID, limit)
+	lists, err := s.repo.GetUserReadListsWithOptions(ctx, userID, includePublic, cursorCreatedAt, cursorID, limit)
 	if err != nil {
 		return nil, err
 	}
-	return models.ReadListEntitiesToResponse(lists, nil), nil
+	out := models.ReadListEntitiesToResponse(lists, nil)
+	for _, item := range out {
+		if item.UserID == userID {
+			item.AccessRole = "owner"
+			continue
+		}
+		if role, rErr := s.repo.GetReadListAccessRole(ctx, item.ID, userID); rErr == nil {
+			item.AccessRole = role
+		}
+	}
+	return out, nil
 }
 
 func (s *readListService) GetReadList(ctx context.Context, id string, userID string) (*response.ReadListResponse, error) {
-	if err := s.requireOwnership(ctx, id, userID); err != nil {
+	role, err := s.requireAccessRole(ctx, id, userID, false)
+	if err != nil {
 		return nil, err
 	}
 	lists, err := s.repo.GetReadListsByIDs(ctx, []string{id})
@@ -115,12 +161,56 @@ func (s *readListService) GetReadList(ctx context.Context, id string, userID str
 	if len(lists) == 0 {
 		return nil, apperrors.New(apperrors.ErrNotFound, "Read list not found")
 	}
-	return lists[0].ToResponse(lists[0].BookCount), nil
+	res := lists[0].ToResponse(lists[0].BookCount)
+	res.AccessRole = role
+	return res, nil
+}
+
+func (s *readListService) GetReadListMembers(ctx context.Context, id string, userID string) ([]*response.ClubMemberResponse, error) {
+	if _, err := s.requireAccessRole(ctx, id, userID, false); err != nil {
+		return nil, err
+	}
+	return s.repo.GetReadListMembers(ctx, id)
+}
+
+func (s *readListService) UpsertReadListMember(ctx context.Context, id string, ownerUserID string, dto request.UpsertClubMemberDto) ([]*response.ClubMemberResponse, error) {
+	if err := s.requireOwnership(ctx, id, ownerUserID); err != nil {
+		return nil, err
+	}
+	if s.userRepo == nil {
+		return nil, apperrors.New(apperrors.ErrInternalError, "User lookup is unavailable")
+	}
+	target, err := s.userRepo.GetByEmail(ctx, strings.TrimSpace(dto.Email))
+	if err != nil || target == nil {
+		return nil, apperrors.New(apperrors.ErrNotFound, "User with that email was not found")
+	}
+	if target.ID == ownerUserID {
+		return nil, apperrors.New(apperrors.ErrBadRequest, "Read list owner is already part of the club")
+	}
+	role := dto.Role
+	if role != "editor" {
+		role = "member"
+	}
+	if err := s.repo.UpsertReadListMember(ctx, id, target.ID, role); err != nil {
+		return nil, err
+	}
+	return s.repo.GetReadListMembers(ctx, id)
+}
+
+func (s *readListService) RemoveReadListMember(ctx context.Context, id string, actorUserID string, memberUserID string) error {
+	owned, err := s.repo.ReadListOwnedByUser(ctx, id, actorUserID)
+	if err != nil {
+		return err
+	}
+	if !owned && actorUserID != memberUserID {
+		return apperrors.New(apperrors.ErrForbidden, "Only the owner or member themselves can remove membership")
+	}
+	return s.repo.RemoveReadListMember(ctx, id, memberUserID)
 }
 
 // Position is the index in the stored order rather than the raw position column, so removing an entry never leaves the list numbered 1, 2, 4 in the UI.
 func (s *readListService) GetReadListBooks(ctx context.Context, id string, userID string, claims *response.JWTClaims) ([]*response.ReadListBookResponse, error) {
-	if err := s.requireOwnership(ctx, id, userID); err != nil {
+	if _, err := s.requireAccessRole(ctx, id, userID, false); err != nil {
 		return nil, err
 	}
 	bookIDs, err := s.repo.GetReadListBookIDs(ctx, id)
@@ -154,7 +244,7 @@ func (s *readListService) GetReadListBooks(ctx context.Context, id string, userI
 }
 
 func (s *readListService) AddBook(ctx context.Context, id string, userID string, bookID string, claims *response.JWTClaims) error {
-	if err := s.requireOwnership(ctx, id, userID); err != nil {
+	if _, err := s.requireAccessRole(ctx, id, userID, true); err != nil {
 		return err
 	}
 	book, err := s.bookRepo.GetBook(ctx, bookID)
@@ -171,7 +261,7 @@ func (s *readListService) AddBook(ctx context.Context, id string, userID string,
 }
 
 func (s *readListService) RemoveBook(ctx context.Context, id string, userID string, bookID string) error {
-	if err := s.requireOwnership(ctx, id, userID); err != nil {
+	if _, err := s.requireAccessRole(ctx, id, userID, true); err != nil {
 		return err
 	}
 	return s.repo.RemoveBookFromReadList(ctx, id, bookID)
@@ -179,7 +269,7 @@ func (s *readListService) RemoveBook(ctx context.Context, id string, userID stri
 
 // The submitted ids must be the stored set exactly: a short array would otherwise renumber the entries it does contain and silently leave the rest stacked at their old positions.
 func (s *readListService) Reorder(ctx context.Context, id string, userID string, bookIDs []string) error {
-	if err := s.requireOwnership(ctx, id, userID); err != nil {
+	if _, err := s.requireAccessRole(ctx, id, userID, true); err != nil {
 		return err
 	}
 	stored, err := s.repo.GetReadListBookIDs(ctx, id)
@@ -217,7 +307,7 @@ func (s *readListService) Reorder(ctx context.Context, id string, userID string,
 
 // A dead end is not an error: running past the last entry, or hitting a book the reader may not open, both mean "nothing more to read here" and the reader hides the button.
 func (s *readListService) NextInOrder(ctx context.Context, id string, userID string, afterBookID string, claims *response.JWTClaims) (*response.ReadListNextResponse, error) {
-	if err := s.requireOwnership(ctx, id, userID); err != nil {
+	if _, err := s.requireAccessRole(ctx, id, userID, false); err != nil {
 		return nil, err
 	}
 

@@ -79,6 +79,13 @@ vi.mock("@/lib/pdfWorker", () => ({
     },
   },
   extractPdfOutlines: stateMocks.pdfExtractOutlines,
+  getPdfAssetUrls: () => ({
+    wasmUrl: "/pdfjs/wasm/",
+    cMapUrl: "/pdfjs/cmaps/",
+    cMapPacked: true,
+    standardFontDataUrl: "/pdfjs/standard_fonts/",
+    iccUrl: "/pdfjs/iccs/",
+  }),
 }));
 
 vi.mock("react-i18next", () => ({

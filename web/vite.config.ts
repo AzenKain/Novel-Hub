@@ -1,14 +1,131 @@
 /// <reference types="vitest/config" />
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 
 import { VitePWA } from "vite-plugin-pwa";
 
+import fs from "fs";
 import path from "path";
 
+const rawEnvBasePath = (process.env.BASE_PATH || "").trim();
+const normalizedEnvBase =
+  rawEnvBasePath && rawEnvBasePath !== "/"
+    ? `/${rawEnvBasePath.replace(/^\/+|\/+$/g, "")}`
+    : "";
+const viteBase = normalizedEnvBase ? `${normalizedEnvBase}/` : "/";
+const basePrefixRegex = normalizedEnvBase.replace(
+  /[.*+?^${}()|[\]\\]/g,
+  "\\$&",
+);
+
+const PDFJS_ASSET_DIRS = ["wasm", "cmaps", "standard_fonts", "iccs"] as const;
+const PDFJS_MIME_BY_EXT: Record<string, string> = {
+  ".wasm": "application/wasm",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".bcmap": "application/octet-stream",
+  ".icc": "application/octet-stream",
+  ".pfb": "application/octet-stream",
+  ".ttf": "font/ttf",
+  ".properties": "text/plain; charset=utf-8",
+};
+
+function pdfjsAssetsPlugin(): Plugin {
+  const pkgRoot = path.resolve(import.meta.dirname, "node_modules/pdfjs-dist");
+  let resolvedOutDir = path.resolve(import.meta.dirname, "../cmd/api/dist");
+  let shouldCopyOnBundle = false;
+
+  return {
+    name: "novelhub-pdfjs-assets",
+    configResolved(config) {
+      resolvedOutDir = path.resolve(config.root, config.build.outDir);
+      shouldCopyOnBundle =
+        config.command === "build" &&
+        config.mode !== "test" &&
+        !process.env.VITEST;
+    },
+    configureServer(server) {
+      server.middlewares.use(`${normalizedEnvBase}/pdfjs`, (req, res, next) => {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          next();
+          return;
+        }
+        const rawPath = (req.url || "/").split("?")[0];
+        let decodedPath: string;
+        try {
+          decodedPath = decodeURIComponent(rawPath);
+        } catch {
+          res.statusCode = 400;
+          res.end("Bad Request");
+          return;
+        }
+        const trimmed = decodedPath.replace(/^\/+/, "");
+        const slashIdx = trimmed.indexOf("/");
+        if (slashIdx <= 0) {
+          next();
+          return;
+        }
+        const category = trimmed.slice(0, slashIdx);
+        if (!PDFJS_ASSET_DIRS.includes(category as (typeof PDFJS_ASSET_DIRS)[number])) {
+          next();
+          return;
+        }
+        const relFile = trimmed.slice(slashIdx + 1);
+        const categoryRoot = path.resolve(pkgRoot, category);
+        const targetPath = path.resolve(categoryRoot, relFile);
+        const relCheck = path.relative(categoryRoot, targetPath);
+        if (!relCheck || relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+          res.statusCode = 403;
+          res.end("Forbidden");
+          return;
+        }
+        let stat: fs.Stats;
+        try {
+          stat = fs.lstatSync(targetPath);
+        } catch {
+          res.statusCode = 404;
+          res.end("Not Found");
+          return;
+        }
+        if (!stat.isFile()) {
+          res.statusCode = 404;
+          res.end("Not Found");
+          return;
+        }
+        const ext = path.extname(targetPath).toLowerCase();
+        res.setHeader(
+          "Content-Type",
+          PDFJS_MIME_BY_EXT[ext] || "application/octet-stream",
+        );
+        res.setHeader("Cache-Control", "public, max-age=300");
+        if (req.method === "HEAD") {
+          res.statusCode = 200;
+          res.end();
+          return;
+        }
+        fs.createReadStream(targetPath).pipe(res);
+      });
+    },
+    closeBundle() {
+      if (!shouldCopyOnBundle) {
+        return;
+      }
+      const targetBase = path.resolve(resolvedOutDir, "pdfjs");
+      fs.mkdirSync(targetBase, { recursive: true });
+      for (const dir of PDFJS_ASSET_DIRS) {
+        const srcDir = path.resolve(pkgRoot, dir);
+        if (!fs.existsSync(srcDir)) continue;
+        fs.cpSync(srcDir, path.resolve(targetBase, dir), { recursive: true });
+      }
+    },
+  };
+}
+
 export default defineConfig({
+  base: viteBase,
   plugins: [
+    pdfjsAssetsPlugin(),
     react(),
     tailwindcss(),
     VitePWA({
@@ -26,12 +143,21 @@ export default defineConfig({
         theme_color: "#1d232a",
         background_color: "#1d232a",
         display: "standalone",
-        start_url: "/",
+        start_url: viteBase,
+        scope: viteBase,
         icons: [
-          { src: "/pwa-192x192.png", sizes: "192x192", type: "image/png" },
-          { src: "/pwa-512x512.png", sizes: "512x512", type: "image/png" },
           {
-            src: "/pwa-512x512.png",
+            src: `${viteBase}pwa-192x192.png`,
+            sizes: "192x192",
+            type: "image/png",
+          },
+          {
+            src: `${viteBase}pwa-512x512.png`,
+            sizes: "512x512",
+            type: "image/png",
+          },
+          {
+            src: `${viteBase}pwa-512x512.png`,
             sizes: "512x512",
             type: "image/png",
             purpose: "maskable",
@@ -40,18 +166,20 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
+        globIgnores: ["pdfjs/**"],
         // Never cache /api: cookie auth, no per-user cache key — user A would get user B's library.
-        navigateFallback: "/index.html",
+        navigateFallback: `${viteBase}index.html`,
         navigateFallbackDenylist: [
-          /^\/api\//,
-          /^\/uploads\//,
-          /^\/covers\//,
-          /^\/storage\//,
-          /^\/public\//,
+          new RegExp(`^${basePrefixRegex}\\/api\\/`),
+          new RegExp(`^${basePrefixRegex}\\/uploads\\/`),
+          new RegExp(`^${basePrefixRegex}\\/covers\\/`),
+          new RegExp(`^${basePrefixRegex}\\/storage\\/`),
+          new RegExp(`^${basePrefixRegex}\\/public\\/`),
+          new RegExp(`^${basePrefixRegex}\\/pdfjs\\/`),
         ],
         runtimeCaching: [
           {
-            urlPattern: /^\/locales\/.*\.json$/,
+            urlPattern: new RegExp(`^${basePrefixRegex}\\/locales\\/.*\\.json$`),
             handler: "StaleWhileRevalidate",
             options: { cacheName: "locales" },
           },

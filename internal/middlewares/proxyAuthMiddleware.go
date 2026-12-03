@@ -17,6 +17,7 @@ import (
 	"novelhub/internal/repositories"
 	"novelhub/internal/services"
 	"novelhub/pkg/apperrors"
+	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/convert"
 	"novelhub/pkg/database"
@@ -134,7 +135,7 @@ func ProxyAuth(
 			HTTPOnly: true,
 			Secure:   secure,
 			SameSite: "Lax",
-			Path:     "/",
+			Path:     config.CookiePath(),
 		})
 		c.Cookie(&fiber.Cookie{
 			Name:     "refresh_token",
@@ -144,7 +145,7 @@ func ProxyAuth(
 			HTTPOnly: true,
 			Secure:   secure,
 			SameSite: "Lax",
-			Path:     "/",
+			Path:     config.CookiePath(),
 		})
 
 		return c.Next()

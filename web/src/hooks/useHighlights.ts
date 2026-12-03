@@ -34,6 +34,7 @@ export const useHighlights = (
       color,
       note,
       cfi_range,
+      is_shared,
     }: {
       text_content: string;
       start_index: number;
@@ -41,6 +42,7 @@ export const useHighlights = (
       color: string;
       note?: string;
       cfi_range?: string;
+      is_shared?: boolean;
     }) => {
       if (!chapter_id || !book_id)
         throw new Error("Missing chapter_id or book_id");
@@ -53,6 +55,7 @@ export const useHighlights = (
         color,
         note,
         cfi_range,
+        is_shared,
       );
       if (!res.status)
         throw new Error(res.message || "Failed to create highlight");
@@ -68,12 +71,19 @@ export const useHighlights = (
       id,
       color,
       note,
+      is_shared,
     }: {
       id: string;
       color: string;
       note?: string;
+      is_shared?: boolean;
     }) => {
-      const res = await highlightService.updateHighlightNote(id, color, note);
+      const res = await highlightService.updateHighlightNote(
+        id,
+        color,
+        note,
+        is_shared,
+      );
       if (!res.status)
         throw new Error(res.message || "Failed to update highlight");
       return res.data;
@@ -101,6 +111,7 @@ export const useHighlights = (
     color: string = "yellow",
     cfi_range?: string,
     note?: string,
+    is_shared?: boolean,
   ) => {
     try {
       return await addMutation.mutateAsync({
@@ -110,6 +121,7 @@ export const useHighlights = (
         color,
         cfi_range,
         note,
+        is_shared,
       });
     } catch (err) {
       toast.error(
@@ -123,9 +135,14 @@ export const useHighlights = (
     }
   };
 
-  const updateHighlight = async (id: string, color: string, note?: string) => {
+  const updateHighlight = async (
+    id: string,
+    color: string,
+    note?: string,
+    is_shared?: boolean,
+  ) => {
     try {
-      return await updateMutation.mutateAsync({ id, color, note });
+      return await updateMutation.mutateAsync({ id, color, note, is_shared });
     } catch (err) {
       toast.error(
         i18n.t(

@@ -11,6 +11,7 @@ import (
 	"novelhub/internal/dtos/request"
 	"novelhub/internal/dtos/response"
 	"novelhub/internal/services"
+	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/crypto"
 	"novelhub/pkg/validator"
@@ -46,7 +47,7 @@ func setAuthCookie(c fiber.Ctx, name string, value string, duration time.Duratio
 		HTTPOnly: true,
 		Secure:   settings.secure,
 		SameSite: settings.sameSite,
-		Path:     "/",
+		Path:     config.CookiePath(),
 	}
 	c.Cookie(cookie)
 }
@@ -65,7 +66,7 @@ func setCSRFCookie(c fiber.Ctx, duration time.Duration) {
 		HTTPOnly: false,
 		Secure:   settings.secure,
 		SameSite: settings.sameSite,
-		Path:     "/",
+		Path:     config.CookiePath(),
 	}
 	c.Cookie(cookie)
 }
@@ -80,7 +81,7 @@ func clearAuthCookie(c fiber.Ctx, name string) {
 		HTTPOnly: name != "csrf_token",
 		Secure:   settings.secure,
 		SameSite: settings.sameSite,
-		Path:     "/",
+		Path:     config.CookiePath(),
 	}
 	c.Cookie(cookie)
 }

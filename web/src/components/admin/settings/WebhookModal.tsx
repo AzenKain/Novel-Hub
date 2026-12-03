@@ -99,6 +99,10 @@ const AVAILABLE_EVENTS = [
   { id: "metadata.updated", key: "event_metadata_updated" },
   { id: "reading.completed", key: "event_reading_completed" },
   { id: "job.failed", key: "event_job_failed" },
+  { id: "request.created", key: "event_request_created" },
+  { id: "request.approved", key: "event_request_approved" },
+  { id: "request.fulfilled", key: "event_request_fulfilled" },
+  { id: "request.rejected", key: "event_request_rejected" },
 ];
 
 export const WebhookModal: React.FC<WebhookModalProps> = ({

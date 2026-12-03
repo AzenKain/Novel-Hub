@@ -576,7 +576,12 @@
     "preview_mode_active": "Chế độ xem trước trực tiếp",
     "bulk_download_short": "Tải về",
     "bulk_edit_short": "Sửa metadata",
-    "live_preview": "Xem trước"
+    "live_preview": "Xem trước",
+    "perm_book_request_create": "Gửi yêu cầu thêm sách",
+    "perm_book_request_manage": "Duyệt & quản lý yêu cầu sách",
+    "requests": "Yêu cầu sách",
+    "requests_subtitle": "Duyệt yêu cầu từ người đọc, gắn sách đã thêm và gửi thông báo.",
+    "requests_empty": "Không có yêu cầu sách nào phù hợp."
   },
   "download_manager": {
     "title": "Tải xuống",
@@ -761,7 +766,13 @@
     "disabled": "Đã tắt",
     "refresh": "Làm mới",
     "show_qr": "Hiện mã QR",
-    "unknown_author": "Tác giả không xác định"
+    "unknown_author": "Tác giả không xác định",
+    "name": "Tên",
+    "description": "Mô tả",
+    "remove": "Gỡ bỏ",
+    "auto": "Tự động",
+    "status": "Trạng thái",
+    "actions": "Thao tác"
   },
   "library": {
     "selected": "đã chọn",
@@ -1013,7 +1024,37 @@
     "items_modified_notice": "{{count}} cuốn sách đã sửa sẵn sàng lưu",
     "bulk_save_failed": "Lưu cập nhật thất bại",
     "cleaner_footer_tip": "Bấm 'Áp dụng' để chuyển thay đổi sang trình sửa",
-    "use_raw_value": "Sử dụng giá trị"
+    "use_raw_value": "Sử dụng giá trị",
+    "club_create_title": "Tạo danh sách chia sẻ / CLB đọc sách",
+    "club_settings_title": "Cài đặt chia sẻ & CLB đọc sách",
+    "club_description_placeholder": "Ghi chú hoặc chủ đề CLB đọc sách...",
+    "visibility_label": "Chế độ hiển thị",
+    "visibility_private": "Riêng tư (Chỉ mình tôi)",
+    "visibility_shared": "CLB chia sẻ (Thành viên được mời)",
+    "visibility_public": "Công khai (Tất cả thành viên)",
+    "visibility_private_hint": "Chỉ bạn có thể xem danh sách này.",
+    "visibility_shared_hint": "Chỉ thành viên được mời mới có thể truy cập và cộng tác.",
+    "visibility_public_hint": "Mọi người dùng đã đăng nhập đều có thể duyệt danh sách này.",
+    "visibility_public_short": "Công khai",
+    "visibility_shared_short": "CLB",
+    "club_share_highlights": "Chia sẻ highlight giữa các thành viên",
+    "club_members": "Thành viên CLB",
+    "club_invite_email_placeholder": "Mời thành viên qua email...",
+    "club_role_member": "Thành viên",
+    "club_role_editor": "Biên tập viên",
+    "club_role_viewer": "Người xem",
+    "club_invite_btn": "Mời",
+    "club_no_members": "Chưa có thành viên nào. Hãy mời qua email ở trên.",
+    "club_leave": "Rời CLB",
+    "club_member_added": "Đã thêm thành viên vào CLB",
+    "club_member_add_failed": "Không thể thêm thành viên",
+    "club_role_updated": "Đã cập nhật vai trò thành viên",
+    "club_role_update_failed": "Không thể cập nhật vai trò",
+    "club_member_removed": "Đã xóa thành viên",
+    "club_member_remove_failed": "Không thể xóa thành viên",
+    "collection_updated": "Cập nhật bộ sưu tập thành công",
+    "fail_update_collection": "Không thể cập nhật bộ sưu tập",
+    "edit_or_share": "Sửa & Chia sẻ"
   },
   "user": {
     "profile": "Hồ sơ",
@@ -1327,7 +1368,9 @@
       "drag_to_move": "Kéo để di chuyển",
       "resize_object": "Kéo góc để đổi kích thước",
       "reset_object_position": "Đặt lại vị trí gốc"
-    }
+    },
+    "share_highlight_club": "Chia sẻ với CLB đọc sách",
+    "club_shared_badge": "CLB đọc sách"
   },
   "analytics": {
     "title": "Thống kê & tiến trình đọc",
@@ -1681,7 +1724,11 @@
     "event_book_deleted": "Xóa sách",
     "event_metadata_updated": "Cập nhật metadata",
     "event_reading_completed": "Đọc xong sách",
-    "event_job_failed": "Tác vụ thất bại"
+    "event_job_failed": "Tác vụ thất bại",
+    "event_request_created": "Có yêu cầu sách mới",
+    "event_request_approved": "Yêu cầu sách được duyệt",
+    "event_request_fulfilled": "Yêu cầu sách đã hoàn thành",
+    "event_request_rejected": "Yêu cầu sách bị từ chối"
   },
   "email": {
     "invalid": "Vui lòng nhập địa chỉ email hợp lệ",
@@ -2257,5 +2304,63 @@
   },
   "library_scope_short": "Phạm vi",
   "scope_all_short": "Tất cả",
-  "scope_specific_short": "Cụ thể"
+  "scope_specific_short": "Cụ thể",
+  "audio": {
+    "play": "Phát",
+    "pause": "Tạm dừng"
+  },
+  "requests": {
+    "title": "Yêu cầu sách",
+    "subtitle": "Đề xuất sách mới hoặc tra cứu trực tuyến để tự động điền thông tin.",
+    "new_request": "Tạo yêu cầu mới",
+    "lookup_label": "Tra cứu nhanh (Google Books / OpenLibrary / AniList)",
+    "lookup_placeholder": "Tìm tên sách, tác giả hoặc ISBN...",
+    "lookup_no_results": "Không tìm thấy kết quả trực tuyến — bạn có thể tự nhập thủ công.",
+    "lookup_failed": "Tra cứu trực tuyến thất bại",
+    "note_label": "Ghi chú / Phiên bản / Định dạng",
+    "note_placeholder": "Định dạng mong muốn (EPUB, PDF, Audiobook) hoặc tập...",
+    "submit_btn": "Gửi yêu cầu",
+    "my_requests": "Yêu cầu của tôi",
+    "status_pending": "Đang chờ",
+    "status_approved": "Đã duyệt",
+    "status_fulfilled": "Đã hoàn thành",
+    "status_rejected": "Từ chối",
+    "empty_mine": "Bạn chưa gửi yêu cầu sách nào.",
+    "staff_note": "Phản hồi từ quản trị",
+    "open_fulfilled": "Mở sách",
+    "delete_title": "Xóa yêu cầu",
+    "delete_confirm": "Bạn có chắc chắn muốn xóa yêu cầu sách này?",
+    "requester": "Người yêu cầu",
+    "review_btn": "Duyệt",
+    "fulfilled_book_id": "ID sách đã thêm (tùy chọn)",
+    "fulfilled_book_id_placeholder": "UUID của sách trong thư viện",
+    "submitted": "Đã gửi yêu cầu sách!",
+    "submit_failed": "Gửi yêu cầu sách thất bại",
+    "updated": "Đã cập nhật trạng thái yêu cầu",
+    "update_failed": "Cập nhật trạng thái thất bại",
+    "deleted": "Đã xóa yêu cầu sách",
+    "delete_failed": "Xóa yêu cầu thất bại"
+  },
+  "read_along": {
+    "title": "Read-Along & Ghép cặp Audio",
+    "pair_ebook": "Ghép eBook",
+    "pair_audiobook": "Ghép Audiobook",
+    "search_partner_placeholder": "Tìm tên sách hoặc audiobook để ghép...",
+    "link_btn": "Ghép",
+    "no_matches": "Không tìm thấy sách phù hợp.",
+    "empty_hint": "Ghép audiobook với sách này để nghe & đọc đồng bộ, hoặc mở EPUB3 có Media Overlays (.smil).",
+    "paired_audiobook": "Audiobook đã ghép",
+    "paired_ebook": "eBook đã ghép",
+    "open_read_along": "Read-Along",
+    "linked": "Đã ghép audiobook và eBook cho Read-Along",
+    "link_failed": "Không thể ghép ấn bản đồng hành",
+    "unlinked": "Đã hủy ghép Read-Along",
+    "switch_to_ebook": "Chuyển sang trình đọc eBook",
+    "open_smil": "Âm thanh Read-Along",
+    "open_companion": "Âm thanh đồng hành",
+    "smil_badge": "Đọc đồng bộ EPUB3 Read-Along",
+    "sync_chapter": "Nhảy eBook tới chương audio hiện tại",
+    "switch_to_audio": "Mở trong trình phát Audio",
+    "switch_to_audio_short": "Audio"
+  }
 }

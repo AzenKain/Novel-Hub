@@ -6,13 +6,14 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"novelhub/internal/services"
+	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 )
 
 func RequestBodyLimit(settings services.SettingsService) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		limit := int64(constants.MaxDefaultRequestBody)
-		path := c.Path()
+		path := config.StripBasePath(c.Path())
 		limits := settings.Limits()
 		switch {
 		case strings.HasPrefix(path, "/api/v1/upload/") && strings.HasSuffix(path, "/chunk"):

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,28 +39,32 @@ type LibraryService interface {
 	ProcessSingleLocalFile(ctx context.Context, libraryID string, filename string, localFilePath string) error
 	StreamLibraryZip(ctx context.Context, libraryID string, w io.Writer) error
 	ScanInbox(ctx context.Context) (int, error)
+	ImportInboxFile(ctx context.Context, libraryID string, libraryPath string, filePath string, minSettle time.Duration) (bool, error)
 	SetupInbox(ctx context.Context, id string) (string, error)
 }
 
 type libraryService struct {
-	libraryRepo repositories.LibraryRepository
-	bookRepo    repositories.BookDBRepository
-	fileRepo    repositories.BookFileRepository
-	parsers     ebookparse.Registry
-	permissions PermissionCache
-	settings    SettingsService
-	jobQueue    *worker.Queue
+	libraryRepo   repositories.LibraryRepository
+	bookRepo      repositories.BookDBRepository
+	fileRepo      repositories.BookFileRepository
+	parsers       ebookparse.Registry
+	permissions   PermissionCache
+	settings      SettingsService
+	jobQueue      *worker.Queue
+	inboxMu       sync.Mutex
+	inboxInFlight map[string]struct{}
 }
 
 func NewLibraryService(repo repositories.LibraryRepository, bookRepo repositories.BookDBRepository, fileRepo repositories.BookFileRepository, parsers ebookparse.Registry, permissions PermissionCache, settings SettingsService, jobQueue *worker.Queue) LibraryService {
 	return &libraryService{
-		libraryRepo: repo,
-		bookRepo:    bookRepo,
-		fileRepo:    fileRepo,
-		parsers:     parsers,
-		permissions: permissions,
-		settings:    settings,
-		jobQueue:    jobQueue,
+		libraryRepo:   repo,
+		bookRepo:      bookRepo,
+		fileRepo:      fileRepo,
+		parsers:       parsers,
+		permissions:   permissions,
+		settings:      settings,
+		jobQueue:      jobQueue,
+		inboxInFlight: make(map[string]struct{}),
 	}
 }
 

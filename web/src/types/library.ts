@@ -15,10 +15,37 @@ export interface LibraryStats {
   series_tracked: number;
 }
 
+export type VisibilityMode = "private" | "shared" | "public";
+export type ClubMemberRole = "owner" | "editor" | "member" | "viewer";
+
+export interface ClubMember {
+  id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  avatar_url?: string;
+  role: ClubMemberRole;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertClubMemberPayload {
+  email?: string;
+  user_id?: string;
+  role: Exclude<ClubMemberRole, "owner">;
+}
+
 export interface Collection {
   id: string;
   user_id: string;
+  owner_name?: string;
   name: string;
+  description?: string;
+  visibility?: VisibilityMode;
+  share_highlights?: boolean;
+  book_count?: number;
+  member_count?: number;
+  access_role?: ClubMemberRole;
   created_at: string;
   updated_at: string;
 }

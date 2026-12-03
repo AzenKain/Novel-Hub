@@ -17,6 +17,8 @@ type HighlightRepository interface {
 	WithTx(tx *sql.Tx) HighlightRepository
 	Create(ctx context.Context, arg sqlc.CreateHighlightParams) (*models.HighlightEntity, error)
 	GetByChapter(ctx context.Context, userID string, chapterID string) ([]*models.HighlightEntity, error)
+	GetClubByChapter(ctx context.Context, bookID string, chapterID string, viewerUserID string) ([]*models.HighlightEntity, error)
+	GetClubByBook(ctx context.Context, bookID string, viewerUserID string) ([]*models.HighlightEntity, error)
 	GetHighlightsByIDs(ctx context.Context, ids []string) ([]*models.HighlightEntity, error)
 	GetHighlightsByBook(ctx context.Context, userID string, bookID string) ([]*models.HighlightBookEntity, error)
 	Delete(ctx context.Context, arg sqlc.DeleteHighlightParams) error
@@ -63,6 +65,7 @@ func (r *highlightRepository) Create(ctx context.Context, arg sqlc.CreateHighlig
 		r.c.Del(ctx, cache.BuildKey("highlight", "book_export", "user_book", arg.UserID, arg.BookID))
 		r.c.Del(ctx, cache.BuildKey("highlight", "id", res.ID))
 		r.c.Del(ctx, cache.BuildKey("highlight", "book_export", "id", res.ID))
+		_ = r.c.DelByPattern(context.Background(), cache.BuildKey("highlight", "club", arg.BookID, arg.ChapterID)+"*")
 	}
 	entity := &models.HighlightEntity{}
 	return entity.FromSqlc(res), nil
@@ -311,6 +314,7 @@ func (r *highlightRepository) Delete(ctx context.Context, arg sqlc.DeleteHighlig
 		r.c.Del(ctx, cache.BuildKey("highlight", "book_export", "id", arg.ID))
 		r.c.DelByPattern(ctx, cache.BuildKey("highlight", "ids", "chapter", arg.UserID, "*"))
 		r.c.DelByPattern(ctx, cache.BuildKey("highlight", "book_export", "user_book", arg.UserID, "*"))
+		r.c.DelByPattern(ctx, cache.BuildKey("highlight", "club", "*"))
 	}
 	return err
 }
@@ -323,7 +327,73 @@ func (r *highlightRepository) UpdateNote(ctx context.Context, arg sqlc.UpdateHig
 	if r.c != nil {
 		r.c.Del(ctx, cache.BuildKey("highlight", "id", res.ID))
 		r.c.Del(ctx, cache.BuildKey("highlight", "book_export", "id", res.ID))
+		r.c.DelByPattern(ctx, cache.BuildKey("highlight", "club", res.BookID, res.ChapterID)+"*")
 	}
 	entity := &models.HighlightEntity{}
 	return entity.FromSqlc(res), nil
+}
+
+func (r *highlightRepository) GetClubByChapter(ctx context.Context, bookID string, chapterID string, viewerUserID string) ([]*models.HighlightEntity, error) {
+	key := cache.BuildKey("highlight", "club", bookID, chapterID, viewerUserID)
+	if r.c != nil && !r.inTx {
+		var cached []*models.HighlightEntity
+		if err := r.c.Get(ctx, key, &cached); err == nil {
+			return cached, nil
+		}
+	}
+
+	v, err, _ := r.sfg.Do(key, func() (any, error) {
+		rows, err := r.queries.GetClubHighlightsByChapter(ctx, sqlc.GetClubHighlightsByChapterParams{
+			BookID:       bookID,
+			ChapterID:    chapterID,
+			ViewerUserID: viewerUserID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]*models.HighlightEntity, len(rows))
+		for i, row := range rows {
+			out[i] = (&models.HighlightEntity{}).FromClubRow(row)
+		}
+		if r.c != nil && !r.inTx {
+			_ = r.c.Set(ctx, key, out, constants.ListCacheDuration)
+		}
+		return out, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.([]*models.HighlightEntity), nil
+}
+
+func (r *highlightRepository) GetClubByBook(ctx context.Context, bookID string, viewerUserID string) ([]*models.HighlightEntity, error) {
+	key := cache.BuildKey("highlight", "club", "book", bookID, viewerUserID)
+	if r.c != nil && !r.inTx {
+		var cached []*models.HighlightEntity
+		if err := r.c.Get(ctx, key, &cached); err == nil {
+			return cached, nil
+		}
+	}
+
+	v, err, _ := r.sfg.Do(key, func() (any, error) {
+		rows, err := r.queries.GetClubHighlightsByBook(ctx, sqlc.GetClubHighlightsByBookParams{
+			BookID:       bookID,
+			ViewerUserID: viewerUserID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]*models.HighlightEntity, len(rows))
+		for i, row := range rows {
+			out[i] = (&models.HighlightEntity{}).FromClubBookRow(row)
+		}
+		if r.c != nil && !r.inTx {
+			_ = r.c.Set(ctx, key, out, constants.ListCacheDuration)
+		}
+		return out, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.([]*models.HighlightEntity), nil
 }

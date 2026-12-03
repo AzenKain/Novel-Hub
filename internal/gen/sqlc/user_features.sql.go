@@ -84,26 +84,50 @@ const createCollection = `-- name: CreateCollection :one
 ;
 
 INSERT INTO collections (
-    id, user_id, name
+    id, user_id, name, description, visibility, share_highlights
 ) VALUES (
-    ?, ?, ?
+    ?, ?, ?, ?, ?, ?
 )
-RETURNING id, user_id, name, created_at, updated_at
+RETURNING id, user_id, name, description, visibility, share_highlights, created_at, updated_at
 `
 
 type CreateCollectionParams struct {
-	ID     string `json:"id"`
-	UserID string `json:"user_id"`
-	Name   string `json:"name"`
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
 }
 
-func (q *Queries) CreateCollection(ctx context.Context, arg CreateCollectionParams) (Collection, error) {
-	row := q.queryRow(ctx, q.createCollectionStmt, createCollection, arg.ID, arg.UserID, arg.Name)
-	var i Collection
+type CreateCollectionRow struct {
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       sql.NullTime   `json:"updated_at"`
+}
+
+func (q *Queries) CreateCollection(ctx context.Context, arg CreateCollectionParams) (CreateCollectionRow, error) {
+	row := q.queryRow(ctx, q.createCollectionStmt, createCollection,
+		arg.ID,
+		arg.UserID,
+		arg.Name,
+		arg.Description,
+		arg.Visibility,
+		arg.ShareHighlights,
+	)
+	var i CreateCollectionRow
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
 		&i.Name,
+		&i.Description,
+		&i.Visibility,
+		&i.ShareHighlights,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -409,11 +433,104 @@ func (q *Queries) GetBookmarkedBooks(ctx context.Context, arg GetBookmarkedBooks
 	return items, nil
 }
 
-const getCollectionsByIDs = `-- name: GetCollectionsByIDs :many
-SELECT id, user_id, name, created_at, updated_at FROM collections WHERE id IN (/*SLICE:ids*/?)
+const getCollectionAccessRole = `-- name: GetCollectionAccessRole :one
+SELECT COALESCE(
+    CASE
+        WHEN c.user_id = ?1 THEN 'owner'
+        ELSE (SELECT cm.role FROM collection_members cm WHERE cm.collection_id = c.id AND cm.user_id = ?1 LIMIT 1)
+    END,
+    CASE WHEN c.visibility = 'public' THEN 'viewer' ELSE '' END
+) AS access_role
+FROM collections c
+WHERE c.id = ?2
+LIMIT 1
 `
 
-func (q *Queries) GetCollectionsByIDs(ctx context.Context, ids []string) ([]Collection, error) {
+type GetCollectionAccessRoleParams struct {
+	UserID       string `json:"user_id"`
+	CollectionID string `json:"collection_id"`
+}
+
+func (q *Queries) GetCollectionAccessRole(ctx context.Context, arg GetCollectionAccessRoleParams) (interface{}, error) {
+	row := q.queryRow(ctx, q.getCollectionAccessRoleStmt, getCollectionAccessRole, arg.UserID, arg.CollectionID)
+	var access_role interface{}
+	err := row.Scan(&access_role)
+	return access_role, err
+}
+
+const getCollectionMembers = `-- name: GetCollectionMembers :many
+SELECT cm.collection_id, cm.user_id, cm.role, cm.added_at, u.email, COALESCE(u.full_name, u.email) AS display_name, u.avatar_url
+FROM collection_members cm
+JOIN users u ON u.id = cm.user_id
+WHERE cm.collection_id = ? AND u.is_deleted = 0
+ORDER BY cm.added_at ASC
+`
+
+type GetCollectionMembersRow struct {
+	CollectionID string         `json:"collection_id"`
+	UserID       string         `json:"user_id"`
+	Role         string         `json:"role"`
+	AddedAt      sql.NullTime   `json:"added_at"`
+	Email        string         `json:"email"`
+	DisplayName  string         `json:"display_name"`
+	AvatarUrl    sql.NullString `json:"avatar_url"`
+}
+
+func (q *Queries) GetCollectionMembers(ctx context.Context, collectionID string) ([]GetCollectionMembersRow, error) {
+	rows, err := q.query(ctx, q.getCollectionMembersStmt, getCollectionMembers, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetCollectionMembersRow{}
+	for rows.Next() {
+		var i GetCollectionMembersRow
+		if err := rows.Scan(
+			&i.CollectionID,
+			&i.UserID,
+			&i.Role,
+			&i.AddedAt,
+			&i.Email,
+			&i.DisplayName,
+			&i.AvatarUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getCollectionsByIDs = `-- name: GetCollectionsByIDs :many
+SELECT c.id, c.user_id, COALESCE(u.full_name, u.email, '') AS owner_name, c.name, c.description, c.visibility, c.share_highlights, c.created_at, c.updated_at,
+       (SELECT COUNT(*) FROM collection_books cb WHERE cb.collection_id = c.id) AS book_count,
+       (SELECT COUNT(*) FROM collection_members cm WHERE cm.collection_id = c.id) AS member_count
+FROM collections c
+LEFT JOIN users u ON u.id = c.user_id
+WHERE c.id IN (/*SLICE:ids*/?)
+`
+
+type GetCollectionsByIDsRow struct {
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	OwnerName       string         `json:"owner_name"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       sql.NullTime   `json:"updated_at"`
+	BookCount       int64          `json:"book_count"`
+	MemberCount     int64          `json:"member_count"`
+}
+
+func (q *Queries) GetCollectionsByIDs(ctx context.Context, ids []string) ([]GetCollectionsByIDsRow, error) {
 	query := getCollectionsByIDs
 	var queryParams []interface{}
 	if len(ids) > 0 {
@@ -429,15 +546,21 @@ func (q *Queries) GetCollectionsByIDs(ctx context.Context, ids []string) ([]Coll
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Collection{}
+	items := []GetCollectionsByIDsRow{}
 	for rows.Next() {
-		var i Collection
+		var i GetCollectionsByIDsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserID,
+			&i.OwnerName,
 			&i.Name,
+			&i.Description,
+			&i.Visibility,
+			&i.ShareHighlights,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.BookCount,
+			&i.MemberCount,
 		); err != nil {
 			return nil, err
 		}
@@ -631,16 +754,21 @@ func (q *Queries) GetRecentReadingHistoryBookIDs(ctx context.Context, arg GetRec
 }
 
 const getUserCollectionIDs = `-- name: GetUserCollectionIDs :many
-SELECT id FROM collections
-WHERE user_id = ?1 AND
-    (created_at <= COALESCE(CAST(?2 AS TEXT), '9999-12-31 23:59:59')
-     AND (?2 IS NULL OR created_at < CAST(?2 AS TEXT) OR id < ?3))
-ORDER BY created_at DESC, id DESC
-LIMIT ?4
+SELECT c.id FROM collections c
+WHERE (
+    c.user_id = ?1
+    OR EXISTS (SELECT 1 FROM collection_members cm WHERE cm.collection_id = c.id AND cm.user_id = ?1)
+    OR (?2 = 1 AND c.visibility = 'public')
+) AND
+    (c.created_at <= COALESCE(CAST(?3 AS TEXT), '9999-12-31 23:59:59')
+     AND (?3 IS NULL OR c.created_at < CAST(?3 AS TEXT) OR c.id < ?4))
+ORDER BY c.created_at DESC, c.id DESC
+LIMIT ?5
 `
 
 type GetUserCollectionIDsParams struct {
 	UserID          string         `json:"user_id"`
+	IncludePublic   interface{}    `json:"include_public"`
 	CursorCreatedAt sql.NullString `json:"cursor_created_at"`
 	CursorID        sql.NullString `json:"cursor_id"`
 	Limit           int64          `json:"limit"`
@@ -649,6 +777,7 @@ type GetUserCollectionIDsParams struct {
 func (q *Queries) GetUserCollectionIDs(ctx context.Context, arg GetUserCollectionIDsParams) ([]string, error) {
 	rows, err := q.query(ctx, q.getUserCollectionIDsStmt, getUserCollectionIDs,
 		arg.UserID,
+		arg.IncludePublic,
 		arg.CursorCreatedAt,
 		arg.CursorID,
 		arg.Limit,
@@ -1011,26 +1140,65 @@ func (q *Queries) RemoveBookFromCollection(ctx context.Context, arg RemoveBookFr
 	return err
 }
 
+const removeCollectionMember = `-- name: RemoveCollectionMember :exec
+DELETE FROM collection_members
+WHERE collection_id = ? AND user_id = ?
+`
+
+type RemoveCollectionMemberParams struct {
+	CollectionID string `json:"collection_id"`
+	UserID       string `json:"user_id"`
+}
+
+func (q *Queries) RemoveCollectionMember(ctx context.Context, arg RemoveCollectionMemberParams) error {
+	_, err := q.exec(ctx, q.removeCollectionMemberStmt, removeCollectionMember, arg.CollectionID, arg.UserID)
+	return err
+}
+
 const updateCollection = `-- name: UpdateCollection :one
 UPDATE collections
-SET name = ?
+SET name = ?, description = ?, visibility = ?, share_highlights = ?, updated_at = CURRENT_TIMESTAMP
 WHERE id = ? AND user_id = ?
-RETURNING id, user_id, name, created_at, updated_at
+RETURNING id, user_id, name, description, visibility, share_highlights, created_at, updated_at
 `
 
 type UpdateCollectionParams struct {
-	Name   string `json:"name"`
-	ID     string `json:"id"`
-	UserID string `json:"user_id"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
 }
 
-func (q *Queries) UpdateCollection(ctx context.Context, arg UpdateCollectionParams) (Collection, error) {
-	row := q.queryRow(ctx, q.updateCollectionStmt, updateCollection, arg.Name, arg.ID, arg.UserID)
-	var i Collection
+type UpdateCollectionRow struct {
+	ID              string         `json:"id"`
+	UserID          string         `json:"user_id"`
+	Name            string         `json:"name"`
+	Description     sql.NullString `json:"description"`
+	Visibility      string         `json:"visibility"`
+	ShareHighlights int64          `json:"share_highlights"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       sql.NullTime   `json:"updated_at"`
+}
+
+func (q *Queries) UpdateCollection(ctx context.Context, arg UpdateCollectionParams) (UpdateCollectionRow, error) {
+	row := q.queryRow(ctx, q.updateCollectionStmt, updateCollection,
+		arg.Name,
+		arg.Description,
+		arg.Visibility,
+		arg.ShareHighlights,
+		arg.ID,
+		arg.UserID,
+	)
+	var i UpdateCollectionRow
 	err := row.Scan(
 		&i.ID,
 		&i.UserID,
 		&i.Name,
+		&i.Description,
+		&i.Visibility,
+		&i.ShareHighlights,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -1199,6 +1367,23 @@ func (q *Queries) UpsertBookmark(ctx context.Context, arg UpsertBookmarkParams) 
 	var i Bookmark
 	err := row.Scan(&i.UserID, &i.BookID, &i.CreatedAt)
 	return i, err
+}
+
+const upsertCollectionMember = `-- name: UpsertCollectionMember :exec
+INSERT INTO collection_members (collection_id, user_id, role)
+VALUES (?, ?, ?)
+ON CONFLICT(collection_id, user_id) DO UPDATE SET role = excluded.role
+`
+
+type UpsertCollectionMemberParams struct {
+	CollectionID string `json:"collection_id"`
+	UserID       string `json:"user_id"`
+	Role         string `json:"role"`
+}
+
+func (q *Queries) UpsertCollectionMember(ctx context.Context, arg UpsertCollectionMemberParams) error {
+	_, err := q.exec(ctx, q.upsertCollectionMemberStmt, upsertCollectionMember, arg.CollectionID, arg.UserID, arg.Role)
+	return err
 }
 
 const upsertReadingProgress = `-- name: UpsertReadingProgress :one

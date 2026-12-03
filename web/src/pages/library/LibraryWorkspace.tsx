@@ -33,6 +33,7 @@ import {
 } from "@/stores";
 
 import { SmartFilterBuilderModal } from "@/components/library/SmartFilterBuilderModal";
+import { ClubSharingModal } from "@/components/library/ClubSharingModal";
 
 import { settingsKeyToNavId } from "@/constants";
 import {
@@ -671,14 +672,23 @@ export const LibraryWorkspace = () => {
     setMetadataFacets({ [activeFacetNav]: activeFacetItems });
   }, [activeFacetNav, activeFacetItems, setMetadataFacets]);
 
-  const handleCreateCollection = async (e?: React.SyntheticEvent) => {
-    if (e) e.preventDefault();
-    if (!newCollectionName.trim()) return;
+  const [creatingCollection, setCreatingCollection] = useState(false);
+
+  const handleCreateCollectionClub = async (payload: {
+    name: string;
+    description: string;
+    visibility: "private" | "shared" | "public";
+    share_highlights: boolean;
+  }) => {
+    if (!payload.name.trim()) return;
     setCollectionError("");
+    setCreatingCollection(true);
     try {
-      const res = await featureService.createCollection(
-        newCollectionName.trim(),
-      );
+      const res = await featureService.createCollection(payload.name.trim(), {
+        description: payload.description,
+        visibility: payload.visibility,
+        share_highlights: payload.share_highlights,
+      });
       if (res.status && res.data) {
         addCollection(res.data);
         setNewCollectionName("");
@@ -688,16 +698,20 @@ export const LibraryWorkspace = () => {
         );
         await queryClient.invalidateQueries({ queryKey: ["collections"] });
       } else {
-        setCollectionError(
+        const msg =
           res.message ||
-            t("library.fail_create_collection", "Failed to create collection"),
-        );
+          t("library.fail_create_collection", "Failed to create collection");
+        setCollectionError(msg);
+        toast.error(msg);
       }
     } catch (err: any) {
-      setCollectionError(
+      const msg =
         err?.message ||
-          t("library.fail_create_collection", "Failed to create collection"),
-      );
+        t("library.fail_create_collection", "Failed to create collection");
+      setCollectionError(msg);
+      toast.error(msg);
+    } finally {
+      setCreatingCollection(false);
     }
   };
 
@@ -1471,73 +1485,15 @@ export const LibraryWorkspace = () => {
 
       <UserProfile />
       {showNewCollectionModal && (
-        <dialog className="modal modal-open">
-          <div className="modal-box max-w-md max-h-[80dvh] sm:max-h-[85vh] p-0 overflow-hidden flex flex-col">
-            {/* Fixed Header */}
-            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-base-200 flex items-center justify-between gap-3 shrink-0 bg-base-100">
-              <h3 className="font-bold text-base sm:text-lg leading-tight truncate">
-                {t("library.new_collection", "New Collection")}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowNewCollectionModal(false)}
-                className="btn btn-ghost btn-circle btn-sm -mr-1.5 text-base-content/70 hover:text-base-content shrink-0"
-                aria-label={t("common.close", "Close")}
-              >
-                <X className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.5]" />
-              </button>
-            </div>
-
-            {/* Scrollable Body */}
-            <form
-              onSubmit={handleCreateCollection}
-              className="p-4 sm:p-6 overflow-y-auto flex-1 min-h-0 flex flex-col gap-4"
-            >
-              {collectionError && (
-                <div className="alert alert-error py-2 rounded-lg text-sm flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4" />
-                  {collectionError}
-                </div>
-              )}
-              <div className="flex flex-col gap-1.5 w-full">
-                <label className="text-sm font-medium pl-1">
-                  {t("library.enter_collection_name", "Enter collection name")}
-                </label>
-                <input
-                  type="text"
-                  placeholder={t(
-                    "library.collection_name_placeholder",
-                    "Collection name...",
-                  )}
-                  className="input input-bordered w-full"
-                  value={newCollectionName}
-                  onChange={(e) => setNewCollectionName(e.target.value)}
-                  required
-                  autoFocus
-                />
-              </div>
-              <div className="modal-action border-t border-base-200 pt-4 mt-6">
-                <button
-                  type="button"
-                  onClick={() => setShowNewCollectionModal(false)}
-                  className="btn btn-ghost"
-                >
-                  {t("common.cancel", "Cancel")}
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={!newCollectionName.trim()}
-                >
-                  {t("common.create", "Create")}
-                </button>
-              </div>
-            </form>
-          </div>
-          <form method="dialog" className="modal-backdrop" onClick={() => setShowNewCollectionModal(false)}>
-            <button type="button">{t("common.close", "Close")}</button>
-          </form>
-        </dialog>
+        <ClubSharingModal
+          isOpen={showNewCollectionModal}
+          onClose={() => setShowNewCollectionModal(false)}
+          kind="collection"
+          initialName={newCollectionName}
+          accessRole="owner"
+          isSubmitting={creatingCollection}
+          onSaveSettings={handleCreateCollectionClub}
+        />
       )}
 
       {showSaveSearchModal && (

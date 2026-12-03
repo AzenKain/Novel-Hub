@@ -1,11 +1,14 @@
 import { api } from "@/config/api";
 import type {
+  ClubMember,
   CommonResponse,
   CursorPaginatedResponse,
   ImportCBLResult,
   ReadList,
   ReadListBook,
   ReadListNext,
+  UpsertClubMemberPayload,
+  VisibilityMode,
 } from "@/types";
 import axios from "axios";
 
@@ -42,9 +45,17 @@ export const readListService = {
   createReadList: async (
     name: string,
     description?: string,
+    options?: {
+      visibility?: VisibilityMode;
+      share_highlights?: boolean;
+    },
   ): Promise<CommonResponse<ReadList>> => {
     try {
-      const res = await api.post("/read-lists", { name, description });
+      const res = await api.post("/read-lists", {
+        name,
+        description,
+        ...options,
+      });
       return res.data;
     } catch (error) {
       if (axios.isAxiosError(error) && error.response)
@@ -57,16 +68,67 @@ export const readListService = {
     id: string,
     name: string,
     description?: string,
+    options?: {
+      visibility?: VisibilityMode;
+      share_highlights?: boolean;
+    },
   ): Promise<CommonResponse<ReadList>> => {
     try {
       const res = await api.put(`/read-lists/${encodeURIComponent(id)}`, {
         name,
         description,
+        ...options,
       });
       return res.data;
     } catch (error) {
       if (axios.isAxiosError(error) && error.response)
         return error.response.data as CommonResponse<ReadList>;
+      throw error;
+    }
+  },
+
+  getReadListMembers: async (
+    id: string,
+  ): Promise<CommonResponse<ClubMember[]>> => {
+    try {
+      const res = await api.get(`/read-lists/${encodeURIComponent(id)}/members`);
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response)
+        return error.response.data as CommonResponse<ClubMember[]>;
+      throw error;
+    }
+  },
+
+  upsertReadListMember: async (
+    id: string,
+    payload: UpsertClubMemberPayload,
+  ): Promise<CommonResponse<ClubMember[]>> => {
+    try {
+      const res = await api.post(
+        `/read-lists/${encodeURIComponent(id)}/members`,
+        payload,
+      );
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response)
+        return error.response.data as CommonResponse<ClubMember[]>;
+      throw error;
+    }
+  },
+
+  removeReadListMember: async (
+    id: string,
+    memberUserId: string,
+  ): Promise<CommonResponse<null>> => {
+    try {
+      const res = await api.delete(
+        `/read-lists/${encodeURIComponent(id)}/members/${encodeURIComponent(memberUserId)}`,
+      );
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response)
+        return error.response.data as CommonResponse<null>;
       throw error;
     }
   },

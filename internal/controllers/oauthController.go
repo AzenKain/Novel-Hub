@@ -10,6 +10,7 @@ import (
 
 	"novelhub/internal/services"
 	"novelhub/pkg/apperrors"
+	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 )
 
@@ -43,7 +44,7 @@ func (h *OAuthController) OAuth2Login(c fiber.Ctx) error {
 		HTTPOnly: true,
 		Secure:   cookieSettings.secure,
 		SameSite: cookieSettings.sameSite,
-		Path:     "/",
+		Path:     config.CookiePath(),
 	}
 	c.Cookie(stateCookie)
 
@@ -63,12 +64,12 @@ func (h *OAuthController) OAuth2Callback(c fiber.Ctx) error {
 
 	res, err := h.auth.HandleOAuthCallback(ctx, provider, code, stateParam, cookieState)
 	if err != nil {
-		return c.Redirect().To("/login?error=" + url.QueryEscape(err.Error()))
+		return c.Redirect().To(config.WithBasePath("/login?error=" + url.QueryEscape(err.Error())))
 	}
 
 	setAuthCookie(c, "access_token", res.AccessToken, constants.AccessTokenDuration)
 	setAuthCookie(c, "refresh_token", res.RefreshToken, constants.RefreshTokenDuration)
 	setCSRFCookie(c, constants.RefreshTokenDuration)
 
-	return c.Redirect().To(res.RedirectURL)
+	return c.Redirect().To(config.WithBasePath(res.RedirectURL))
 }
