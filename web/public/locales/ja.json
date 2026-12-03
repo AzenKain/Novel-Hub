@@ -1370,7 +1370,25 @@
       "reset_object_position": "位置をリセット"
     },
     "share_highlight_club": "読書クラブと共有",
-    "club_shared_badge": "読書クラブ"
+    "club_shared_badge": "読書クラブ",
+    "zoom_in": "拡大",
+    "zoom_out": "縮小",
+    "word_outline": "目次",
+    "word_prev_section": "前のセクション",
+    "word_next_section": "次のセクション",
+    "word_section_of": "セクション {{current}} / {{total}}",
+    "word_view_paper": "ページ表示",
+    "word_view_flow": "リフロー",
+    "word_search_placeholder": "文書内を検索...",
+    "word_search_prev": "前の一致",
+    "word_search_next": "次の一致",
+    "word_zoom_fit": "画面に合わせる",
+    "word_notes": "注釈",
+    "word_footnotes": "脚注",
+    "word_endnotes": "文末脚注",
+    "word_loading": "Word文書を読み込み中...",
+    "word_load_error": "このWord文書を表示できません。",
+    "word_paper_ink": "用紙背景を切り替え"
   },
   "analytics": {
     "title": "読書分析と統計",

@@ -25,3 +25,4 @@ export * from "./useCustomization";
 export * from "./useBookDoctorQueries";
 export * from "./useBookRequestQueries";
 export * from "./useReadAlongQueries";
+export * from "./useWordQuery";

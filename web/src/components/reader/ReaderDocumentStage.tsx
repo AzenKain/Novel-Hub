@@ -19,6 +19,11 @@ const GridReader = React.lazy(() =>
     default: m.GridReader,
   })),
 );
+const WordReader = React.lazy(() =>
+  import("./WordReader").then((m) => ({
+    default: m.WordReader,
+  })),
+);
 
 const stageSuspenseFallback = (
   <div className="flex-1 flex items-center justify-center opacity-70">
@@ -40,6 +45,7 @@ export const ReaderDocumentStage: React.FC<ReaderDocumentStageProps> = ({
   isPdf,
   isPresentation,
   isSpreadsheet,
+  isWord,
   isAudio,
   pdfInitialPage,
   pdfJumpPage,
@@ -61,6 +67,10 @@ export const ReaderDocumentStage: React.FC<ReaderDocumentStageProps> = ({
   gridJumpSheet,
   onGridJumpHandled,
   onGridSheetChange,
+  wordInitialSection,
+  wordJumpSection,
+  onWordJumpHandled,
+  onWordSectionChange,
   onDocumentImageClick,
   audiobookChapters,
   audioInitialTime,
@@ -125,6 +135,24 @@ export const ReaderDocumentStage: React.FC<ReaderDocumentStageProps> = ({
           onJumpHandled={onGridJumpHandled}
           onSheetChange={onGridSheetChange}
           onImageClick={(src) => onDocumentImageClick({ image_url: src })}
+        />
+      </React.Suspense>
+    );
+  }
+
+  if (isWord) {
+    return (
+      <React.Suspense fallback={stageSuspenseFallback}>
+        <WordReader
+          bookId={bookId}
+          fileId={fileId}
+          title={book.title}
+          theme={theme}
+          initialSection={wordInitialSection}
+          jumpToSection={wordJumpSection}
+          onJumpHandled={onWordJumpHandled}
+          onSectionChange={onWordSectionChange}
+          onImageClick={onDocumentImageClick}
         />
       </React.Suspense>
     );

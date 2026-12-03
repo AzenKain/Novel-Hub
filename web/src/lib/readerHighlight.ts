@@ -150,11 +150,15 @@ export const clearActiveSelectionHighlight = () => {
 
 let lastTtsPageTurnTime = 0;
 let lastTtsTargetPageIndex = -1;
+let lastTtsScrollTime = 0;
+let lastTtsDomScrollTime = 0;
 
 export const clearHighlight = () => {
   invalidateTextNodesCache();
   lastTtsPageTurnTime = 0;
   lastTtsTargetPageIndex = -1;
+  lastTtsScrollTime = 0;
+  lastTtsDomScrollTime = 0;
   if (typeof CSS !== "undefined" && "highlights" in CSS) {
     try {
       (CSS as any).highlights.delete("tts-active-word");
@@ -727,19 +731,39 @@ export const highlightTextRangeFromNode = (
                 ? rawRects[rawRects.length - 1]
                 : range.getBoundingClientRect();
             if (rect.width > 0 || rect.height > 0) {
-              if (rect.top < 100 || rect.bottom > window.innerHeight - 100) {
-                const scrollable =
-                  container.closest(".overflow-y-auto") ||
-                  container.parentElement;
-                if (scrollable) {
-                  const containerRect = scrollable.getBoundingClientRect();
-                  const scrollTop =
-                    scrollable.scrollTop +
-                    (rect.top - containerRect.top) -
-                    scrollable.clientHeight / 2;
+              const scrollable =
+                container.closest<HTMLElement>(".overflow-y-auto") ||
+                container.parentElement;
+              const containerRect = scrollable
+                ? scrollable.getBoundingClientRect()
+                : {
+                    top: 0,
+                    bottom: window.innerHeight,
+                    height: window.innerHeight,
+                  };
+              const viewTop = containerRect.height > 0 ? containerRect.top : 0;
+              const viewBottom =
+                containerRect.height > 0
+                  ? containerRect.bottom
+                  : window.innerHeight;
+              const viewHeight =
+                scrollable?.clientHeight ||
+                containerRect.height ||
+                window.innerHeight ||
+                800;
+
+              if (rect.top < viewTop + 32 || rect.bottom > viewBottom - 32) {
+                if (scrollable && typeof scrollable.scrollTo === "function") {
+                  const delta = rect.top - viewTop - viewHeight * 0.4;
+                  const isFarJump = Math.abs(delta) > viewHeight * 1.25;
+                  const now = Date.now();
+                  if (!isFarJump && now - lastTtsScrollTime < 350) {
+                    return;
+                  }
+                  lastTtsScrollTime = now;
                   scrollable.scrollTo({
-                    top: Math.max(0, scrollTop),
-                    behavior: "smooth",
+                    top: Math.max(0, scrollable.scrollTop + delta),
+                    behavior: isFarJump ? "auto" : "smooth",
                   });
                 }
               }
@@ -1653,11 +1677,89 @@ export const buildDomTtsTextMap = (
     );
   }
   if (containers.length === 0) {
+    containers = Array.from(
+      root.querySelectorAll<HTMLElement>('[data-word-tts-surface="true"]'),
+    );
+  }
+  if (containers.length === 0) {
     return { text: "", segments: [] };
   }
 
+  const mode = options?.mode ?? "visible";
+  const range = options?.range ?? null;
+  const scrollViewport =
+    root.querySelector<HTMLElement>('[data-tts-scroll-viewport="true"]') ||
+    root.querySelector<HTMLElement>(".overflow-auto, .overflow-y-auto") ||
+    root;
+  const vp = scrollViewport.getBoundingClientRect();
+
+  // Prune containers before walking text nodes so large Word/multi-page documents stay fast.
+  let walkContainers = containers;
+  if (mode === "selection" && range) {
+    const intersecting = containers.filter((container) => {
+      try {
+        return range.intersectsNode(container);
+      } catch {
+        return true;
+      }
+    });
+    if (intersecting.length > 0) {
+      walkContainers = intersecting;
+    }
+  } else if (mode === "fromRange" && range) {
+    let firstMatch = -1;
+    for (let i = 0; i < containers.length; i++) {
+      try {
+        if (
+          containers[i].contains(range.startContainer) ||
+          range.intersectsNode(containers[i])
+        ) {
+          firstMatch = i;
+          break;
+        }
+      } catch {
+        firstMatch = i;
+        break;
+      }
+    }
+    if (firstMatch > 0) {
+      walkContainers = containers.slice(firstMatch);
+    }
+  } else if (vp.width > 0 && vp.height > 0 && containers.length > 1) {
+    let hasAnyRect = false;
+    let firstOverlapIdx = -1;
+    let firstBelowTopIdx = -1;
+    for (let i = 0; i < containers.length; i++) {
+      const host =
+        containers[i].closest<HTMLElement>(
+          "[data-word-page], [data-word-section], [data-pdf-page], .deck-slide-frame",
+        ) || containers[i];
+      let rect = containers[i].getBoundingClientRect();
+      if (rect.height === 0 && rect.width === 0) {
+        rect = host.getBoundingClientRect();
+      }
+      if (rect.height > 0 || rect.width > 0) {
+        hasAnyRect = true;
+        if (firstBelowTopIdx === -1 && rect.bottom >= vp.top + 4) {
+          firstBelowTopIdx = i;
+        }
+        if (rect.bottom >= vp.top + 4 && rect.top <= vp.bottom - 4) {
+          firstOverlapIdx = i;
+          break;
+        }
+      }
+    }
+    const firstVisibleIdx =
+      firstOverlapIdx !== -1
+        ? firstOverlapIdx
+        : Math.max(0, firstBelowTopIdx);
+    if (hasAnyRect && firstVisibleIdx > 0) {
+      walkContainers = containers.slice(firstVisibleIdx);
+    }
+  }
+
   const collected: { node: Text; container: HTMLElement }[] = [];
-  for (const container of containers) {
+  for (const container of walkContainers) {
     const walker = document.createTreeWalker(
       container,
       NodeFilter.SHOW_TEXT,
@@ -1684,8 +1786,6 @@ export const buildDomTtsTextMap = (
     return { text: "", segments: [] };
   }
 
-  const mode = options?.mode ?? "visible";
-  const range = options?.range ?? null;
   const slices: {
     node: Text;
     startOffset: number;
@@ -1753,23 +1853,59 @@ export const buildDomTtsTextMap = (
     }
   } else {
     let startIdx = 0;
-    const scrollViewport =
-      root.querySelector<HTMLElement>(".overflow-auto, .overflow-y-auto") ||
-      root;
-    const vp = scrollViewport.getBoundingClientRect();
+    let firstNodeStartOffset = 0;
     if (vp.width > 0 && vp.height > 0) {
       for (let i = 0; i < collected.length; i++) {
         try {
+          const node = collected[i].node;
           const r = document.createRange();
-          r.selectNodeContents(collected[i].node);
-          const rect = r.getBoundingClientRect();
-          if (
-            rect.width > 0 &&
-            rect.height > 0 &&
-            rect.bottom >= vp.top + 4 &&
-            rect.top <= vp.bottom - 4
-          ) {
+          r.selectNodeContents(node);
+          const rawRects = Array.from(r.getClientRects()).filter(
+            (cr) => cr.width > 0 && cr.height > 0,
+          );
+          const rects =
+            rawRects.length > 0 ? rawRects : [r.getBoundingClientRect()];
+
+          let hasVisibleRect = false;
+          let firstVisibleRectIdx = -1;
+          for (let j = 0; j < rects.length; j++) {
+            const cr = rects[j];
+            if (cr.width === 0 && cr.height === 0) continue;
+            if (cr.bottom >= vp.top + 4 && cr.top <= vp.bottom - 4) {
+              hasVisibleRect = true;
+              if (firstVisibleRectIdx === -1) {
+                firstVisibleRectIdx = j;
+              }
+            }
+          }
+
+          if (hasVisibleRect) {
             startIdx = i;
+            if (firstVisibleRectIdx > 0) {
+              const nodeLen = node.textContent?.length || 0;
+              let low = 0;
+              let high = nodeLen;
+              let foundOffset = 0;
+              while (low <= high) {
+                const mid = (low + high) >> 1;
+                const subRange = document.createRange();
+                subRange.setStart(node, mid);
+                subRange.setEnd(node, nodeLen);
+                const subRects = subRange.getClientRects();
+                if (subRects.length === 0) {
+                  high = mid - 1;
+                  continue;
+                }
+                const firstSub = subRects[0];
+                if (firstSub.bottom < vp.top + 4) {
+                  low = mid + 1;
+                } else {
+                  foundOffset = mid;
+                  high = mid - 1;
+                }
+              }
+              firstNodeStartOffset = foundOffset;
+            }
             break;
           }
         } catch {}
@@ -1779,7 +1915,7 @@ export const buildDomTtsTextMap = (
       const entry = collected[i];
       slices.push({
         node: entry.node,
-        startOffset: 0,
+        startOffset: i === startIdx ? firstNodeStartOffset : 0,
         endOffset: entry.node.textContent?.length || 0,
         container: entry.container,
       });
@@ -1900,21 +2036,97 @@ export const highlightTtsTextMapRange = (
     if (typeof requestAnimationFrame !== "undefined") {
       requestAnimationFrame(() => {
         try {
-          const rect = range.getBoundingClientRect();
-          if (rect.width === 0 && rect.height === 0) return;
           const viewportEl =
             scrollContainer?.querySelector<HTMLElement>(
+              '[data-tts-scroll-viewport="true"]',
+            ) ||
+            scrollContainer?.querySelector<HTMLElement>(
               ".overflow-auto, .overflow-y-auto",
-            ) || scrollContainer;
+            ) ||
+            scrollContainer;
           const vp = viewportEl
             ? viewportEl.getBoundingClientRect()
-            : { top: 0, bottom: window.innerHeight };
+            : {
+                top: 0,
+                bottom: window.innerHeight,
+                height: window.innerHeight,
+              };
+          const viewHeight =
+            (vp.height > 0 ? vp.height : viewportEl?.clientHeight) ||
+            window.innerHeight ||
+            800;
+          const canScrollViewport = Boolean(
+            viewportEl &&
+            viewportEl.scrollHeight > viewportEl.clientHeight + 1 &&
+            typeof viewportEl.scrollTo === "function",
+          );
+          const scrollToRect = (
+            targetTop: number,
+            fallbackEl: HTMLElement | null | undefined,
+            forceAuto: boolean,
+          ) => {
+            const delta = targetTop - vp.top - viewHeight * 0.35;
+            const isFarJump = forceAuto || Math.abs(delta) > viewHeight * 1.25;
+            const now = Date.now();
+            if (!isFarJump && now - lastTtsDomScrollTime < 350) {
+              return false;
+            }
+            lastTtsDomScrollTime = now;
+            const behavior: ScrollBehavior = isFarJump ? "auto" : "smooth";
+            if (canScrollViewport && viewportEl) {
+              viewportEl.scrollTo({
+                top: Math.max(0, viewportEl.scrollTop + delta),
+                behavior,
+              });
+            } else {
+              fallbackEl?.scrollIntoView?.({
+                behavior,
+                block: isFarJump ? "start" : "center",
+                inline: "nearest",
+              });
+            }
+            return true;
+          };
+
+          const rect = range.getBoundingClientRect();
+          if (rect.width === 0 && rect.height === 0) {
+            const surfaceHost =
+              startSeg.node.parentElement?.closest<HTMLElement>(
+                "[data-word-page], [data-word-section], [data-word-tts-surface]",
+              );
+            const hostRect = surfaceHost?.getBoundingClientRect();
+            if (
+              surfaceHost &&
+              hostRect &&
+              (hostRect.width > 0 || hostRect.height > 0) &&
+              (hostRect.top < vp.top + 32 || hostRect.bottom > vp.bottom - 32)
+            ) {
+              if (scrollToRect(hostRect.top, surfaceHost, true)) {
+                requestAnimationFrame(() => {
+                  try {
+                    const revealed = range.getBoundingClientRect();
+                    const curVp = viewportEl
+                      ? viewportEl.getBoundingClientRect()
+                      : { top: 0, bottom: window.innerHeight };
+                    if (
+                      (revealed.width > 0 || revealed.height > 0) &&
+                      (revealed.top < curVp.top + 32 ||
+                        revealed.bottom > curVp.bottom - 32)
+                    ) {
+                      scrollToRect(
+                        revealed.top,
+                        startSeg.node.parentElement,
+                        true,
+                      );
+                    }
+                  } catch {}
+                });
+              }
+            }
+            return;
+          }
           if (rect.top < vp.top + 32 || rect.bottom > vp.bottom - 32) {
-            startSeg.node.parentElement?.scrollIntoView?.({
-              behavior: "smooth",
-              block: "center",
-              inline: "nearest",
-            });
+            scrollToRect(rect.top, startSeg.node.parentElement, false);
           }
         } catch {}
       });

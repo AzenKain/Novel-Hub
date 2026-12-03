@@ -85,4 +85,95 @@ describe("useReaderSelection highlight validation", () => {
     root.unmount();
     container.remove();
   });
+
+  it("skips full-DOM saveSelection serialization on custom stages where columnsRef is null", async () => {
+    const add = vi.fn().mockResolvedValue(undefined);
+    const speak = vi.fn();
+    const speakFromRange = vi.fn();
+    const container = document.createElement("div");
+    const content = document.createElement("div");
+    content.textContent = "He thong tu van hoc vu";
+    container.append(content);
+    document.body.append(container);
+
+    const savedSelectionRef = {
+      current: null as ReturnType<typeof Object> | null,
+    };
+    let api!: ReturnType<typeof useReaderSelection>;
+    function CustomStageHarness() {
+      api = useReaderSelection({
+        columnsRef: { current: null },
+        contentRef: { current: content },
+        savedSelectionRef: savedSelectionRef as never,
+        ttsStartPointRef: { current: null },
+        addHighlight: add,
+        speak,
+        speakFromRange,
+        stop: vi.fn(),
+        disabled: false,
+      });
+      return null;
+    }
+
+    const root = createRoot(container);
+    act(() => root.render(<CustomStageHarness />));
+
+    const range = document.createRange();
+    range.setStart(content.firstChild!, 0);
+    range.setEnd(content.firstChild!, 8);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const prevSecureDesc = Object.getOwnPropertyDescriptor(
+      window,
+      "isSecureContext",
+    );
+    Object.defineProperty(window, "isSecureContext", {
+      configurable: true,
+      value: true,
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      act(() => api.setSelectionRange(range));
+      await act(async () => {
+        api.handleCopyText();
+      });
+      expect(savedSelectionRef.current).toBeNull();
+      expect(writeText).toHaveBeenCalledWith("He thong");
+
+      act(() => api.setSelectionRange(range));
+      await act(async () => {
+        api.handleReadSelection();
+      });
+      expect(savedSelectionRef.current).toBeNull();
+      expect(speakFromRange).toHaveBeenNthCalledWith(
+        1,
+        range,
+        "selection",
+        "He thong",
+      );
+
+      act(() => api.setSelectionRange(range));
+      await act(async () => {
+        api.handleReadFromHere();
+      });
+      expect(savedSelectionRef.current).toBeNull();
+      expect(speakFromRange).toHaveBeenNthCalledWith(
+        2,
+        range,
+        "fromRange",
+        "He thong",
+      );
+      expect(speak).not.toHaveBeenCalled();
+    } finally {
+      if (prevSecureDesc) {
+        Object.defineProperty(window, "isSecureContext", prevSecureDesc);
+      }
+      root.unmount();
+      container.remove();
+    }
+  });
 });

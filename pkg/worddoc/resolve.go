@@ -35,6 +35,7 @@ type ResolvedChar struct {
 	Caps         bool
 	SmallCaps    bool
 	Hidden       bool
+	WebHidden    bool
 	RTL          bool
 	ColorHex     string
 	HighlightHex string
@@ -214,15 +215,27 @@ func mergeCharProps(base CharProps, over CharProps) CharProps {
 	if over.FontFamily != "" {
 		out.FontFamily = over.FontFamily
 	}
+	if over.FontEastAsia != "" {
+		out.FontEastAsia = over.FontEastAsia
+	}
+	if over.FontCS != "" {
+		out.FontCS = over.FontCS
+	}
 	if over.FontSizePt != nil {
 		out.FontSizePt = floatPtr(*over.FontSizePt)
 	}
+	if over.FontSizeCSPt != nil {
+		out.FontSizeCSPt = floatPtr(*over.FontSizeCSPt)
+	}
 	out.Bold = out.Bold.Apply(over.Bold)
+	out.BoldCS = out.BoldCS.Apply(over.BoldCS)
 	out.Italic = out.Italic.Apply(over.Italic)
+	out.ItalicCS = out.ItalicCS.Apply(over.ItalicCS)
 	out.Strike = out.Strike.Apply(over.Strike)
 	out.Caps = out.Caps.Apply(over.Caps)
 	out.SmallCaps = out.SmallCaps.Apply(over.SmallCaps)
 	out.Hidden = out.Hidden.Apply(over.Hidden)
+	out.WebHidden = out.WebHidden.Apply(over.WebHidden)
 	out.RTL = out.RTL.Apply(over.RTL)
 	if over.Underline != "" {
 		out.Underline = over.Underline
@@ -241,6 +254,26 @@ func mergeCharProps(base CharProps, over CharProps) CharProps {
 
 // ResolveParagraph computes effective paragraph & base character properties,
 // heading level, and list metadata (without advancing stateful counters).
+func mergeListLevelIntoStylePara(stylePara ParaProps, lvl *NumLevel, isStyledHeading bool) ParaProps {
+	if lvl == nil || (isStyledHeading && lvl.Format == "none") {
+		return stylePara
+	}
+	if !isStyledHeading {
+		return mergeParaProps(stylePara, lvl.Para)
+	}
+	// When a numbered heading style defines its own explicit indent (e.g. u1 w:left="1699" w:hanging="1699"),
+	// ECMA-376 gives the paragraph style priority over the abstract numbering level's fallback indent.
+	savedLeft, savedFirst := stylePara.IndentLeftPt, stylePara.FirstLinePt
+	merged := mergeParaProps(stylePara, lvl.Para)
+	if savedLeft != nil {
+		merged.IndentLeftPt = savedLeft
+	}
+	if savedFirst != nil {
+		merged.FirstLinePt = savedFirst
+	}
+	return merged
+}
+
 func ResolveParagraph(doc *Document, p *Paragraph) ResolvedParagraph {
 	if p == nil {
 		return ResolvedParagraph{}
@@ -260,9 +293,7 @@ func ResolveParagraph(doc *Document, p *Paragraph) ResolvedParagraph {
 	preMerged := mergeParaProps(stylePara, p.Props)
 	lvl := lookupListLevel(doc, preMerged.NumID, preMerged.NumLevel)
 	isStyledHeading := stylePara.OutlineLevel != nil || stylePara.HeadingRole == "title"
-	if lvl != nil && (!isStyledHeading || lvl.Format != "none") {
-		stylePara = mergeParaProps(stylePara, lvl.Para)
-	}
+	stylePara = mergeListLevelIntoStylePara(stylePara, lvl, isStyledHeading)
 
 	effPara := mergeParaProps(stylePara, p.Props)
 
@@ -450,9 +481,7 @@ func (sc *styleCache) resolveParagraph(p *Paragraph) ResolvedParagraph {
 	preMerged := mergeParaProps(stylePara, p.Props)
 	lvl := lookupListLevel(sc.doc, preMerged.NumID, preMerged.NumLevel)
 	isStyledHeading := stylePara.OutlineLevel != nil || stylePara.HeadingRole == "title"
-	if lvl != nil && (!isStyledHeading || lvl.Format != "none") {
-		stylePara = mergeParaProps(stylePara, lvl.Para)
-	}
+	stylePara = mergeListLevelIntoStylePara(stylePara, lvl, isStyledHeading)
 
 	effPara := mergeParaProps(stylePara, p.Props)
 	res := ResolvedParagraph{
@@ -531,15 +560,72 @@ func ResolveRun(doc *Document, paraChar CharProps, r *Run) ResolvedChar {
 	return finalizeResolvedChar(eff, r, EffectiveBodyFontSize(doc))
 }
 
+func containsComplexScript(s string) bool {
+	for _, r := range s {
+		if (r >= 0x0590 && r <= 0x0EFF) || (r >= 0xFB1D && r <= 0xFEFF) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsCJK(s string) bool {
+	for _, r := range s {
+		if (r >= 0x3040 && r <= 0x30FF) || (r >= 0x3400 && r <= 0x9FFF) || (r >= 0xAC00 && r <= 0xD7AF) {
+			return true
+		}
+	}
+	return false
+}
+
 func finalizeResolvedChar(eff CharProps, r *Run, bodySize float64) ResolvedChar {
+	isCS := eff.RTL.IsTrue() || (r != nil && containsComplexScript(r.Text))
+	isCJK := !isCS && r != nil && containsCJK(r.Text)
+
 	fontSize := bodySize
 	hasSizeDiff := false
-	if eff.FontSizePt != nil && *eff.FontSizePt > 0 {
-		fontSize = *eff.FontSizePt
+	sizePtr := eff.FontSizePt
+	if isCS && eff.FontSizeCSPt != nil && *eff.FontSizeCSPt > 0 {
+		sizePtr = eff.FontSizeCSPt
+	} else if sizePtr == nil && eff.FontSizeCSPt != nil {
+		sizePtr = eff.FontSizeCSPt
+	}
+	if sizePtr != nil && *sizePtr > 0 {
+		fontSize = *sizePtr
 		ratio := fontSize / bodySize
 		if ratio < 0.92 || ratio > 1.08 {
 			hasSizeDiff = true
 		}
+	}
+
+	fontFamily := eff.FontFamily
+	if isCS {
+		if eff.FontCS != "" {
+			fontFamily = eff.FontCS
+		} else if fontFamily == "" {
+			fontFamily = eff.FontEastAsia
+		}
+	} else if isCJK {
+		if eff.FontEastAsia != "" {
+			fontFamily = eff.FontEastAsia
+		} else if fontFamily == "" {
+			fontFamily = eff.FontCS
+		}
+	} else if fontFamily == "" {
+		if eff.FontEastAsia != "" {
+			fontFamily = eff.FontEastAsia
+		} else {
+			fontFamily = eff.FontCS
+		}
+	}
+
+	bold := eff.Bold.IsTrue()
+	if isCS && eff.BoldCS != TriUnset {
+		bold = eff.BoldCS.IsTrue()
+	}
+	italic := eff.Italic.IsTrue()
+	if isCS && eff.ItalicCS != TriUnset {
+		italic = eff.ItalicCS.IsTrue()
 	}
 
 	color := normalizeHexColor(eff.ColorHex)
@@ -554,22 +640,23 @@ func finalizeResolvedChar(eff CharProps, r *Run, bodySize float64) ResolvedChar 
 	}
 
 	return ResolvedChar{
-		FontFamily:   eff.FontFamily,
-		FontSizePt:   fontSize,
-		HasSizeDiff:  hasSizeDiff,
-		Bold:         eff.Bold.IsTrue(),
-		DirectBold:   r != nil && r.Props.Bold.IsTrue(),
-		Italic:       eff.Italic.IsTrue(),
+		FontFamily:     fontFamily,
+		FontSizePt:     fontSize,
+		HasSizeDiff:    hasSizeDiff,
+		Bold:           bold,
+		DirectBold:     r != nil && r.Props.Bold.IsTrue(),
+		Italic:         italic,
 		Underline:      eff.Underline != "" && eff.Underline != "none",
 		UnderlineStyle: eff.Underline,
 		Strike:         eff.Strike.IsTrue(),
-		Caps:         eff.Caps.IsTrue(),
-		SmallCaps:    eff.SmallCaps.IsTrue(),
-		Hidden:       eff.Hidden.IsTrue(),
-		RTL:          eff.RTL.IsTrue(),
-		ColorHex:     color,
-		HighlightHex: highlight,
-		VertAlign:    va,
+		Caps:           eff.Caps.IsTrue(),
+		SmallCaps:      eff.SmallCaps.IsTrue(),
+		Hidden:         eff.Hidden.IsTrue(),
+		WebHidden:      eff.WebHidden.IsTrue(),
+		RTL:            eff.RTL.IsTrue(),
+		ColorHex:       color,
+		HighlightHex:   highlight,
+		VertAlign:      va,
 	}
 }
 

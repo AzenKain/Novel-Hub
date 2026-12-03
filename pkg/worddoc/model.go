@@ -153,6 +153,14 @@ type HeaderFooterSet struct {
 	Even    []Block
 }
 
+// SectionLayout captures section-level page numbering and headers/footers in document order.
+type SectionLayout struct {
+	Header     HeaderFooterSet
+	Footer     HeaderFooterSet
+	PgNumStart *int
+	TitlePg    bool
+}
+
 // TextBox represents a block-structured floating or inline text box story.
 type TextBox struct {
 	ID     string
@@ -161,10 +169,17 @@ type TextBox struct {
 
 // Document is the unified Word Document intermediate representation (IR).
 type Document struct {
-	Format       Format
-	Metadata     Metadata
-	Defaults     StyleDefaults
-	Styles       map[string]*Style
+	Format         Format
+	Metadata       Metadata
+	Defaults       StyleDefaults
+	PageWidthPt    float64
+	PageHeightPt   float64
+	MarginTopPt    float64
+	MarginRightPt  float64
+	MarginBottomPt float64
+	MarginLeftPt   float64
+	ContentWidthPt float64
+	Styles         map[string]*Style
 	StyleAliases map[string]string
 	Numbering    *Numbering
 	Blocks       []Block
@@ -172,9 +187,10 @@ type Document struct {
 	Endnotes     map[string][]Block
 	Comments     map[string]*Comment
 	CommentOrder []string
-	Headers      []HeaderFooterSet
-	Footers      []HeaderFooterSet
-	TextBoxes    map[string][]Block
+	Headers        []HeaderFooterSet
+	Footers        []HeaderFooterSet
+	SectionLayouts []SectionLayout
+	TextBoxes      map[string][]Block
 	Images       []EmbeddedImage
 	imageIdx     map[string]struct{}
 }
@@ -346,6 +362,7 @@ type ParaProps struct {
 	KeepLines        TriBool
 	KeepNext         TriBool
 	PageBreakBefore  TriBool
+	HasSectPr        bool
 	Bidi             TriBool
 	MarkHidden       TriBool // w:pPr/w:rPr/w:vanish hidden paragraph mark
 	DropCap          string  // "", "drop", "margin" (from w:framePr/@w:dropCap)
@@ -359,13 +376,19 @@ type ParaProps struct {
 type CharProps struct {
 	StyleID      string
 	FontFamily   string
+	FontEastAsia string
+	FontCS       string
 	FontSizePt   *float64
+	FontSizeCSPt *float64
 	Bold         TriBool
+	BoldCS       TriBool
 	Italic       TriBool
+	ItalicCS     TriBool
 	Strike       TriBool
 	Caps         TriBool
 	SmallCaps    TriBool
 	Hidden       TriBool
+	WebHidden    TriBool
 	RTL          TriBool
 	Underline    string // "", "none", "single", "double", etc.
 	ColorHex     string // "", "auto", or "RRGGBB"
@@ -384,10 +407,11 @@ const (
 
 // Block is either a Paragraph, a Table, or a TextBox.
 type Block struct {
-	Kind      BlockKind
-	Paragraph *Paragraph
-	Table     *Table
-	TextBox   *TextBox
+	Kind        BlockKind
+	Paragraph   *Paragraph
+	Table       *Table
+	TextBox     *TextBox
+	WordSection int
 }
 
 // NewParaBlock wraps a Paragraph as a Block.
@@ -413,6 +437,7 @@ type Paragraph struct {
 	InTOC               bool
 	PageBreakBefore     bool
 	SoftPageBreakBefore bool
+	WordSectionEnd      bool
 }
 
 // Run represents a contiguous span of text or inline content with shared CharProps.
@@ -421,9 +446,12 @@ type Run struct {
 	Text            string
 	RubyText        string
 	Hyperlink       string
+	FieldType       string // "", "page", "numpages"
 	ImagePath       string
 	ImageAlt        string
 	ImageClip       string // ODT fo:clip rect(...) or normalized CSS inset(...)
+	ImageWidthPt    float64
+	ImageHeightPt   float64
 	FootnoteID      string
 	EndnoteID       string
 	CommentStartID  string
@@ -435,6 +463,8 @@ type Run struct {
 	IsPageBreak     bool
 	IsSoftPageBreak bool
 	IsRule          bool
+	RuleWidthPt     float64
+	RuleBelow       bool
 }
 
 // TableLook captures the active conditional formatting flags on a table (<w:tblLook>).

@@ -1370,7 +1370,25 @@
       "reset_object_position": "Сбросить позицию"
     },
     "share_highlight_club": "Share with Book Club",
-    "club_shared_badge": "Book Club"
+    "club_shared_badge": "Book Club",
+    "zoom_in": "Увеличить",
+    "zoom_out": "Уменьшить",
+    "word_outline": "Структура",
+    "word_prev_section": "Предыдущий раздел",
+    "word_next_section": "Следующий раздел",
+    "word_section_of": "Раздел {{current}} из {{total}}",
+    "word_view_paper": "Страница",
+    "word_view_flow": "Поток",
+    "word_search_placeholder": "Поиск в документе...",
+    "word_search_prev": "Предыдущее совпадение",
+    "word_search_next": "Следующее совпадение",
+    "word_zoom_fit": "По ширине",
+    "word_notes": "Примечания",
+    "word_footnotes": "Сноски",
+    "word_endnotes": "Концевые сноски",
+    "word_loading": "Загрузка документа Word...",
+    "word_load_error": "Не удалось отобразить этот документ Word.",
+    "word_paper_ink": "Переключить фон листа"
   },
   "analytics": {
     "title": "Аналитика и статистика чтения",

@@ -30,6 +30,7 @@ export interface ReaderFormatFlags {
   isPdfAudio: boolean;
   isPresentation: boolean;
   isSpreadsheet: boolean;
+  isWord: boolean;
   isCustomStage: boolean;
   rawFileUrl: string;
 }
@@ -76,6 +77,7 @@ export interface UseReaderBookmarksArgs {
   isVisualContent: boolean;
   isPresentation: boolean;
   isSpreadsheet: boolean;
+  isWord?: boolean;
   comicPage: number;
   setComicPage: (page: number) => void;
   contentRef: React.RefObject<HTMLDivElement | null>;
@@ -158,6 +160,7 @@ export interface InitialRestoreResult {
   pdfInitialPage: number;
   deckInitialSlide: number;
   gridInitialSheet?: number;
+  wordInitialSection?: number;
 }
 
 export interface UseReaderSyncArgs {
@@ -195,6 +198,7 @@ export interface ReaderDocumentStageProps {
   isPdf: boolean;
   isPresentation: boolean;
   isSpreadsheet: boolean;
+  isWord: boolean;
   isAudio: boolean;
   pdfInitialPage: number;
   pdfJumpPage: number | null;
@@ -222,6 +226,10 @@ export interface ReaderDocumentStageProps {
   gridJumpSheet: number | null;
   onGridJumpHandled: () => void;
   onGridSheetChange: (sheetNumber: number, totalSheets: number) => void;
+  wordInitialSection?: number;
+  wordJumpSection: number | null;
+  onWordJumpHandled: () => void;
+  onWordSectionChange: (sectionNumber: number, totalSections: number) => void;
   onDocumentImageClick: (target: {
     image_url: string;
     x?: number;
@@ -264,6 +272,7 @@ export interface ReaderStageProps {
   isPdf: boolean;
   isPresentation: boolean;
   isSpreadsheet: boolean;
+  isWord: boolean;
   isAudio: boolean;
   settingsOpen: boolean;
   contentRef: React.RefObject<HTMLDivElement | null>;
@@ -299,6 +308,7 @@ export interface ReaderStageProps {
     | "isPdf"
     | "isPresentation"
     | "isSpreadsheet"
+    | "isWord"
     | "isAudio"
   >;
   nextInReadList?: Book;

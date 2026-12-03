@@ -1370,7 +1370,25 @@
       "reset_object_position": "รีเซ็ตตำแหน่ง"
     },
     "share_highlight_club": "Share with Book Club",
-    "club_shared_badge": "Book Club"
+    "club_shared_badge": "Book Club",
+    "zoom_in": "ขยาย",
+    "zoom_out": "ย่อ",
+    "word_outline": "โครงร่าง",
+    "word_prev_section": "ส่วนก่อนหน้า",
+    "word_next_section": "ส่วนถัดไป",
+    "word_section_of": "ส่วนที่ {{current}} จาก {{total}}",
+    "word_view_paper": "มุมมองกระดาษ",
+    "word_view_flow": "เลื่อนอ่าน",
+    "word_search_placeholder": "ค้นหาในเอกสาร...",
+    "word_search_prev": "ผลลัพธ์ก่อนหน้า",
+    "word_search_next": "ผลลัพธ์ถัดไป",
+    "word_zoom_fit": "พอดีหน้าจอ",
+    "word_notes": "หมายเหตุ",
+    "word_footnotes": "เชิงอรรถ",
+    "word_endnotes": "อ้างอิงท้ายเรื่อง",
+    "word_loading": "กำลังโหลดเอกสาร Word...",
+    "word_load_error": "ไม่สามารถแสดงเอกสาร Word นี้ได้",
+    "word_paper_ink": "สลับความสว่างหน้ากระดาษ"
   },
   "analytics": {
     "title": "สถิติและการวิเคราะห์การอ่าน",

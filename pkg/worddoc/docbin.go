@@ -9,10 +9,10 @@ import (
 )
 
 type docAnchorMaps struct {
-	fnAtCP map[uint32]string
-	enAtCP map[uint32]string
-	cmAtCP map[uint32]string
-	tbAtCP map[uint32]string
+	fnAtCP  map[uint32]string
+	enAtCP  map[uint32]string
+	cmAtCP  map[uint32]string
+	tbAtCP  map[uint32]string
 	imgAtCP map[uint32]string
 }
 
@@ -852,9 +852,10 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 					rm.valign = make(map[uint8]string, 4)
 				}
 				va := "top"
-				if operand[2] == 1 {
+				switch operand[2] {
+				case 1:
 					va = "center"
-				} else if operand[2] == 2 {
+				case 2:
 					va = "bottom"
 				}
 				for c := operand[0]; c < operand[1]; c++ {

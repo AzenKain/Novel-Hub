@@ -749,6 +749,10 @@ func parseDocxPPrInto(dec *xml.Decoder, theme *docxTheme, out *ParaProps) {
 			case "pPrChange", "sectPrChange", "tblPr":
 				skipElement(dec)
 				depth--
+			case "sectPr":
+				out.HasSectPr = true
+				skipElement(dec)
+				depth--
 			case "rPr":
 				var markChar CharProps
 				parseDocxRPrInto(dec, theme, &markChar)
@@ -960,54 +964,70 @@ func parseDocxRPrInto(dec *xml.Decoder, theme *docxTheme, out *CharProps) {
 			case "rStyle":
 				out.StyleID = attrVal(t.Attr, "val")
 			case "rFonts":
-				// ECMA-376 §17.3.2.26: theme font attributes override explicit font names when present.
-				var font string
+				// ECMA-376 §17.3.2.26: track Latin (ascii/hAnsi), East Asian, and Complex Script
+				// font slots independently so w:cs / w:eastAsia overrides do not clobber inherited Latin fonts.
+				var latinFont string
 				if thSlot := attrVal(t.Attr, "asciiTheme"); thSlot != "" {
-					font = theme.resolveThemeFont(thSlot)
+					latinFont = theme.resolveThemeFont(thSlot)
 				}
-				if font == "" {
-					font = attrVal(t.Attr, "ascii")
+				if latinFont == "" {
+					latinFont = attrVal(t.Attr, "ascii")
 				}
-				if font == "" {
+				if latinFont == "" {
 					if thSlot := attrVal(t.Attr, "hAnsiTheme"); thSlot != "" {
-						font = theme.resolveThemeFont(thSlot)
+						latinFont = theme.resolveThemeFont(thSlot)
 					}
 				}
-				if font == "" {
-					font = attrVal(t.Attr, "hAnsi")
-					if font == "" {
-						font = attrVal(t.Attr, "h-ansi")
+				if latinFont == "" {
+					latinFont = attrVal(t.Attr, "hAnsi")
+					if latinFont == "" {
+						latinFont = attrVal(t.Attr, "h-ansi")
 					}
 				}
-				if font == "" {
-					if thSlot := attrVal(t.Attr, "eastAsiaTheme"); thSlot != "" {
-						font = theme.resolveThemeFont(thSlot)
+				if latinFont != "" {
+					out.FontFamily = latinFont
+				}
+
+				var eaFont string
+				if thSlot := attrVal(t.Attr, "eastAsiaTheme"); thSlot != "" {
+					eaFont = theme.resolveThemeFont(thSlot)
+				}
+				if eaFont == "" {
+					eaFont = attrVal(t.Attr, "eastAsia")
+					if eaFont == "" {
+						eaFont = attrVal(t.Attr, "fareast")
 					}
 				}
-				if font == "" {
-					font = attrVal(t.Attr, "eastAsia")
-					if font == "" {
-						font = attrVal(t.Attr, "fareast")
-					}
+				if eaFont != "" {
+					out.FontEastAsia = eaFont
 				}
-				if font == "" {
-					font = attrVal(t.Attr, "cs")
+
+				var csFont string
+				if thSlot := attrVal(t.Attr, "cstheme"); thSlot != "" {
+					csFont = theme.resolveThemeFont(thSlot)
 				}
-				if font != "" {
-					out.FontFamily = font
+				if csFont == "" {
+					csFont = attrVal(t.Attr, "cs")
 				}
-			case "sz", "szCs", "sz-cs":
-				// Prefer w:sz over w:szCs/sz-cs when w:sz already present.
-				if (t.Name.Local == "szCs" || t.Name.Local == "sz-cs") && out.FontSizePt != nil {
-					break
+				if csFont != "" {
+					out.FontCS = csFont
 				}
+			case "sz":
 				if v, err := strconv.ParseFloat(attrVal(t.Attr, "val"), 64); err == nil && isFinitePositiveFloat(v) {
 					out.FontSizePt = floatPtr(v / 2.0)
 				}
-			case "b", "b-cs":
+			case "szCs", "sz-cs":
+				if v, err := strconv.ParseFloat(attrVal(t.Attr, "val"), 64); err == nil && isFinitePositiveFloat(v) {
+					out.FontSizeCSPt = floatPtr(v / 2.0)
+				}
+			case "b":
 				out.Bold = parseOOXMLBool(t.Attr)
-			case "i", "i-cs":
+			case "bCs", "b-cs":
+				out.BoldCS = parseOOXMLBool(t.Attr)
+			case "i":
 				out.Italic = parseOOXMLBool(t.Attr)
+			case "iCs", "i-cs":
+				out.ItalicCS = parseOOXMLBool(t.Attr)
 			case "rtl":
 				out.RTL = parseOOXMLBool(t.Attr)
 			case "strike", "dstrike":
@@ -1016,8 +1036,10 @@ func parseDocxRPrInto(dec *xml.Decoder, theme *docxTheme, out *CharProps) {
 				out.Caps = parseOOXMLBool(t.Attr)
 			case "smallCaps", "small-caps":
 				out.SmallCaps = parseOOXMLBool(t.Attr)
-			case "vanish", "webHidden", "web-hidden":
+			case "vanish":
 				out.Hidden = parseOOXMLBool(t.Attr)
+			case "webHidden", "web-hidden":
+				out.WebHidden = parseOOXMLBool(t.Attr)
 			case "u":
 				val := strings.ToLower(attrVal(t.Attr, "val"))
 				if val == "" {

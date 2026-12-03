@@ -41,6 +41,7 @@ export const ReaderStage: React.FC<ReaderStageProps> = ({
   isPdf,
   isPresentation,
   isSpreadsheet,
+  isWord,
   isAudio,
   settingsOpen,
   contentRef,
@@ -139,6 +140,7 @@ export const ReaderStage: React.FC<ReaderStageProps> = ({
             isPdf={isPdf}
             isPresentation={isPresentation}
             isSpreadsheet={isSpreadsheet}
+            isWord={isWord}
             isAudio={isAudio}
             {...documentStageProps}
           />

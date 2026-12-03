@@ -1370,7 +1370,25 @@
       "reset_object_position": "स्थिति रीसेट करें"
     },
     "share_highlight_club": "Share with Book Club",
-    "club_shared_badge": "Book Club"
+    "club_shared_badge": "Book Club",
+    "zoom_in": "ज़ूम इन",
+    "zoom_out": "ज़ूम आउट",
+    "word_outline": "रूपरेखा",
+    "word_prev_section": "पिछला अनुभाग",
+    "word_next_section": "अगला अनुभाग",
+    "word_section_of": "अनुभाग {{current}} / {{total}}",
+    "word_view_paper": "पृष्ठ दृश्य",
+    "word_view_flow": "फ्लो दृश्य",
+    "word_search_placeholder": "दस्तावेज़ में खोजें...",
+    "word_search_prev": "पिछला मिलान",
+    "word_search_next": "अगला मिलान",
+    "word_zoom_fit": "स्क्रीन पर फ़िट करें",
+    "word_notes": "टिप्पणियाँ",
+    "word_footnotes": "फ़ुटनोट",
+    "word_endnotes": "एंडनोट",
+    "word_loading": "Word दस्तावेज़ लोड हो रहा है...",
+    "word_load_error": "यह Word दस्तावेज़ प्रदर्शित करने में असमर्थ।",
+    "word_paper_ink": "पेपर ब्राइटनेस बदलें"
   },
   "analytics": {
     "title": "पठन विश्लेषण और आँकड़े",

@@ -69,6 +69,7 @@ const (
 	CacheKeyBookFileKOReaderMD5Pattern = "book_file:koreader_md5:*"
 	CacheKeyReaderDeck                 = "reader:deck"
 	CacheKeyReaderGrid                 = "reader:grid"
+	CacheKeyReaderWord                 = "reader:word"
 	CacheKeyBookRequestPattern         = "book_request:*"
 	CacheKeyReadAlongPattern           = "read_along:*"
 )

@@ -1370,7 +1370,25 @@
       "reset_object_position": "Đặt lại vị trí gốc"
     },
     "share_highlight_club": "Chia sẻ với CLB đọc sách",
-    "club_shared_badge": "CLB đọc sách"
+    "club_shared_badge": "CLB đọc sách",
+    "zoom_in": "Phóng to",
+    "zoom_out": "Thu nhỏ",
+    "word_outline": "Mục lục",
+    "word_prev_section": "Phần trước",
+    "word_next_section": "Phần tiếp",
+    "word_section_of": "Phần {{current}} / {{total}}",
+    "word_view_paper": "Trang giấy",
+    "word_view_flow": "Dàn trang",
+    "word_search_placeholder": "Tìm trong tài liệu...",
+    "word_search_prev": "Kết quả trước",
+    "word_search_next": "Kết quả tiếp",
+    "word_zoom_fit": "Vừa màn hình",
+    "word_notes": "Chú thích",
+    "word_footnotes": "Chú thích chân trang",
+    "word_endnotes": "Chú thích cuối tài liệu",
+    "word_loading": "Đang tải tài liệu Word...",
+    "word_load_error": "Không thể hiển thị tài liệu Word này.",
+    "word_paper_ink": "Đổi nền giấy sáng / theo chủ đề"
   },
   "analytics": {
     "title": "Thống kê & tiến trình đọc",

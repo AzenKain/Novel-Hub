@@ -37,62 +37,62 @@ const (
 	sprmCFDStrike   = 0x2A53
 
 	// Paragraph SPRMs
-	sprmPJc          = 0x2461
-	sprmPJc80        = 0x2403
-	sprmPDxaLeft     = 0x845E
-	sprmPDxaLeft80   = 0x840F
-	sprmPDxaRight    = 0x845D
-	sprmPDxaRight80  = 0x840E
-	sprmPDxaLeft1    = 0x8460
-	sprmPDxaLeft1_80 = 0x8411
-	sprmPDyaBefore   = 0xA413
-	sprmPDyaAfter    = 0xA414
-	sprmPDyaLine     = 0x6412
-	sprmPKeep        = 0x2405
-	sprmPKeepFollow  = 0x2406
-	sprmPPageBreak   = 0x2407
-	sprmPOutLvl      = 0x2640
-	sprmPIlvl        = 0x260A
-	sprmPIlfo        = 0x460B
-	sprmPFInTable    = 0x2416
-	sprmPFTtp        = 0x2417
-	sprmPItap        = 0x6649
-	sprmPShd80       = 0x442D
-	sprmPShd         = 0xC64D
-	sprmPBrcTop80    = 0x6424
-	sprmPBrcLeft80   = 0x6425
-	sprmPBrcBottom80 = 0x6426
-	sprmPBrcRight80  = 0x6427
+	sprmPJc           = 0x2461
+	sprmPJc80         = 0x2403
+	sprmPDxaLeft      = 0x845E
+	sprmPDxaLeft80    = 0x840F
+	sprmPDxaRight     = 0x845D
+	sprmPDxaRight80   = 0x840E
+	sprmPDxaLeft1     = 0x8460
+	sprmPDxaLeft1_80  = 0x8411
+	sprmPDyaBefore    = 0xA413
+	sprmPDyaAfter     = 0xA414
+	sprmPDyaLine      = 0x6412
+	sprmPKeep         = 0x2405
+	sprmPKeepFollow   = 0x2406
+	sprmPPageBreak    = 0x2407
+	sprmPOutLvl       = 0x2640
+	sprmPIlvl         = 0x260A
+	sprmPIlfo         = 0x460B
+	sprmPFInTable     = 0x2416
+	sprmPFTtp         = 0x2417
+	sprmPItap         = 0x6649
+	sprmPShd80        = 0x442D
+	sprmPShd          = 0xC64D
+	sprmPBrcTop80     = 0x6424
+	sprmPBrcLeft80    = 0x6425
+	sprmPBrcBottom80  = 0x6426
+	sprmPBrcRight80   = 0x6427
 	sprmPBrcBetween80 = 0x6428
-	sprmPBrcTop      = 0xC64E
-	sprmPBrcLeft     = 0xC64F
-	sprmPBrcBottom   = 0xC650
-	sprmPBrcRight    = 0xC651
-	sprmPBrcBetween  = 0xC652
+	sprmPBrcTop       = 0xC64E
+	sprmPBrcLeft      = 0xC64F
+	sprmPBrcBottom    = 0xC650
+	sprmPBrcRight     = 0xC651
+	sprmPBrcBetween   = 0xC652
 
 	// Table SPRMs
-	sprmTJc            = 0x5400
-	sprmTJc90          = 0x548A
-	sprmTCantSplit     = 0x3403
-	sprmTCantSplit90   = 0x3466
-	sprmTTableHeader   = 0x3404
+	sprmTJc             = 0x5400
+	sprmTJc90           = 0x548A
+	sprmTCantSplit      = 0x3403
+	sprmTCantSplit90    = 0x3466
+	sprmTTableHeader    = 0x3404
 	sprmTTableBorders80 = 0xD605
-	sprmTTableBorders  = 0xD613
-	sprmTDxaLeft       = 0x9601
-	sprmTDxaGapHalf    = 0x9602
-	sprmTRowHeight     = 0x9407
-	sprmTMerge         = 0x5624
-	sprmTVertMerge     = 0xD62B
-	sprmTVertAlign     = 0xD62C
-	sprmTCellWidth     = 0xD635
-	sprmTDefTableShd80 = 0xD609
-	sprmTDefTableShd   = 0xD612
-	sprmTDefTableShd2  = 0xD616
-	sprmTDefTableShd3  = 0xD60C
-	sprmTDefTableRaw   = 0xD670
-	sprmTDefTableRaw2  = 0xD671
-	sprmTDefTableRaw3  = 0xD672
-	sprmTSetShd        = 0xD62D
+	sprmTTableBorders   = 0xD613
+	sprmTDxaLeft        = 0x9601
+	sprmTDxaGapHalf     = 0x9602
+	sprmTRowHeight      = 0x9407
+	sprmTMerge          = 0x5624
+	sprmTVertMerge      = 0xD62B
+	sprmTVertAlign      = 0xD62C
+	sprmTCellWidth      = 0xD635
+	sprmTDefTableShd80  = 0xD609
+	sprmTDefTableShd    = 0xD612
+	sprmTDefTableShd2   = 0xD616
+	sprmTDefTableShd3   = 0xD60C
+	sprmTDefTableRaw    = 0xD670
+	sprmTDefTableRaw2   = 0xD671
+	sprmTDefTableRaw3   = 0xD672
+	sprmTSetShd         = 0xD62D
 )
 
 type sprmPrl struct {
@@ -1264,17 +1264,18 @@ func parseDocSTSH(doc *Document, table []byte, fc uint32, lcb uint32, fonts []st
 			if p%2 == 1 && p < len(std) {
 				p++
 			}
-			if stk == 1 {
+			switch stk {
+			case 1:
 				if u == 0 && len(upx) >= 2 {
 					papxGrpprl = upx[2:]
 				} else if u == 1 {
 					chpxGrpprl = upx
 				}
-			} else if stk == 2 {
+			case 2:
 				if u == 0 {
 					chpxGrpprl = upx
 				}
-			} else if stk == 3 {
+			case 3:
 				if u == 0 {
 					tapxGrpprl = upx
 				} else if u == 1 && len(upx) >= 2 {

@@ -1370,7 +1370,25 @@
       "reset_object_position": "إعادة تعيين الموضع"
     },
     "share_highlight_club": "Share with Book Club",
-    "club_shared_badge": "Book Club"
+    "club_shared_badge": "Book Club",
+    "zoom_in": "تكبير",
+    "zoom_out": "تصغير",
+    "word_outline": "المخطط التفصيلي",
+    "word_prev_section": "القسم السابق",
+    "word_next_section": "القسم التالي",
+    "word_section_of": "القسم {{current}} من {{total}}",
+    "word_view_paper": "عرض الصفحة",
+    "word_view_flow": "عرض متدفق",
+    "word_search_placeholder": "بحث في المستند...",
+    "word_search_prev": "النتيجة السابقة",
+    "word_search_next": "النتيجة التالية",
+    "word_zoom_fit": "ملاءمة الشاشة",
+    "word_notes": "الملاحظات",
+    "word_footnotes": "الحواشي السفلية",
+    "word_endnotes": "التعليقات الختامية",
+    "word_loading": "جارٍ تحميل مستند Word...",
+    "word_load_error": "تعذر عرض مستند Word هذا.",
+    "word_paper_ink": "تبديل سطوع الورقة"
   },
   "analytics": {
     "title": "تحليلات القراءة وإحصاءاتها",

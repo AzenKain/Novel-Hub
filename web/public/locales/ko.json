@@ -1370,7 +1370,25 @@
       "reset_object_position": "위치 재설정"
     },
     "share_highlight_club": "북클럽에 공유",
-    "club_shared_badge": "북클럽"
+    "club_shared_badge": "북클럽",
+    "zoom_in": "확대",
+    "zoom_out": "축소",
+    "word_outline": "개요",
+    "word_prev_section": "이전 섹션",
+    "word_next_section": "다음 섹션",
+    "word_section_of": "섹션 {{current}} / {{total}}",
+    "word_view_paper": "용지 보기",
+    "word_view_flow": "리플로우",
+    "word_search_placeholder": "문서 내 검색...",
+    "word_search_prev": "이전 일치",
+    "word_search_next": "다음 일치",
+    "word_zoom_fit": "화면에 맞춤",
+    "word_notes": "각주/미주",
+    "word_footnotes": "각주",
+    "word_endnotes": "미주",
+    "word_loading": "Word 문서를 불러오는 중...",
+    "word_load_error": "이 Word 문서를 표시할 수 없습니다.",
+    "word_paper_ink": "용지 밝기 전환"
   },
   "analytics": {
     "title": "독서 분석 및 통계",

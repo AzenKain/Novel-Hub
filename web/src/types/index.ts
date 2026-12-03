@@ -22,3 +22,5 @@ export * from "./pdf";
 export * from "./reader";
 export * from "./bookRequest";
 export * from "./readAlong";
+export * from "./word";
+

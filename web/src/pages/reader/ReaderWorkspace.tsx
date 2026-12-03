@@ -172,6 +172,7 @@ const ReaderWorkspaceInner = () => {
     isAudio,
     isPresentation,
     isSpreadsheet,
+    isWord,
     isCustomStage,
     rawFileUrl,
   } = formatFlags;
@@ -234,7 +235,7 @@ const ReaderWorkspaceInner = () => {
     ttsRate: reader.ttsRate,
     setTtsVoiceName: readerActions.setTtsVoiceName,
     setTtsRate: readerActions.setTtsRate,
-    canGoNext,
+    canGoNext: isCustomStage ? false : canGoNext,
     onAutoAdvanceChapter: () => handleNextRef.current(),
   });
 
@@ -369,6 +370,7 @@ const ReaderWorkspaceInner = () => {
     isVisualContent,
     isPresentation,
     isSpreadsheet,
+    isWord,
     comicPage: pagination.comicPage,
     setComicPage: pagination.setComicPage,
     contentRef,
@@ -498,6 +500,23 @@ const ReaderWorkspaceInner = () => {
     ],
   );
 
+  const handlePdfJumpHandled = useCallback(
+    () => session.setPdfJumpPage(null),
+    [session.setPdfJumpPage],
+  );
+  const handleDeckJumpHandled = useCallback(
+    () => session.setDeckJumpSlide(null),
+    [session.setDeckJumpSlide],
+  );
+  const handleGridJumpHandled = useCallback(
+    () => session.setGridJumpSheet(null),
+    [session.setGridJumpSheet],
+  );
+  const handleWordJumpHandled = useCallback(
+    () => session.setWordJumpSection(null),
+    [session.setWordJumpSection],
+  );
+
   const handleOpenQuoteCard = (text?: string, imageUrl?: string) => {
     setQuoteModalText(text || "");
     setQuoteModalImageUrl(imageUrl);
@@ -505,14 +524,26 @@ const ReaderWorkspaceInner = () => {
   };
 
   const handleSidebarSelectChapter = (chapter: Chapter) => {
-    if (isPresentation || isSpreadsheet) {
-      const prefix = isPresentation ? "slide:" : "sheet:";
-      const indexNum = chapter.content_path?.startsWith(prefix)
-        ? Number.parseInt(chapter.content_path.slice(6), 10) + 1
-        : chapter.chapter_index + 1;
-      if (Number.isFinite(indexNum) && indexNum >= 1) {
-        if (isPresentation) session.setDeckJumpSlide(indexNum);
-        else session.setGridJumpSheet(indexNum);
+    if (isPresentation || isSpreadsheet || isWord) {
+      if (isWord) {
+        const match = chapter.content_path?.match(
+          /^(?:docx|doc|odt|rtf)-section:(\d+)/i,
+        );
+        const indexNum = match
+          ? Number.parseInt(match[1], 10) + 1
+          : chapter.chapter_index + 1;
+        if (Number.isFinite(indexNum) && indexNum >= 1) {
+          session.setWordJumpSection(indexNum);
+        }
+      } else {
+        const prefix = isPresentation ? "slide:" : "sheet:";
+        const indexNum = chapter.content_path?.startsWith(prefix)
+          ? Number.parseInt(chapter.content_path.slice(6), 10) + 1
+          : chapter.chapter_index + 1;
+        if (Number.isFinite(indexNum) && indexNum >= 1) {
+          if (isPresentation) session.setDeckJumpSlide(indexNum);
+          else session.setGridJumpSheet(indexNum);
+        }
       }
       closeSidebarAndRestoreFocus();
       return;
@@ -720,6 +751,7 @@ const ReaderWorkspaceInner = () => {
           isPdf={isPdf}
           isPresentation={isPresentation}
           isSpreadsheet={isSpreadsheet}
+          isWord={isWord}
           isAudio={isAudio}
           settingsOpen={reader.settingsOpen}
           contentRef={contentRef}
@@ -747,7 +779,7 @@ const ReaderWorkspaceInner = () => {
           documentStageProps={{
             pdfInitialPage: session.pdfInitialPage,
             pdfJumpPage: session.pdfJumpPage,
-            onPdfJumpHandled: () => session.setPdfJumpPage(null),
+            onPdfJumpHandled: handlePdfJumpHandled,
             onPdfOutlinesLoaded: session.setPdfOutlines,
             onPdfPageChange: (page, total) => {
               session.setPdfCurrentPage(page);
@@ -773,12 +805,16 @@ const ReaderWorkspaceInner = () => {
               tts.speakFromRange(range, "fromRange", text),
             deckInitialSlide: session.deckInitialSlide,
             deckJumpSlide: session.deckJumpSlide,
-            onDeckJumpHandled: () => session.setDeckJumpSlide(null),
+            onDeckJumpHandled: handleDeckJumpHandled,
             onDeckSlideChange: sync.handleDeckSlideChange,
             gridInitialSheet: session.gridInitialSheet,
             gridJumpSheet: session.gridJumpSheet,
-            onGridJumpHandled: () => session.setGridJumpSheet(null),
+            onGridJumpHandled: handleGridJumpHandled,
             onGridSheetChange: sync.handleGridSheetChange,
+            wordInitialSection: session.wordInitialSection,
+            wordJumpSection: session.wordJumpSection,
+            onWordJumpHandled: handleWordJumpHandled,
+            onWordSectionChange: sync.handleWordSectionChange,
             onDocumentImageClick: handleDocumentImageClick,
             audiobookChapters: audiobookChapters ?? undefined,
             audioInitialTime,
@@ -890,7 +926,7 @@ const ReaderWorkspaceInner = () => {
           isAudioMode={isAudio}
           audioChapters={audiobookChapters ?? undefined}
           currentAudioTimeSec={lastAudioTimeRef.current || audioInitialTime}
-          hasSmilCapable={!isAudio && !isPdf && !isComicFormat && !isPresentation && !isSpreadsheet}
+          hasSmilCapable={!isAudio && !isPdf && !isComicFormat && !isPresentation && !isSpreadsheet && !isWord}
           htmlContent={reader.htmlContent}
           contentRef={contentRef}
           columnsRef={columnsRef}

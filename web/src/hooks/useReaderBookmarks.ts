@@ -25,6 +25,7 @@ export function useReaderBookmarks({
   isVisualContent,
   isPresentation,
   isSpreadsheet,
+  isWord,
   comicPage,
   setComicPage,
   contentRef,
@@ -151,7 +152,7 @@ export function useReaderBookmarks({
 
   const handleContentClickCapture = useCallback(
     (e: React.MouseEvent) => {
-      if (isComicFormat || isPresentation || isSpreadsheet) return;
+      if (isComicFormat || isPresentation || isSpreadsheet || isWord) return;
 
       const target = e.target as HTMLElement;
       if (target && target.tagName.toLowerCase() === "img") {
@@ -185,6 +186,7 @@ export function useReaderBookmarks({
       isComicFormat,
       isPresentation,
       isSpreadsheet,
+      isWord,
       currentChapter?.id,
       currentChapter?.title,
       activeImageTarget,

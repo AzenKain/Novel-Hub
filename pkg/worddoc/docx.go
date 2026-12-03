@@ -753,19 +753,29 @@ func parseDocxSectionsHF(pkg docxPackage, doc *Document, theme *docxTheme, docRe
 
 	var curHdr HeaderFooterSet
 	var curFtr HeaderFooterSet
+	var curPgNumStart *int
+	curTitlePg := false
 	hasHF := false
 	flushSection := func() {
-		if !hasHF {
-			return
+		doc.SectionLayouts = append(doc.SectionLayouts, SectionLayout{
+			Header:     curHdr,
+			Footer:     curFtr,
+			PgNumStart: curPgNumStart,
+			TitlePg:    curTitlePg,
+		})
+		if hasHF {
+			doc.Headers = append(doc.Headers, curHdr)
+			doc.Footers = append(doc.Footers, curFtr)
 		}
-		doc.Headers = append(doc.Headers, curHdr)
-		doc.Footers = append(doc.Footers, curFtr)
 		curHdr = HeaderFooterSet{}
 		curFtr = HeaderFooterSet{}
+		curPgNumStart = nil
+		curTitlePg = false
 		hasHF = false
 	}
 
 	inSectPr := false
+	pgW, pgH, marT, marR, marB, marL := 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
 	for {
 		tok, err := ctr.next()
 		if err != nil {
@@ -776,6 +786,45 @@ func parseDocxSectionsHF(pkg docxPackage, doc *Document, theme *docxTheme, docRe
 			switch t.Name.Local {
 			case "sectPr":
 				inSectPr = true
+				pgW, pgH, marT, marR, marB, marL = 0, 0, 0, 0, 0, 0
+				curPgNumStart = nil
+				curTitlePg = false
+			case "titlePg":
+				if inSectPr {
+					curTitlePg = true
+				}
+			case "pgNumType":
+				if inSectPr {
+					if v := attrVal(t.Attr, "start"); v != "" {
+						if n, convErr := strconv.Atoi(v); convErr == nil && n >= 0 {
+							curPgNumStart = intPtr(n)
+						}
+					}
+				}
+			case "pgSz":
+				if inSectPr {
+					if v, ok := twipsAttr(t.Attr, "w"); ok && v > 0 {
+						pgW = v
+					}
+					if v, ok := twipsAttr(t.Attr, "h"); ok && v > 0 {
+						pgH = v
+					}
+				}
+			case "pgMar":
+				if inSectPr {
+					if v, ok := twipsAttr(t.Attr, "top"); ok && v >= 0 {
+						marT = v
+					}
+					if v, ok := twipsAttr(t.Attr, "right"); ok && v >= 0 {
+						marR = v
+					}
+					if v, ok := twipsAttr(t.Attr, "bottom"); ok && v >= 0 {
+						marB = v
+					}
+					if v, ok := twipsAttr(t.Attr, "left"); ok && v >= 0 {
+						marL = v
+					}
+				}
 			case "headerReference":
 				if inSectPr {
 					typ := strings.ToLower(attrVal(t.Attr, "type"))
@@ -813,6 +862,18 @@ func parseDocxSectionsHF(pkg docxPackage, doc *Document, theme *docxTheme, docRe
 			}
 		case xml.EndElement:
 			if t.Name.Local == "sectPr" {
+				if pgW > 0 {
+					cw := pgW - marL - marR
+					if cw > 72 && doc.ContentWidthPt == 0 {
+						doc.PageWidthPt = pgW
+						doc.PageHeightPt = pgH
+						doc.MarginTopPt = marT
+						doc.MarginRightPt = marR
+						doc.MarginBottomPt = marB
+						doc.MarginLeftPt = marL
+						doc.ContentWidthPt = cw
+					}
+				}
 				inSectPr = false
 				flushSection()
 			}
@@ -843,6 +904,7 @@ func parseDocxStoryXMLWithPkg(doc *Document, data []byte, theme *docxTheme, rels
 				theme:         theme,
 				rels:          rels,
 				pkg:           pkg,
+				trackSect:     rootContainer == "body",
 				commentsEnded: make(map[string]bool),
 			}
 			return sp.readBlocks(rootContainer, 0), nil
@@ -856,6 +918,7 @@ type docxFieldFrame struct {
 	inInstr   bool
 	inResult  bool
 	hyperlink string
+	fieldType string
 	isTOC     bool
 }
 
@@ -867,6 +930,8 @@ type docxStoryParser struct {
 	rels          map[string]docxRel
 	pkg           docxPackage
 	inTOC         bool
+	wordSect      int
+	trackSect     bool
 	fields        []*docxFieldFrame
 	altChoice     int
 	storyDepth    int
@@ -928,13 +993,24 @@ func (sp *docxStoryParser) readBlocks(endLocal string, tableDepth int) []Block {
 						p.Bookmarks = append(pendingBookmarks, p.Bookmarks...)
 						pendingBookmarks = nil
 					}
-					blocks = append(blocks, NewParaBlock(p))
+					blk := NewParaBlock(p)
+					if sp.trackSect && tableDepth == 0 {
+						blk.WordSection = sp.wordSect
+						if p.WordSectionEnd {
+							sp.wordSect++
+						}
+					}
+					blocks = append(blocks, blk)
 				}
 			case "tbl":
 				if tableDepth < MaxTableDepth {
 					tbl := sp.readTable(tableDepth + 1)
 					if tbl != nil && len(tbl.Rows) > 0 {
-						blocks = append(blocks, NewTableBlock(tbl))
+						blk := NewTableBlock(tbl)
+						if sp.trackSect && tableDepth == 0 {
+							blk.WordSection = sp.wordSect
+						}
+						blocks = append(blocks, blk)
 					}
 				} else {
 					skipElementBounded(sp.dec, sp.ctr)
@@ -942,6 +1018,14 @@ func (sp *docxStoryParser) readBlocks(endLocal string, tableDepth int) []Block {
 			case "sdt":
 				// Structured Document Tag: inspect <w:sdtPr> for TOC gallery, then read <w:sdtContent>.
 				sdtBlocks := sp.readSDT(tableDepth)
+				if sp.trackSect && tableDepth == 0 {
+					for i := range sdtBlocks {
+						sdtBlocks[i].WordSection = sp.wordSect
+						if sdtBlocks[i].Paragraph != nil && sdtBlocks[i].Paragraph.WordSectionEnd {
+							sp.wordSect++
+						}
+					}
+				}
 				blocks = append(blocks, sdtBlocks...)
 			case "altChunk":
 				if rid := attrVal(t.Attr, "id"); rid != "" && sp.rels != nil && sp.pkg != nil {
@@ -1152,7 +1236,7 @@ func parseDocxAltChunkBlocks(data []byte) []Block {
 	return blocks
 }
 
-func (sp *docxStoryParser) currentFieldState() (inInstr bool, hyperlink string, inTOC bool) {
+func (sp *docxStoryParser) currentFieldState() (inInstr bool, hyperlink string, inTOC bool, fieldType string) {
 	if sp.inTOC {
 		inTOC = true
 	}
@@ -1163,11 +1247,30 @@ func (sp *docxStoryParser) currentFieldState() (inInstr bool, hyperlink string, 
 		if f.inInstr && !f.inResult {
 			inInstr = true
 		}
-		if f.inResult && f.hyperlink != "" {
-			hyperlink = f.hyperlink
+		if f.inResult {
+			if f.hyperlink != "" {
+				hyperlink = f.hyperlink
+			}
+			if f.fieldType != "" {
+				fieldType = f.fieldType
+			}
 		}
 	}
-	return inInstr, hyperlink, inTOC
+	return inInstr, hyperlink, inTOC, fieldType
+}
+
+func parseFieldKind(instr string) string {
+	fields := strings.Fields(instr)
+	if len(fields) == 0 {
+		return ""
+	}
+	switch strings.ToUpper(fields[0]) {
+	case "PAGE":
+		return "page"
+	case "NUMPAGES":
+		return "numpages"
+	}
+	return ""
 }
 
 func (sp *docxStoryParser) readParagraph() *Paragraph {
@@ -1183,7 +1286,7 @@ func (sp *docxStoryParser) readParagraph() *Paragraph {
 		if len(linkStack) > 0 {
 			return linkStack[len(linkStack)-1]
 		}
-		_, fLink, _ := sp.currentFieldState()
+		_, fLink, _, _ := sp.currentFieldState()
 		return fLink
 	}
 
@@ -1197,6 +1300,9 @@ func (sp *docxStoryParser) readParagraph() *Paragraph {
 			switch t.Name.Local {
 			case "pPr":
 				parseDocxPPrInto(sp.dec, sp.theme, &p.Props)
+				if p.Props.HasSectPr {
+					p.WordSectionEnd = true
+				}
 			case "del", "moveFrom", "delText", "sdtPr", "sdtEndPr", "pPrChange", "rPrChange", "permStart", "permEnd", "proofErr":
 				skipElement(sp.dec)
 			case "bookmarkStart":
@@ -1245,7 +1351,12 @@ func (sp *docxStoryParser) readParagraph() *Paragraph {
 			case "fldSimple":
 				instr := attrVal(t.Attr, "instr")
 				href := parseFieldHyperlinkTarget(instr)
-				if href != "" {
+				fk := parseFieldKind(instr)
+				if fk != "" && len(sp.fields) < MaxFieldDepth {
+					sp.fields = append(sp.fields, &docxFieldFrame{inResult: true, fieldType: fk, hyperlink: href})
+					sp.readSimpleFieldRuns(p, &linkStack, t.Name.Local)
+					sp.fields = sp.fields[:len(sp.fields)-1]
+				} else if href != "" {
 					linkStack = append(linkStack, href)
 					sp.readSimpleFieldRuns(p, &linkStack, t.Name.Local)
 					linkStack = linkStack[:len(linkStack)-1]
@@ -1254,7 +1365,7 @@ func (sp *docxStoryParser) readParagraph() *Paragraph {
 				}
 			case "r":
 				runs := sp.readRun(currentLink())
-				_, _, fTOC := sp.currentFieldState()
+				_, _, fTOC, _ := sp.currentFieldState()
 				if fTOC {
 					p.InTOC = true
 				}
@@ -1280,7 +1391,7 @@ func (sp *docxStoryParser) readParagraph() *Paragraph {
 					linkStack = linkStack[:len(linkStack)-1]
 				}
 			case "p":
-				_, _, fTOC := sp.currentFieldState()
+				_, _, fTOC, _ := sp.currentFieldState()
 				if fTOC {
 					p.InTOC = true
 				}
@@ -1335,12 +1446,13 @@ func (sp *docxStoryParser) readRun(inheritedLink string) []Run {
 		if curText.Len() == 0 {
 			return
 		}
-		inInstr, _, _ := sp.currentFieldState()
+		inInstr, _, _, fieldType := sp.currentFieldState()
 		if !inInstr {
 			runs = append(runs, Run{
 				Props:     rPr,
 				Text:      curText.String(),
 				Hyperlink: inheritedLink,
+				FieldType: fieldType,
 			})
 		}
 		curText.Reset()
@@ -1387,6 +1499,7 @@ func (sp *docxStoryParser) readRun(inheritedLink string) []Run {
 						top.inResult = true
 						instr := top.instr.String()
 						top.hyperlink = parseFieldHyperlinkTarget(instr)
+						top.fieldType = parseFieldKind(instr)
 						if isTOCFieldInstr(instr) {
 							top.isTOC = true
 						}
@@ -1406,13 +1519,13 @@ func (sp *docxStoryParser) readRun(inheritedLink string) []Run {
 				skipElement(sp.dec)
 			case "tab", "ptab":
 				flushText()
-				inInstr, _, _ := sp.currentFieldState()
+				inInstr, _, _, _ := sp.currentFieldState()
 				if !inInstr {
 					runs = append(runs, Run{Props: rPr, IsTab: true, Hyperlink: inheritedLink})
 				}
 			case "br":
 				flushText()
-				inInstr, _, _ := sp.currentFieldState()
+				inInstr, _, _, _ := sp.currentFieldState()
 				if !inInstr {
 					if strings.EqualFold(attrVal(t.Attr, "type"), "page") {
 						runs = append(runs, Run{Props: rPr, IsPageBreak: true})
@@ -1425,7 +1538,7 @@ func (sp *docxStoryParser) readRun(inheritedLink string) []Run {
 				runs = append(runs, Run{Props: rPr, IsSoftPageBreak: true})
 			case "cr":
 				flushText()
-				inInstr, _, _ := sp.currentFieldState()
+				inInstr, _, _, _ := sp.currentFieldState()
 				if !inInstr {
 					runs = append(runs, Run{Props: rPr, IsLineBreak: true})
 				}
@@ -1540,6 +1653,8 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 	isLineGeom := false
 	isHR := false
 	var lineCX, lineCY int64 = 0, -1
+	inPosV := false
+	var posVOffsetPt float64
 
 	altChoiceSeen := false
 	txbxChoiceDone := false
@@ -1560,6 +1675,26 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 					skipElement(sp.dec)
 				} else {
 					altChoiceSeen = true
+				}
+			case "positionV":
+				inPosV = true
+			case "posOffset":
+				if inPosV {
+					var b strings.Builder
+					for {
+						ptok, perr := sp.nextToken()
+						if perr != nil {
+							break
+						}
+						if cd, ok := ptok.(xml.CharData); ok {
+							b.Write(cd)
+						} else if ee, ok := ptok.(xml.EndElement); ok && ee.Name.Local == "posOffset" {
+							break
+						}
+					}
+					if emu, ok := strconv.ParseInt(strings.TrimSpace(b.String()), 10, 64); ok == nil {
+						posVOffsetPt = float64(emu) / 12700.0
+					}
 				}
 			case "docPr":
 				if altText == "" {
@@ -1667,20 +1802,36 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 			}
 		case xml.EndElement:
 			if t.Name.Local == endLocal {
+				var imgW, imgH float64
+				if lineCX > 0 {
+					imgW = float64(lineCX) / 12700.0
+				}
+				if lineCY > 0 {
+					imgH = float64(lineCY) / 12700.0
+				}
 				for _, id := range rIDs {
 					if rel, ok := sp.rels[id]; ok && rel.Target != "" {
 						runs = append(runs, Run{
-							Props:     rPr,
-							ImagePath: rel.Target,
-							ImageAlt:  altText,
-							Hyperlink: inheritedLink,
+							Props:         rPr,
+							ImagePath:     rel.Target,
+							ImageAlt:      altText,
+							ImageWidthPt:  imgW,
+							ImageHeightPt: imgH,
+							Hyperlink:     inheritedLink,
 						})
 					}
 				}
 				if len(rIDs) == 0 && len(runs) == 0 && (isHR || (isLineGeom && lineCX > 0 && lineCY >= 0 && lineCY <= 25400)) {
-					runs = append(runs, Run{Props: rPr, IsRule: true})
+					runs = append(runs, Run{
+						Props:       rPr,
+						IsRule:      true,
+						RuleWidthPt: float64(lineCX) / 12700.0,
+						RuleBelow:   posVOffsetPt > 8.0,
+					})
 				}
 				return runs
+			} else if t.Name.Local == "positionV" {
+				inPosV = false
 			}
 		}
 	}

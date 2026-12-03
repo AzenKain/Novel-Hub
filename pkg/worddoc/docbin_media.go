@@ -85,9 +85,9 @@ func oaChildren(body []byte, budget *int) []oaRecord {
 }
 
 type oaShapeProps struct {
-	pib uint32
+	pib    uint32
 	hasPib bool
-	alt string
+	alt    string
 }
 
 type oaShape struct {
@@ -148,9 +148,10 @@ func parseOAContent(blob []byte) oaContent {
 			into = out.header
 		}
 		for _, rec := range oaChildren(dg.body, &budget) {
-			if rec.typ == oaRT_SPGRContainer {
+			switch rec.typ {
+			case oaRT_SPGRContainer:
 				collectOAShapesFromGroup(rec.body, 0, true, &budget, into)
-			} else if rec.typ == oaRT_SPContainer {
+			case oaRT_SPContainer:
 				sp := parseOAShape(rec.body, &budget)
 				if !sp.deleted() && sp.spid != 0 {
 					if _, exists := into[sp.spid]; !exists {
@@ -298,9 +299,10 @@ func wrapDIBAsBMP(dib []byte, limit int) ([]byte, bool) {
 	}
 	masks := 0
 	if header == 40 {
-		if compression == 3 {
+		switch compression {
+		case 3:
 			masks = 12
-		} else if compression == 6 {
+		case 6:
 			masks = 16
 		}
 	}
@@ -399,17 +401,17 @@ type docMediaKey struct {
 }
 
 type docMediaStore struct {
-	doc       *Document
-	streams   *docOLEStreams
-	bstore    [][]byte
-	byFC      map[uint32]string
-	byBSE     map[uint32]string
-	byDelay   map[docMediaKey]string
-	resolved  map[uint32]bool
-	bseTried  map[uint32]bool
-	limit     int
+	doc        *Document
+	streams    *docOLEStreams
+	bstore     [][]byte
+	byFC       map[uint32]string
+	byBSE      map[uint32]string
+	byDelay    map[docMediaKey]string
+	resolved   map[uint32]bool
+	bseTried   map[uint32]bool
+	limit      int
 	totalBytes int
-	counter   int
+	counter    int
 }
 
 func newDocMediaStore(doc *Document, streams *docOLEStreams, bstore [][]byte) *docMediaStore {

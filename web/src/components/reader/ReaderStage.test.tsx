@@ -24,6 +24,11 @@ vi.mock("./GridReader", () => ({
     <div data-testid="stub-grid">{`${props.title}@${props.initialSheet}`}</div>
   ),
 }));
+vi.mock("./WordReader", () => ({
+  WordReader: (props: { title: string; initialSection?: number }) => (
+    <div data-testid="stub-word">{`${props.title}@${props.initialSection}`}</div>
+  ),
+}));
 vi.mock("./AudioPlayer", () => ({
   AudioPlayer: (props: { title: string; initialTime?: number }) => (
     <div data-testid="stub-audio">{`${props.title}@${props.initialTime}`}</div>
@@ -109,6 +114,7 @@ function makeStageProps(
     isPdf: false,
     isPresentation: false,
     isSpreadsheet: false,
+    isWord: false,
     isAudio: false,
     settingsOpen: false,
     contentRef: { current: null },
@@ -151,6 +157,10 @@ function makeStageProps(
       gridJumpSheet: null,
       onGridJumpHandled: vi.fn(),
       onGridSheetChange: vi.fn(),
+      wordInitialSection: 3,
+      wordJumpSection: null,
+      onWordJumpHandled: vi.fn(),
+      onWordSectionChange: vi.fn(),
       onDocumentImageClick: vi.fn(),
       audioInitialTime: 15,
       audioSeekTime: null,
@@ -216,6 +226,18 @@ describe("ReaderStage format routing", () => {
     });
     expect(host.querySelector('[data-testid="stub-grid"]')?.textContent).toBe(
       "Modular Book@4",
+    );
+
+    // Word Document
+    await act(async () => {
+      root.render(
+        <ReaderStage
+          {...makeStageProps({ isCustomStage: true, isWord: true })}
+        />,
+      );
+    });
+    expect(host.querySelector('[data-testid="stub-word"]')?.textContent).toBe(
+      "Modular Book@3",
     );
 
     // Audio

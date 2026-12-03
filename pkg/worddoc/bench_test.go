@@ -19,8 +19,8 @@ func buildBenchRTF(paraCount int) []byte {
 func BenchmarkParseRTFAndRenderHTML(b *testing.B) {
 	raw := buildBenchRTF(200)
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	
+	for b.Loop() {
 		doc, err := ParseRTFBytes(raw)
 		if err != nil {
 			b.Fatalf("ParseRTFBytes: %v", err)

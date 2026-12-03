@@ -1,11 +1,13 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   buildDomTtsTextMap,
+  clearHighlight,
   extractRangeText,
   extractTextFromHtml,
   getCharacterOffsetOfRange,
   getTextNodeIndex,
   getVisibleTtsStartPoint,
+  highlightTextRangeFromNode,
   highlightTtsTextMapRange,
   resolveToTextNode,
   saveSelection,
@@ -489,5 +491,371 @@ describe("buildDomTtsTextMap and highlightTtsTextMapRange", () => {
       range: selRange,
     });
     expect(fromMap.text).toBe("Beta Gamma Delta");
+  });
+
+  it("extracts Word surfaces excluding headers/footers, supports viewport culling, and highlights words", () => {
+    withCssHighlights((store) => {
+      const root = render(`
+        <div data-tts-scroll-viewport="true">
+          <div data-word-page="1">
+            <header>Header Note</header>
+            <div data-word-tts-surface="true"><p>Trang bia dau tien</p></div>
+            <footer>1</footer>
+          </div>
+          <div data-word-page="2">
+            <header>Header Note</header>
+            <div data-word-tts-surface="true"><p>Chuong mot gioi thieu</p></div>
+            <footer>2</footer>
+          </div>
+          <div data-word-page="3">
+            <div data-word-tts-surface="true"><p>Noi dung tiep theo</p></div>
+          </div>
+        </div>
+      `);
+
+      const viewport = root.querySelector<HTMLElement>(
+        '[data-tts-scroll-viewport="true"]',
+      )!;
+      const surfaces = root.querySelectorAll<HTMLElement>(
+        '[data-word-tts-surface="true"]',
+      );
+
+      // Simulate scrolled viewport where page 1 is above viewport and page 2 is visible
+      vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({
+        top: 500,
+        bottom: 1200,
+        left: 0,
+        right: 800,
+        width: 800,
+        height: 700,
+        x: 0,
+        y: 500,
+        toJSON: () => ({}),
+      });
+      vi.spyOn(surfaces[0], "getBoundingClientRect").mockReturnValue({
+        top: 0,
+        bottom: 400,
+        left: 0,
+        right: 794,
+        width: 794,
+        height: 400,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      vi.spyOn(surfaces[1], "getBoundingClientRect").mockReturnValue({
+        top: 510,
+        bottom: 900,
+        left: 0,
+        right: 794,
+        width: 794,
+        height: 390,
+        x: 0,
+        y: 510,
+        toJSON: () => ({}),
+      });
+      vi.spyOn(surfaces[2], "getBoundingClientRect").mockReturnValue({
+        top: 920,
+        bottom: 1320,
+        left: 0,
+        right: 794,
+        width: 794,
+        height: 400,
+        x: 0,
+        y: 920,
+        toJSON: () => ({}),
+      });
+
+      const visibleMap = buildDomTtsTextMap(root, { mode: "visible" });
+      expect(visibleMap.text).toBe(
+        "Chuong mot gioi thieu\nNoi dung tiep theo",
+      );
+      expect(visibleMap.text).not.toContain("Header Note");
+      expect(visibleMap.text).not.toContain("Trang bia dau tien");
+
+      const wordIdx = visibleMap.text.indexOf("gioi");
+      highlightTtsTextMapRange(visibleMap, wordIdx, 4, root);
+      expect(store.get("tts-active-word")?.ranges[0].toString()).toBe("gioi");
+
+      const selRange = document.createRange();
+      const ch1Text = surfaces[1].querySelector("p")!.firstChild!;
+      selRange.setStart(ch1Text, 11); // "gioi thieu"
+      selRange.setEnd(ch1Text, 21);
+      const fromMap = buildDomTtsTextMap(root, {
+        mode: "fromRange",
+        range: selRange,
+      });
+      expect(fromMap.text).toBe("gioi thieu\nNoi dung tiep theo");
+    });
+  });
+
+  it("uses outer word-page host rect for culling when inner content-visibility surface reports zero rect", () => {
+    const root = render(`
+      <div data-tts-scroll-viewport="true">
+        <div data-word-page="1">
+          <div data-word-tts-surface="true"><p>Trang so 1</p></div>
+        </div>
+        <div data-word-page="2">
+          <div data-word-tts-surface="true"><p>Trang so 2</p></div>
+        </div>
+        <div data-word-page="3">
+          <div data-word-tts-surface="true"><p>Trang so 3</p></div>
+        </div>
+      </div>
+    `);
+
+    const viewport = root.querySelector<HTMLElement>(
+      '[data-tts-scroll-viewport="true"]',
+    )!;
+    const pages = root.querySelectorAll<HTMLElement>("[data-word-page]");
+    const surfaces = root.querySelectorAll<HTMLElement>(
+      '[data-word-tts-surface="true"]',
+    );
+
+    vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      bottom: 700,
+      left: 0,
+      right: 800,
+      width: 800,
+      height: 700,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Inner surfaces skipped by content-visibility report 0x0, while outer [data-word-page] hosts retain geometry
+    surfaces.forEach((s) => {
+      vi.spyOn(s, "getBoundingClientRect").mockReturnValue({
+        top: 0,
+        bottom: 0,
+        left: 0,
+        right: 0,
+        width: 0,
+        height: 0,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+    });
+    vi.spyOn(pages[0], "getBoundingClientRect").mockReturnValue({
+      top: -1800,
+      bottom: -900,
+      left: 0,
+      right: 794,
+      width: 794,
+      height: 900,
+      x: 0,
+      y: -1800,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(pages[1], "getBoundingClientRect").mockReturnValue({
+      top: -850,
+      bottom: -20,
+      left: 0,
+      right: 794,
+      width: 794,
+      height: 830,
+      x: 0,
+      y: -850,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(pages[2], "getBoundingClientRect").mockReturnValue({
+      top: 40,
+      bottom: 840,
+      left: 0,
+      right: 794,
+      width: 794,
+      height: 800,
+      x: 0,
+      y: 40,
+      toJSON: () => ({}),
+    });
+
+    const visibleMap = buildDomTtsTextMap(root, { mode: "visible" });
+    expect(visibleMap.text).toBe("Trang so 3");
+  });
+
+  it("uses instant scroll on far off-screen jumps and throttles consecutive smooth scrolls in highlightTtsTextMapRange", () => {
+    withCssHighlights(() => {
+      clearHighlight();
+      const origRaf = window.requestAnimationFrame;
+      window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+        cb(0);
+        return 0;
+      }) as typeof window.requestAnimationFrame;
+
+      const root = render(`
+        <div data-tts-scroll-viewport="true">
+          <div data-word-page="1">
+            <div data-word-tts-surface="true"><p>Chuong mot noi dung</p></div>
+          </div>
+        </div>
+      `);
+      const viewport = root.querySelector<HTMLElement>(
+        '[data-tts-scroll-viewport="true"]',
+      )!;
+      Object.defineProperty(viewport, "scrollHeight", {
+        configurable: true,
+        value: 8000,
+      });
+      Object.defineProperty(viewport, "clientHeight", {
+        configurable: true,
+        value: 600,
+      });
+      Object.defineProperty(viewport, "scrollTop", {
+        configurable: true,
+        value: 4000,
+      });
+      const scrollToSpy = vi.fn();
+      viewport.scrollTo = scrollToSpy;
+
+      vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue({
+        top: 0,
+        bottom: 600,
+        left: 0,
+        right: 800,
+        width: 800,
+        height: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      const map = buildDomTtsTextMap(root, { mode: "visible" });
+      let nowMs = 1000;
+      const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+      let rectTop = -2500; // Far jump > 1.25 * 600 above viewport
+      const origGetBoundingClientRect = Range.prototype.getBoundingClientRect;
+      Range.prototype.getBoundingClientRect = () =>
+        ({
+          top: rectTop,
+          bottom: rectTop + 20,
+          left: 10,
+          right: 60,
+          width: 50,
+          height: 20,
+          x: 10,
+          y: rectTop,
+          toJSON: () => ({}),
+        }) as DOMRect;
+
+      try {
+        highlightTtsTextMapRange(map, 0, 6, root);
+        expect(scrollToSpy).toHaveBeenCalledTimes(1);
+        expect(scrollToSpy).toHaveBeenLastCalledWith(
+          expect.objectContaining({ behavior: "auto" }),
+        );
+
+        // Nearby off-screen boundary within 350ms cooldown is skipped so scroll isn't interrupted
+        rectTop = 700;
+        nowMs = 1120;
+        highlightTtsTextMapRange(map, 7, 3, root);
+        expect(scrollToSpy).toHaveBeenCalledTimes(1);
+
+        // After 350ms cooldown, nearby scroll uses smooth behavior
+        nowMs = 1500;
+        highlightTtsTextMapRange(map, 11, 3, root);
+        expect(scrollToSpy).toHaveBeenCalledTimes(2);
+        expect(scrollToSpy).toHaveBeenLastCalledWith(
+          expect.objectContaining({ behavior: "smooth" }),
+        );
+      } finally {
+        clearHighlight();
+        Range.prototype.getBoundingClientRect = origGetBoundingClientRect;
+        nowSpy.mockRestore();
+        window.requestAnimationFrame = origRaf;
+      }
+    });
+  });
+
+  it("uses instant scroll on far jumps and throttles nearby smooth scrolls in highlightTextRangeFromNode", () => {
+    withCssHighlights(() => {
+      clearHighlight();
+      const origRaf = window.requestAnimationFrame;
+      window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+        cb(0);
+        return 0;
+      }) as typeof window.requestAnimationFrame;
+
+      const wrapper = render(`
+        <div class="overflow-y-auto">
+          <div class="reader-prose"><p>Doan van dai trong EPUB va TXT</p></div>
+        </div>
+      `);
+      const scrollable = wrapper.querySelector<HTMLElement>(".overflow-y-auto")!;
+      const container = wrapper.querySelector<HTMLElement>(".reader-prose")!;
+
+      Object.defineProperty(scrollable, "scrollHeight", {
+        configurable: true,
+        value: 6000,
+      });
+      Object.defineProperty(scrollable, "clientHeight", {
+        configurable: true,
+        value: 500,
+      });
+      Object.defineProperty(scrollable, "scrollTop", {
+        configurable: true,
+        value: 3000,
+      });
+      const scrollToSpy = vi.fn();
+      scrollable.scrollTo = scrollToSpy;
+
+      vi.spyOn(scrollable, "getBoundingClientRect").mockReturnValue({
+        top: 0,
+        bottom: 500,
+        left: 0,
+        right: 700,
+        width: 700,
+        height: 500,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+
+      let nowMs = 2000;
+      const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+      let rectTop = -1500; // Far jump > 1.25 * 500
+      const origGetClientRects = Range.prototype.getClientRects;
+      Range.prototype.getClientRects = () => {
+        const item = {
+          top: rectTop,
+          bottom: rectTop + 20,
+          left: 10,
+          right: 60,
+          width: 50,
+          height: 20,
+          x: 10,
+          y: rectTop,
+          toJSON: () => ({}),
+        } as DOMRect;
+        return [item] as unknown as DOMRectList;
+      };
+
+      try {
+        highlightTextRangeFromNode(container, null, 0, 4);
+        expect(scrollToSpy).toHaveBeenCalledTimes(1);
+        expect(scrollToSpy).toHaveBeenLastCalledWith(
+          expect.objectContaining({ behavior: "auto" }),
+        );
+
+        rectTop = 580; // nearby outside bottom
+        nowMs = 2100;
+        highlightTextRangeFromNode(container, null, 5, 3);
+        expect(scrollToSpy).toHaveBeenCalledTimes(1);
+
+        nowMs = 2450;
+        highlightTextRangeFromNode(container, null, 9, 3);
+        expect(scrollToSpy).toHaveBeenCalledTimes(2);
+        expect(scrollToSpy).toHaveBeenLastCalledWith(
+          expect.objectContaining({ behavior: "smooth" }),
+        );
+      } finally {
+        clearHighlight();
+        Range.prototype.getClientRects = origGetClientRects;
+        nowSpy.mockRestore();
+        window.requestAnimationFrame = origRaf;
+      }
+    });
   });
 });

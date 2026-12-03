@@ -602,6 +602,7 @@ export const DeckReader: React.FC<DeckReaderProps> = ({
               );
             }
           }}
+          data-tts-scroll-viewport="true"
           className="flex-1 min-h-0 overflow-auto relative flex flex-col"
           onTouchStart={(e) => {
             if (viewMode !== "single" && !isFullscreen) return;

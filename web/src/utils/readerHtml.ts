@@ -223,6 +223,8 @@ const PRESENTATION_EXT_RE =
   /^(pptx|pptm|potx|potm|ppsx|ppsm|ppt|pot|pps|odp|otp|fodp)$/i;
 const SPREADSHEET_EXT_RE =
   /^(xlsx|xlsm|xltx|xltm|xlsb|xls|xlt|ods|ots|fods|csv|tsv|tab|slk|sylk)$/i;
+const WORD_EXT_RE =
+  /^(docx|docm|dotx|dotm|doc|dot|odt|ott|fodt|rtf|wordml|flatopc)$/i;
 
 /**
  * Matches a reader format against either `book_file.format` or an archive-wrapped
@@ -261,3 +263,10 @@ export const isSpreadsheetReaderTarget = (
   fileFormat?: string | null,
   chapterContentPath?: string | null,
 ) => matchesReaderFormat(SPREADSHEET_EXT_RE, fileFormat, chapterContentPath);
+
+export const isWordReaderTarget = (
+  fileFormat?: string | null,
+  chapterContentPath?: string | null,
+) =>
+  matchesReaderFormat(WORD_EXT_RE, fileFormat, chapterContentPath) ||
+  /^(docx|doc|odt|rtf)-section:\d+/i.test((chapterContentPath || "").trim());

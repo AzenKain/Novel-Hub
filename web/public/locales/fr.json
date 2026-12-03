@@ -1370,7 +1370,25 @@
       "reset_object_position": "Réinitialiser la position"
     },
     "share_highlight_club": "Share with Book Club",
-    "club_shared_badge": "Book Club"
+    "club_shared_badge": "Book Club",
+    "zoom_in": "Zoom avant",
+    "zoom_out": "Zoom arrière",
+    "word_outline": "Plan",
+    "word_prev_section": "Section précédente",
+    "word_next_section": "Section suivante",
+    "word_section_of": "Section {{current}} sur {{total}}",
+    "word_view_paper": "Page",
+    "word_view_flow": "Continu",
+    "word_search_placeholder": "Rechercher...",
+    "word_search_prev": "Résultat précédent",
+    "word_search_next": "Résultat suivant",
+    "word_zoom_fit": "Ajuster à l'écran",
+    "word_notes": "Notes",
+    "word_footnotes": "Notes de bas de page",
+    "word_endnotes": "Notes de fin",
+    "word_loading": "Chargement du document Word...",
+    "word_load_error": "Impossible d'afficher ce document Word.",
+    "word_paper_ink": "Changer la luminosité du papier"
   },
   "analytics": {
     "title": "Analyses et statistiques de lecture",

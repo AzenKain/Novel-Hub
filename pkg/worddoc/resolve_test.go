@@ -265,3 +265,155 @@ func TestHTMLSanitizationAndXSSPrevention(t *testing.T) {
 		t.Fatalf("expected safe hyperlink preserved, got: %s", html)
 	}
 }
+
+func TestWordLayoutFidelityRulesTabsHeadingsAndLargeIndents(t *testing.T) {
+	// 1. Anchored horizontal rule in centered paragraph must never sit inside <p> (which auto-closes <p> in HTML5).
+	docxBytes := buildTestZIP(map[string]string{
+		"word/document.xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+  <w:body>
+    <w:p>
+      <w:pPr><w:jc w:val="center"/></w:pPr>
+      <w:r>
+        <w:drawing>
+          <wp:anchor><wp:positionV relativeFrom="paragraph"><wp:posOffset>209550</wp:posOffset></wp:positionV><wp:extent cx="1763395" cy="0"/><a:graphic><a:graphicData><wps:wsp><wps:spPr><a:prstGeom prst="line"/></wps:spPr></wps:wsp></a:graphicData></a:graphic></wp:anchor>
+        </w:drawing>
+      </w:r>
+      <w:r><w:t>TRƯỜNG ĐẠI HỌC THĂNG LONG</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr>
+        <w:tabs><w:tab w:val="left" w:pos="1276"/><w:tab w:val="left" w:pos="5103"/></w:tabs>
+      </w:pPr>
+      <w:r><w:tab/><w:t>GIẢNG VIÊN HƯỚNG DẪN: </w:t></w:r>
+      <w:r><w:tab/><w:t>ThS. NGÔ MẠNH CƯỜNG</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:ind w:left="7200"/><w:jc w:val="left"/></w:pPr>
+      <w:r><w:t>SINH VIÊN</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="u1"/></w:pPr>
+      <w:r><w:t>GIỚI THIỆU</w:t></w:r>
+    </w:p>
+    <w:sectPr><w:pgSz w:w="11907" w:h="16840"/><w:pgMar w:left="1701" w:right="851"/></w:sectPr>
+  </w:body>
+</w:document>`,
+		"word/styles.xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="u1">
+    <w:name w:val="heading 1"/>
+    <w:pPr><w:numPr><w:numId w:val="2"/></w:numPr><w:ind w:left="1699" w:hanging="1699"/><w:outlineLvl w:val="0"/></w:pPr>
+  </w:style>
+</w:styles>`,
+		"word/numbering.xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="2">
+    <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="u1"/><w:lvlText w:val="CHƯƠNG %1."/><w:pPr><w:ind w:left="3051" w:hanging="1701"/></w:pPr></w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+</w:numbering>`,
+	})
+
+	doc, err := ParseDOCXBytes(docxBytes)
+	if err != nil {
+		t.Fatalf("ParseDOCXBytes: %v", err)
+	}
+	rendered := doc.RenderHTML(RenderOptions{})
+
+	if !strings.Contains(rendered, `<p align="center">TRƯỜNG ĐẠI HỌC THĂNG LONG</p><hr `) {
+		t.Fatalf("expected <hr> placed cleanly after centered paragraph instead of inside <p>: %s", rendered)
+	}
+	if !strings.Contains(rendered, `worddoc-tab-row`) || !strings.Contains(rendered, `worddoc-tab-cell`) {
+		t.Fatalf("expected tabbed line to render with aligned tab columns: %s", rendered)
+	}
+	if strings.Contains(rendered, `margin-left: 12.00em`) || !strings.Contains(rendered, `margin-left: 72.00%`) {
+		t.Fatalf("expected large 7200-twip signature indent to scale proportionally instead of clamping at 12em: %s", rendered)
+	}
+	if !strings.Contains(rendered, `<h1>CHƯƠNG 1. GIỚI THIỆU</h1>`) {
+		t.Fatalf("expected styled heading with equal left==hanging to render flush left without margin-left: %s", rendered)
+	}
+}
+
+func TestWordOOXMLFontSlotIsolation(t *testing.T) {
+	docxBytes := buildTestZIP(map[string]string{
+		"[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  <Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>
+</Types>`,
+		"_rels/.rels": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`,
+		"word/_rels/document.xml.rels": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>
+</Relationships>`,
+		"word/theme/theme1.xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">
+  <a:themeElements>
+    <a:fontScheme name="Office">
+      <a:majorFont><a:latin typeface="Calibri Light"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>
+      <a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>
+    </a:fontScheme>
+  </a:themeElements>
+</a:theme>`,
+		"word/styles.xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Binhthng">
+    <w:name w:val="Normal"/>
+    <w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="26"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:customStyle="1" w:styleId="DoanVB">
+    <w:name w:val="DoanVB"/>
+    <w:basedOn w:val="Binhthng"/>
+    <w:rPr><w:rFonts w:cs="Arial"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="u1">
+    <w:name w:val="heading 1"/>
+    <w:basedOn w:val="Binhthng"/>
+    <w:rPr><w:rFonts w:eastAsiaTheme="majorEastAsia" w:cstheme="majorBidi"/><w:b/></w:rPr>
+  </w:style>
+</w:styles>`,
+		"word/document.xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="u1"/></w:pPr><w:r><w:t>CHƯƠNG 1. GIỚI THIỆU</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="DoanVB"/></w:pPr><w:r><w:t>Đoạn văn tiếng Việt chuẩn.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="DoanVB"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>مرحبا</w:t></w:r></w:p>
+  </w:body>
+</w:document>`,
+	})
+
+	doc, err := ParseDOCXBytes(docxBytes)
+	if err != nil {
+		t.Fatalf("ParseDOCXBytes: %v", err)
+	}
+	dto := doc.ToRenderDTO("/api/v1/reader/b1/asset", "f1")
+	if dto.Page.BodyFamily != "'Times New Roman', serif" {
+		t.Fatalf("BodyFamily = %q, want %q", dto.Page.BodyFamily, "'Times New Roman', serif")
+	}
+	for _, s := range dto.Sections {
+		for _, blk := range s.Blocks {
+			if blk.Paragraph == nil {
+				continue
+			}
+			for _, r := range blk.Paragraph.Runs {
+				if strings.Contains(r.Text, "CHƯƠNG 1") || strings.Contains(r.Text, "Đoạn văn") {
+					if r.FontFamily != "" {
+						t.Fatalf("Latin/Vietnamese run %q got FontFamily=%q, want inherit Times New Roman", r.Text, r.FontFamily)
+					}
+				}
+				if strings.Contains(r.Text, "مرحبا") && r.FontFamily != "'Arial', sans-serif" {
+					t.Fatalf("RTL complex-script run %q got FontFamily=%q, want 'Arial', sans-serif", r.Text, r.FontFamily)
+				}
+			}
+		}
+	}
+}

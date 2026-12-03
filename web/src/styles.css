@@ -1189,9 +1189,9 @@ body:has(.drawer-toggle:checked) .tooltip > .tooltip-content {
 
 /* Headings in multi-column layout */
 .reader-mode-single
-  :is(h1, h2, h3, h4, h5, h6, .chapter-title, .title-top, p.title),
+  :is(h1, h2, h3, h4, h5, h6, .chapter-title, .title-top, p.title):not(.worddoc-content *),
 .reader-mode-double
-  :is(h1, h2, h3, h4, h5, h6, .chapter-title, .title-top, p.title) {
+  :is(h1, h2, h3, h4, h5, h6, .chapter-title, .title-top, p.title):not(.worddoc-content *) {
   text-align: center !important;
   font-weight: 700 !important;
   break-after: avoid !important;
@@ -1760,8 +1760,23 @@ body:has(.drawer-toggle:checked) .tooltip > .tooltip-content {
 }
 .reader-content .worddoc-content hr {
   border: 0;
-  border-top: 1px solid color-mix(in oklab, currentColor 20%, transparent);
-  margin: 1.2em 0;
+  border-top: 1px solid color-mix(in oklab, currentColor 45%, transparent);
+  margin: 0.75em auto;
+}
+.reader-content .worddoc-content .worddoc-tab-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  width: 100%;
+}
+.reader-content .worddoc-content .worddoc-tab-cell {
+  box-sizing: border-box;
+  min-width: 0;
+}
+@media (max-width: 480px) {
+  .reader-content .worddoc-content .worddoc-tab-cell {
+    flex: 1 1 42% !important;
+  }
 }
 
 .reader-content [hidden],

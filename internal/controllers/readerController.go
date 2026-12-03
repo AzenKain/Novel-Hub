@@ -134,6 +134,32 @@ func (h *ReaderController) GetDeck(c fiber.Ctx) error {
 	return c.JSON(response.CommonResponse{Status: true, Data: deck})
 }
 
+func (h *ReaderController) GetWord(c fiber.Ctx) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	bookID := c.Params("id")
+	book, err := h.bookService.GetBook(ctx, bookID)
+	if err != nil {
+		return apperrors.HandleError(c, err)
+	}
+	if !h.bookService.CanReadBook(ctx, book, getOptionalClaims(c)) {
+		return c.Status(fiber.StatusForbidden).JSON(response.CommonResponse{Status: false, Message: "You do not have access to this book"})
+	}
+
+	fileDto := &request.BookFileQueryDto{}
+	if err := validator.ValidateQueryDto(c, fileDto); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(response.CommonResponse{Status: false, Errors: err})
+	}
+	wordDoc, err := h.bookService.GetWordDocument(ctx, bookID, fileDto.FileID)
+	if err != nil {
+		return apperrors.HandleError(c, err)
+	}
+
+	c.Set(fiber.HeaderCacheControl, "private, no-cache")
+	return c.JSON(response.CommonResponse{Status: true, Data: wordDoc})
+}
+
 func (h *ReaderController) GetGrid(c fiber.Ctx) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

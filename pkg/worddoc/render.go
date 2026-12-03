@@ -5,6 +5,7 @@ import (
 	"html"
 	"math"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -355,36 +356,42 @@ type listFrame struct {
 }
 
 type renderContext struct {
-	doc          *Document
-	cache        *styleCache
-	opts         RenderOptions
-	bodySizePt   float64
-	bodyFamily   string
-	tracker      *listTracker
-	footnoteRefs []string
-	endnoteRefs  []string
-	commentRefs  []string
-	seenFN       map[string]bool
-	seenEN       map[string]bool
-	seenCM       map[string]bool
-	seenTB       map[string]bool
-	seenIDs      map[string]bool
+	doc            *Document
+	cache          *styleCache
+	opts           RenderOptions
+	bodySizePt     float64
+	contentWidthPt float64
+	bodyFamily     string
+	tracker        *listTracker
+	footnoteRefs   []string
+	endnoteRefs    []string
+	commentRefs    []string
+	seenFN         map[string]bool
+	seenEN         map[string]bool
+	seenCM         map[string]bool
+	seenTB         map[string]bool
+	seenIDs        map[string]bool
 }
 
 func renderResolvedBlocksHTML(doc *Document, blocks []resolvedBlock, opts RenderOptions) string {
 	cache := newStyleCache(doc)
+	contentW := 468.0
+	if doc != nil && doc.ContentWidthPt > 72 {
+		contentW = doc.ContentWidthPt
+	}
 	rc := &renderContext{
-		doc:        doc,
-		cache:      cache,
-		opts:       opts,
-		bodySizePt: cache.bodySizePt,
-		bodyFamily: EffectiveBodyFontFamily(doc),
-		tracker:    newListTracker(doc),
-		seenFN:     make(map[string]bool),
-		seenEN:     make(map[string]bool),
-		seenCM:     make(map[string]bool),
-		seenTB:     make(map[string]bool),
-		seenIDs:    make(map[string]bool),
+		doc:            doc,
+		cache:          cache,
+		opts:           opts,
+		bodySizePt:     cache.bodySizePt,
+		contentWidthPt: contentW,
+		bodyFamily:     EffectiveBodyFontFamily(doc),
+		tracker:        newListTracker(doc),
+		seenFN:         make(map[string]bool),
+		seenEN:         make(map[string]bool),
+		seenCM:         make(map[string]bool),
+		seenTB:         make(map[string]bool),
+		seenIDs:        make(map[string]bool),
 	}
 
 	var out strings.Builder
@@ -452,7 +459,8 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 		p := rb.block.Paragraph
 		rp := rb.para
 
-		innerHTML := rc.renderRunsHTML(p, rp)
+		rendered := rc.renderParagraphRuns(p, rp, inTableCell)
+		innerHTML := rendered.innerHTML
 		hasPageBreak := p.PageBreakBefore || rp.Para.PageBreakBefore.IsTrue()
 		if !hasPageBreak {
 			for _, r := range p.Runs {
@@ -518,7 +526,7 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 			customMarker := rp.ListMarker != "" && strings.Count(trimmedMarker, ".") >= 1 && (rp.ListFormat == "decimal" || strings.Contains(trimmedMarker, "-")) && rp.ListLevel > 0
 			out.WriteString(`<li`)
 			rc.writeParaBookmarksAttr(out, p)
-			rc.writeParaAttrs(out, rp, true, inTableCell, customMarker)
+			rc.writeParaAttrs(out, rp, true, inTableCell, customMarker, 0)
 			out.WriteByte('>')
 			rc.writeExtraBookmarkAnchors(out, p)
 			if customMarker {
@@ -533,18 +541,25 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 
 		closeAllLists()
 
-		if hasPageBreak && strings.TrimSpace(innerHTML) == "" {
+		if hasPageBreak && strings.TrimSpace(innerHTML) == "" && rendered.preRules == "" && rendered.postRules == "" {
 			continue
 		}
 
 		if rp.Para.MarkHidden.IsTrue() && strings.TrimSpace(innerHTML) == "" {
 			continue
 		}
-		if strings.TrimSpace(innerHTML) == "" && rp.Para.ShadingHex == "" {
+		if strings.TrimSpace(innerHTML) == "" && rendered.preRules == "" && rendered.postRules == "" && rp.Para.ShadingHex == "" {
+			continue
+		}
+
+		if strings.TrimSpace(innerHTML) == "" && (rendered.preRules != "" || rendered.postRules != "") {
+			out.WriteString(rendered.preRules)
+			out.WriteString(rendered.postRules)
 			continue
 		}
 
 		if rp.HeadingLevel > 0 {
+			out.WriteString(rendered.preRules)
 			tag := fmt.Sprintf("h%d", rp.HeadingLevel)
 			out.WriteByte('<')
 			out.WriteString(tag)
@@ -552,7 +567,7 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 			if rp.IsTitle {
 				out.WriteString(` class="worddoc-title"`)
 			}
-			rc.writeParaAttrs(out, rp, false, inTableCell, false)
+			rc.writeParaAttrs(out, rp, false, inTableCell, false, rendered.tabLeadPt)
 			out.WriteByte('>')
 			rc.writeExtraBookmarkAnchors(out, p)
 			if rp.ListMarker != "" && rp.ListFormat != "bullet" && rp.ListFormat != "none" {
@@ -563,9 +578,11 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 			out.WriteString("</")
 			out.WriteString(tag)
 			out.WriteString(">")
+			out.WriteString(rendered.postRules)
 			continue
 		}
 
+		out.WriteString(rendered.preRules)
 		tag := "p"
 		classAttr := ""
 		onlyLeftBorder := rp.Para.HasLeftBorder && (rp.Para.Borders == nil || (rp.Para.Borders.Top == nil && rp.Para.Borders.Right == nil && rp.Para.Borders.Bottom == nil))
@@ -593,13 +610,14 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 			out.WriteString(classAttr)
 			out.WriteString(`"`)
 		}
-		rc.writeParaAttrs(out, rp, false, inTableCell, false)
+		rc.writeParaAttrs(out, rp, false, inTableCell, false, rendered.tabLeadPt)
 		out.WriteByte('>')
 		rc.writeExtraBookmarkAnchors(out, p)
 		out.WriteString(innerHTML)
 		out.WriteString("</")
 		out.WriteString(tag)
 		out.WriteString(">")
+		out.WriteString(rendered.postRules)
 	}
 
 	closeAllLists()
@@ -634,7 +652,35 @@ func listTagAttrs(doc *Document, numID int, lvlIdx int, listFormat string) (tag 
 	}
 }
 
-func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagraph, isListItem bool, inTableCell bool, customListMarker bool) {
+func resolveEffectiveLeftAndFirstPt(rp ResolvedParagraph) (leftPt, firstPt float64) {
+	if rp.Para.IndentLeftPt != nil && *rp.Para.IndentLeftPt > 1.0 {
+		leftPt = *rp.Para.IndentLeftPt
+	}
+	if rp.Para.FirstLinePt != nil {
+		v := *rp.Para.FirstLinePt
+		if v < 0 {
+			// Suppress negative hanging indent on headings and center/right aligned paragraphs.
+			// When suppressed, line 1 starts visually at max(0, leftPt + v) so headings with
+			// left==hanging (e.g. "CHƯƠNG 1.") remain flush left instead of being pushed right.
+			if rp.HeadingLevel == 0 && rp.Para.Align != AlignCenter && rp.Para.Align != AlignRight && v < -2.0 {
+				firstPt = v
+				if leftPt < -firstPt {
+					leftPt = -firstPt
+				}
+			} else if v < -2.0 {
+				leftPt += v
+				if leftPt < 0 {
+					leftPt = 0
+				}
+			}
+		} else if v > 2.0 {
+			firstPt = v
+		}
+	}
+	return leftPt, firstPt
+}
+
+func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagraph, isListItem bool, inTableCell bool, customListMarker bool, tabLeadPt float64) {
 	if rp.Para.Bidi.IsTrue() {
 		out.WriteString(` dir="rtl"`)
 	}
@@ -671,29 +717,23 @@ func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagra
 	}
 
 	if !isListItem && !inTableCell {
-		leftPt := 0.0
-		if rp.Para.IndentLeftPt != nil && *rp.Para.IndentLeftPt > 1.0 {
-			leftPt = *rp.Para.IndentLeftPt
+		leftPt, firstPt := resolveEffectiveLeftAndFirstPt(rp)
+		totalLeftPt := leftPt + tabLeadPt
+		contentW := rc.contentWidthPt
+		if contentW <= 72 {
+			contentW = 468.0
 		}
-		firstPt := 0.0
-		if rp.Para.FirstLinePt != nil {
-			v := *rp.Para.FirstLinePt
-			if v < 0 {
-				// Suppress negative hanging indent on headings and center/right aligned paragraphs.
-				if rp.HeadingLevel == 0 && rp.Para.Align != AlignCenter && rp.Para.Align != AlignRight && v < -2.0 {
-					firstPt = v
-					if leftPt < -firstPt {
-						leftPt = -firstPt
-					}
+		if totalLeftPt > 1.0 {
+			if totalLeftPt > 108.0 || (tabLeadPt > 1.0 && leftPt <= 1.0) {
+				pct := clampFloat(totalLeftPt/contentW*100.0, 0, 72.0)
+				if pct >= 0.5 {
+					addFloatProp("margin-left: ", pct, 2, "%")
 				}
-			} else if v > 2.0 {
-				firstPt = v
-			}
-		}
-		if leftPt > 1.0 {
-			em := clampFloat(leftPt/bodySz, 0, 12)
-			if em >= 0.1 {
-				addFloatProp("margin-left: ", em, 2, "em")
+			} else {
+				em := clampFloat(totalLeftPt/bodySz, 0, 12)
+				if em >= 0.1 {
+					addFloatProp("margin-left: ", em, 2, "em")
+				}
 			}
 		}
 		if rp.Para.IndentRightPt != nil && *rp.Para.IndentRightPt > 1.0 {
@@ -752,7 +792,231 @@ func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagra
 	}
 }
 
-func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) string {
+type renderedParagraph struct {
+	innerHTML string
+	preRules  string
+	postRules string
+	tabLeadPt float64
+}
+
+func formatRuleHTML(r *Run, align Align, contentWidthPt float64) string {
+	if r != nil && r.RuleWidthPt > 4 && align == AlignCenter && (contentWidthPt <= 0 || r.RuleWidthPt < contentWidthPt*0.85) {
+		return fmt.Sprintf(`<hr style="width: min(%.1fpt, 80%%); margin: 0.25em auto" />`, r.RuleWidthPt)
+	}
+	if r != nil && r.RuleWidthPt > 4 && (contentWidthPt <= 0 || r.RuleWidthPt < contentWidthPt*0.85) {
+		return fmt.Sprintf(`<hr style="width: min(%.1fpt, 100%%); margin: 0.25em 0" />`, r.RuleWidthPt)
+	}
+	return "<hr />"
+}
+
+func approxRunsWidthPt(cache *styleCache, base CharProps, runs []Run, fallbackSizePt float64) float64 {
+	total := 0.0
+	for i := range runs {
+		r := &runs[i]
+		if r.Text == "" {
+			continue
+		}
+		res := cache.resolveRun(base, r)
+		if res.Hidden || res.WebHidden {
+			continue
+		}
+		sz := res.FontSizePt
+		if sz <= 0 {
+			sz = fallbackSizePt
+		}
+		factor := 0.48
+		if res.Bold {
+			factor += 0.04
+		}
+		for _, ch := range r.Text {
+			switch {
+			case ch == ' ' || ch == '\u00a0':
+				total += sz * 0.28
+			case ch >= 'A' && ch <= 'Z', ch > 127 && strings.ToUpper(string(ch)) == string(ch) && strings.ToLower(string(ch)) != string(ch):
+				total += sz * (factor + 0.08)
+			default:
+				total += sz * factor
+			}
+		}
+	}
+	return total
+}
+
+func nextTabStop(sorted []TabStop, curPt float64) (posPt float64, align string) {
+	for _, ts := range sorted {
+		if ts.PosPt > curPt+1.5 {
+			return ts.PosPt, ts.Align
+		}
+	}
+	// Word default tab stop every 36pt (0.5 in) past defined tab stops.
+	step := math.Floor(curPt/36.0)*36.0 + 36.0
+	return step, "left"
+}
+
+func (rc *renderContext) renderParagraphRuns(p *Paragraph, rp ResolvedParagraph, inTableCell bool) renderedParagraph {
+	var res renderedParagraph
+	if p == nil || len(p.Runs) == 0 {
+		return res
+	}
+
+	isListItem := rp.HeadingLevel == 0 && rp.IsListItem
+	inlineRuns := make([]Run, 0, len(p.Runs))
+	var preRules, postRules strings.Builder
+	seenInline := false
+
+	for i := range p.Runs {
+		r := p.Runs[i]
+		if r.IsRule {
+			if isListItem {
+				inlineRuns = append(inlineRuns, r)
+				seenInline = true
+				continue
+			}
+			hrHTML := formatRuleHTML(&r, rp.Para.Align, rc.contentWidthPt)
+			if r.RuleBelow || seenInline {
+				postRules.WriteString(hrHTML)
+			} else {
+				preRules.WriteString(hrHTML)
+			}
+			continue
+		}
+		if !r.IsPageBreak && (r.Text != "" || r.ImagePath != "" || r.TextBoxID != "" || r.FootnoteID != "" || r.EndnoteID != "" || r.CommentID != "" || r.IsLineBreak || r.IsTab) {
+			seenInline = true
+		}
+		inlineRuns = append(inlineRuns, r)
+	}
+	res.preRules = preRules.String()
+	res.postRules = postRules.String()
+
+	hasTabs := false
+	hasLineBreak := false
+	for i := range inlineRuns {
+		if inlineRuns[i].IsTab {
+			hasTabs = true
+		}
+		if inlineRuns[i].IsLineBreak {
+			hasLineBreak = true
+		}
+	}
+
+	if hasTabs && !hasLineBreak && !isListItem && !inTableCell && !p.InTOC && rp.Para.HeadingRole != "toc" && len(rp.Para.Tabs) > 0 && rp.Para.Align != AlignCenter {
+		bodySz := rc.bodySizePt
+		if bodySz <= 0 {
+			bodySz = 11.0
+		}
+		sortedTabs := append([]TabStop(nil), rp.Para.Tabs...)
+		sort.Slice(sortedTabs, func(i, j int) bool { return sortedTabs[i].PosPt < sortedTabs[j].PosPt })
+
+		type tabCol struct {
+			runs     []Run
+			tabsAfter int
+		}
+		var cols []tabCol
+		start := 0
+		for i := 0; i < len(inlineRuns); {
+			if !inlineRuns[i].IsTab {
+				i++
+				continue
+			}
+			j := i
+			for j < len(inlineRuns) && inlineRuns[j].IsTab {
+				j++
+			}
+			cols = append(cols, tabCol{runs: inlineRuns[start:i], tabsAfter: j - i})
+			start = j
+			i = j
+		}
+		cols = append(cols, tabCol{runs: inlineRuns[start:], tabsAfter: 0})
+
+		if len(cols) >= 2 {
+			baseLeftPt, firstPt := resolveEffectiveLeftAndFirstPt(rp)
+			curPt := baseLeftPt + firstPt
+			if curPt < 0 {
+				curPt = 0
+			}
+			colStartIdx := 0
+			// Consume empty/whitespace-only leading columns before first tab as paragraph indent.
+			for colStartIdx < len(cols)-1 && approxRunsWidthPt(rc.cache, rp.BaseChar, cols[colStartIdx].runs, bodySz) < 0.5 && len(cols[colStartIdx].runs) == 0 {
+				for k := 0; k < cols[colStartIdx].tabsAfter; k++ {
+					curPt, _ = nextTabStop(sortedTabs, curPt)
+				}
+				colStartIdx++
+			}
+			if curPt > baseLeftPt {
+				res.tabLeadPt = curPt - baseLeftPt
+			}
+
+			remCols := cols[colStartIdx:]
+			if len(remCols) == 1 {
+				res.innerHTML = rc.renderRunSliceHTML(p, rp, remCols[0].runs)
+				return res
+			}
+
+			contentW := rc.contentWidthPt
+			if contentW <= 72 {
+				contentW = 468.0
+			}
+			totalLeftPt := baseLeftPt + res.tabLeadPt
+			remWidthPt := contentW - totalLeftPt
+			if remWidthPt < 72 {
+				remWidthPt = 72
+			}
+
+			type colOut struct {
+				html      string
+				targetPt  float64
+				startPt   float64
+				tabAlign  string
+			}
+			renderedCols := make([]colOut, len(remCols))
+			for idx, col := range remCols {
+				colStart := curPt
+				w := approxRunsWidthPt(rc.cache, rp.BaseChar, col.runs, bodySz)
+				curPt += w
+				target := curPt
+				tAlign := "left"
+				for k := 0; k < col.tabsAfter; k++ {
+					target, tAlign = nextTabStop(sortedTabs, curPt)
+					curPt = target
+				}
+				renderedCols[idx] = colOut{
+					html:     rc.renderRunSliceHTML(p, rp, col.runs),
+					startPt:  colStart,
+					targetPt: target,
+					tabAlign: tAlign,
+				}
+			}
+
+			if len(renderedCols) == 2 && strings.EqualFold(renderedCols[0].tabAlign, "right") {
+				res.innerHTML = `<span class="worddoc-tab-row" style="justify-content: space-between; gap: 0.5em"><span>` +
+					renderedCols[0].html + `</span><span>` + renderedCols[1].html + `</span></span>`
+				return res
+			}
+
+			var rowBuf strings.Builder
+			rowBuf.WriteString(`<span class="worddoc-tab-row">`)
+			for idx, co := range renderedCols {
+				if idx < len(renderedCols)-1 {
+					spanPt := co.targetPt - co.startPt
+					pct := clampFloat(spanPt/remWidthPt*100.0, 5.0, 78.0)
+					fmt.Fprintf(&rowBuf, `<span class="worddoc-tab-cell" style="flex: 0 0 %.2f%%; padding-right: 0.5em">%s</span>`, pct, co.html)
+				} else {
+					rowBuf.WriteString(`<span class="worddoc-tab-val" style="flex: 1 1 0%; min-width: 8em">`)
+					rowBuf.WriteString(co.html)
+					rowBuf.WriteString(`</span>`)
+				}
+			}
+			rowBuf.WriteString(`</span>`)
+			res.innerHTML = rowBuf.String()
+			return res
+		}
+	}
+
+	res.innerHTML = rc.renderRunSliceHTML(p, rp, inlineRuns)
+	return res
+}
+
+func (rc *renderContext) renderRunSliceHTML(p *Paragraph, rp ResolvedParagraph, runs []Run) string {
 	var out strings.Builder
 	bodySize := rc.bodySizePt
 	if bodySize <= 0 {
@@ -761,10 +1025,10 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 	var cssBuf strings.Builder
 	var numBuf [32]byte
 
-	for i := range p.Runs {
-		r := &p.Runs[i]
+	for i := range runs {
+		r := &runs[i]
 		res := rc.cache.resolveRun(rp.BaseChar, r)
-		if res.Hidden {
+		if res.Hidden || res.WebHidden {
 			continue
 		}
 		if r.FootnoteID != "" {
@@ -835,7 +1099,7 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 			continue
 		}
 		if r.IsRule {
-			out.WriteString("<hr />")
+			out.WriteString(`<span style="display:block;border-top:1px solid currentColor;margin:0.35em 0"></span>`)
 			continue
 		}
 		if r.IsLineBreak {
@@ -1670,7 +1934,7 @@ func paragraphPlainTextWithDoc(doc *Document, p *Paragraph, seenTB map[string]bo
 	}
 	var b strings.Builder
 	for _, r := range p.Runs {
-		if r.Props.Hidden.IsTrue() {
+		if r.Props.Hidden.IsTrue() || r.Props.WebHidden.IsTrue() {
 			continue
 		}
 		if r.TextBoxID != "" && doc != nil {

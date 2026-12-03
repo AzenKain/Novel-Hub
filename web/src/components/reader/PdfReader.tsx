@@ -305,7 +305,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         const node = pageRefs.current.get(clamped);
         if (node) {
           programmaticScrollUntilRef.current = performance.now() + 450;
-          node.scrollIntoView?.({ behavior: "smooth", block: "start" });
+          node.scrollIntoView?.({
+            behavior: Math.abs(clamped - currentPage) > 2 ? "auto" : "smooth",
+            block: "start",
+          });
         } else {
           pendingScrollPageRef.current = clamped;
         }
@@ -563,6 +566,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       <div
         ref={setScrollContainerRef}
         data-testid="pdf-scroll-container"
+        data-tts-scroll-viewport="true"
         className="flex-1 min-h-0 overflow-auto p-2 sm:p-6 flex flex-col gap-4"
         onMouseDown={(e) => {
           const target = e.target as HTMLElement | null;

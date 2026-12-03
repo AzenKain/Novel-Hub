@@ -32,6 +32,7 @@ export function resolveInitialRestoreTarget(
   let pdfInitialPage = 1;
   let deckInitialSlide = 1;
   let gridInitialSheet: number | undefined;
+  let wordInitialSection: number | undefined;
 
   if (!startOver) {
     if (progress) {
@@ -62,6 +63,12 @@ export function resolveInitialRestoreTarget(
             gridInitialSheet = gridSheet;
           }
           locationCfi = `grid:${cfi}`;
+        } else if (cfi && progress.location_type === "word") {
+          const wordSec = Number.parseInt(cfi, 10);
+          if (Number.isFinite(wordSec) && wordSec >= 1) {
+            wordInitialSection = wordSec;
+          }
+          locationCfi = `word:${cfi}`;
         } else if (cfi) {
           locationCfi = cfi;
         }
@@ -90,6 +97,16 @@ export function resolveInitialRestoreTarget(
     if (Number.isFinite(chapSheet) && chapSheet >= 1) {
       gridInitialSheet = chapSheet;
     }
+  } else if (!locationCfi && targetChapter?.content_path) {
+    const wordMatch = targetChapter.content_path.match(
+      /^(?:docx|doc|odt|rtf)-section:(\d+)/i,
+    );
+    if (wordMatch) {
+      const chapSec = Number.parseInt(wordMatch[1], 10) + 1;
+      if (Number.isFinite(chapSec) && chapSec >= 1) {
+        wordInitialSection = chapSec;
+      }
+    }
   }
 
   return {
@@ -98,6 +115,7 @@ export function resolveInitialRestoreTarget(
     pdfInitialPage,
     deckInitialSlide,
     gridInitialSheet,
+    wordInitialSection,
   };
 }
 
@@ -196,11 +214,14 @@ export function useReaderSync({
   const deckLastReportedSlideRef = useRef<number | null>(null);
   const gridProgressTimerRef = useRef<number | null>(null);
   const gridLastReportedSheetRef = useRef<number | null>(null);
+  const wordProgressTimerRef = useRef<number | null>(null);
+  const wordLastReportedSectionRef = useRef<number | null>(null);
   const lastAudioProgressRef = useRef<number>(0);
 
   const resetSyncTrackers = useCallback(() => {
     deckLastReportedSlideRef.current = null;
     gridLastReportedSheetRef.current = null;
+    wordLastReportedSectionRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -213,6 +234,9 @@ export function useReaderSync({
       }
       if (gridProgressTimerRef.current !== null) {
         window.clearTimeout(gridProgressTimerRef.current);
+      }
+      if (wordProgressTimerRef.current !== null) {
+        window.clearTimeout(wordProgressTimerRef.current);
       }
     };
   }, []);
@@ -399,8 +423,8 @@ export function useReaderSync({
 
   const scheduleIndexedStageReport = useCallback(
     (
-      kind: "deck" | "grid",
-      prefix: "slide:" | "sheet:",
+      kind: "deck" | "grid" | "word",
+      prefix: "slide:" | "sheet:" | "section:",
       indexNumber: number,
       total: number,
       timerRef: React.MutableRefObject<number | null>,
@@ -413,7 +437,13 @@ export function useReaderSync({
         window.clearTimeout(timerRef.current);
       }
       const targetChapter =
-        chapters.find((ch) => ch.content_path === `${prefix}${indexNumber - 1}`) ||
+        chapters.find((ch) =>
+          kind === "word"
+            ? /^(?:docx|doc|odt|rtf)-section:\d+/i.test(ch.content_path || "") &&
+              Number.parseInt((ch.content_path || "").split(":")[1] || "", 10) ===
+                indexNumber - 1
+            : ch.content_path === `${prefix}${indexNumber - 1}`,
+        ) ||
         chapters[indexNumber - 1] ||
         currentChapter;
       const progress_percent =
@@ -466,6 +496,20 @@ export function useReaderSync({
     [scheduleIndexedStageReport],
   );
 
+  const handleWordSectionChange = useCallback(
+    (sectionNumber: number, total: number) => {
+      scheduleIndexedStageReport(
+        "word",
+        "section:",
+        sectionNumber,
+        total,
+        wordProgressTimerRef,
+        wordLastReportedSectionRef,
+      );
+    },
+    [scheduleIndexedStageReport],
+  );
+
   const handleAudioTimeUpdate = useCallback(
     (time: number) => {
       pendingFragmentRef.current = `audio:${time}`;
@@ -511,6 +555,7 @@ export function useReaderSync({
     handlePdfPageChange,
     handleDeckSlideChange,
     handleGridSheetChange,
+    handleWordSectionChange,
     handleAudioTimeUpdate,
   };
 }

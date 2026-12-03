@@ -1370,7 +1370,25 @@
       "reset_object_position": "Reset posisi"
     },
     "share_highlight_club": "Share with Book Club",
-    "club_shared_badge": "Book Club"
+    "club_shared_badge": "Book Club",
+    "zoom_in": "Perbesar",
+    "zoom_out": "Perkecil",
+    "word_outline": "Kerangka",
+    "word_prev_section": "Bagian sebelumnya",
+    "word_next_section": "Bagian berikutnya",
+    "word_section_of": "Bagian {{current}} dari {{total}}",
+    "word_view_paper": "Kertas",
+    "word_view_flow": "Alur",
+    "word_search_placeholder": "Cari di dokumen...",
+    "word_search_prev": "Kecocokan sebelumnya",
+    "word_search_next": "Kecocokan berikutnya",
+    "word_zoom_fit": "Pas di layar",
+    "word_notes": "Catatan",
+    "word_footnotes": "Catatan kaki",
+    "word_endnotes": "Catatan akhir",
+    "word_loading": "Memuat dokumen Word...",
+    "word_load_error": "Tidak dapat menampilkan dokumen Word ini.",
+    "word_paper_ink": "Ubah kecerahan kertas"
   },
   "analytics": {
     "title": "Analitik & statistik bacaan",

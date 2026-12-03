@@ -11,6 +11,7 @@ import type {
   ReadingGoal,
   ReadingStatsSummary,
   SearchSnippet,
+  WordDocument,
 } from "@/types";
 import axios from "axios";
 
@@ -43,6 +44,23 @@ export const readerService = {
     } catch (error) {
       if (axios.isAxiosError(error) && error.response)
         return error.response.data as CommonResponse<DeckDocument>;
+      throw error;
+    }
+  },
+
+  async getWord(
+    book_id: string,
+    file_id?: string,
+  ): Promise<CommonResponse<WordDocument>> {
+    const query = file_id ? `?file_id=${encodeURIComponent(file_id)}` : "";
+    try {
+      const res = await api.get(`/reader/${book_id}/word${query}`, {
+        headers: { "Cache-Control": "no-cache" },
+      });
+      return res.data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response)
+        return error.response.data as CommonResponse<WordDocument>;
       throw error;
     }
   },

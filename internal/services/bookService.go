@@ -65,6 +65,7 @@ type BookService interface {
 	GetMediaOverlay(ctx context.Context, bookID string, chapterID string, fileID string) (*response.MediaOverlayResponse, error)
 	GetPresentationDeck(ctx context.Context, bookID string, fileID string) (*response.DeckDocumentResponse, error)
 	GetSpreadsheet(ctx context.Context, bookID string, fileID string, sheet *int, rowStart int, rowLimit int) (*response.GridDocumentResponse, error)
+	GetWordDocument(ctx context.Context, bookID string, fileID string) (*response.WordDocumentResponse, error)
 	GetAsset(ctx context.Context, bookID string, assetPath string, fileID string) (*models.ReaderAssetEntity, error)
 	ListImages(ctx context.Context, bookID string, fileID string) ([]string, error)
 	UpdateCover(ctx context.Context, bookID string, input request.UpdateCoverDto) (string, error)
@@ -111,6 +112,11 @@ type cachedPresentationDeck struct {
 	dto *response.DeckDocumentResponse
 }
 
+type cachedWordDocument struct {
+	key string
+	dto *response.WordDocumentResponse
+}
+
 type bookService struct {
 	bookRepo       repositories.BookDBRepository
 	featureRepo    repositories.FeatureRepository
@@ -129,6 +135,9 @@ type bookService struct {
 	deckMu         sync.Mutex
 	deckLRU        []cachedPresentationDeck
 	deckSFG        singleflight.Group
+	wordMu         sync.Mutex
+	wordLRU        []cachedWordDocument
+	wordSFG        singleflight.Group
 	convertMu      sync.Map
 }
 

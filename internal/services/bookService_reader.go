@@ -21,6 +21,7 @@ import (
 	"novelhub/pkg/ebookparse/epub"
 	"novelhub/pkg/griddoc"
 	"novelhub/pkg/jsonx"
+	"novelhub/pkg/worddoc"
 
 	nethtml "golang.org/x/net/html"
 )
@@ -241,6 +242,115 @@ func (s *bookService) GetSpreadsheet(ctx context.Context, bookID string, fileID 
 	}
 
 	return buildDTO()
+}
+
+func (s *bookService) GetWordDocument(ctx context.Context, bookID string, fileID string) (*response.WordDocumentResponse, error) {
+	file, err := s.GetBookFile(ctx, bookID, fileID)
+	if err != nil {
+		return nil, err
+	}
+
+	wordKey := bookID + "|" + file.ID + "|" + strconv.FormatInt(file.ModTime.UnixNano(), 10)
+	lookupWordLRU := func() *response.WordDocumentResponse {
+		s.wordMu.Lock()
+		defer s.wordMu.Unlock()
+		for i, entry := range s.wordLRU {
+			if entry.key == wordKey {
+				if i > 0 {
+					copy(s.wordLRU[1:i+1], s.wordLRU[0:i])
+					s.wordLRU[0] = entry
+				}
+				return entry.dto
+			}
+		}
+		return nil
+	}
+	storeWordLRU := func(dto *response.WordDocumentResponse) {
+		if dto == nil {
+			return
+		}
+		s.wordMu.Lock()
+		defer s.wordMu.Unlock()
+		const maxCachedWords = 4
+		filtered := make([]cachedWordDocument, 0, len(s.wordLRU)+1)
+		filtered = append(filtered, cachedWordDocument{key: wordKey, dto: dto})
+		for _, entry := range s.wordLRU {
+			if entry.key == wordKey {
+				continue
+			}
+			filtered = append(filtered, entry)
+			if len(filtered) >= maxCachedWords {
+				break
+			}
+		}
+		s.wordLRU = filtered
+	}
+
+	if cached := lookupWordLRU(); cached != nil {
+		return cached, nil
+	}
+
+	v, loadErr, _ := s.wordSFG.Do(wordKey, func() (any, error) {
+		if cached := lookupWordLRU(); cached != nil {
+			return cached, nil
+		}
+
+		buildDTO := func() (*response.WordDocumentResponse, error) {
+			var doc *worddoc.Document
+			var parseErr error
+			if strings.EqualFold(file.Format, "zip") {
+				name, _, data, uerr := archivebook.ReadPrimaryEntryBytes(file.Path)
+				if uerr != nil {
+					return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to extract zipped document: "+uerr.Error())
+				}
+				hint := strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), ".")
+				doc, parseErr = worddoc.ParseBytes(data, hint)
+			} else {
+				doc, parseErr = worddoc.Open(file.Path)
+			}
+			if parseErr != nil {
+				return nil, apperrors.New(apperrors.ErrBadRequest, "Failed to parse Word document: "+parseErr.Error())
+			}
+			assetPrefix := config.WithBasePath(`/api/v1/reader/` + url.PathEscape(bookID) + `/asset`)
+			return doc.ToRenderDTO(assetPrefix, file.ID), nil
+		}
+
+		if s.assetCache != nil {
+			key := cache.BuildKey(constants.CacheKeyReaderWord, bookID, file.ID, file.ModTime)
+			var builtDTO *response.WordDocumentResponse
+			raw, cacheErr := s.assetCache.GetOrLoad(key, func() ([]byte, error) {
+				dto, derr := buildDTO()
+				if derr != nil {
+					return nil, derr
+				}
+				builtDTO = dto
+				return jsonx.Marshal(dto)
+			})
+			if cacheErr != nil {
+				return nil, cacheErr
+			}
+			if builtDTO != nil {
+				storeWordLRU(builtDTO)
+				return builtDTO, nil
+			}
+			var out response.WordDocumentResponse
+			if uerr := jsonx.Unmarshal(raw, &out); uerr == nil {
+				storeWordLRU(&out)
+				return &out, nil
+			}
+		}
+
+		dto, derr := buildDTO()
+		if derr != nil {
+			return nil, derr
+		}
+		storeWordLRU(dto)
+		return dto, nil
+	})
+	if loadErr != nil {
+		return nil, loadErr
+	}
+	return v.(*response.WordDocumentResponse), nil
 }
 
 func fileChapterIndex(fileID string, chapterID string) (int, bool) {

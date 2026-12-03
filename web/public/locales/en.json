@@ -1370,7 +1370,25 @@
       "reset_object_position": "Reset position"
     },
     "share_highlight_club": "Share with Book Club",
-    "club_shared_badge": "Book Club"
+    "club_shared_badge": "Book Club",
+    "zoom_in": "Zoom in",
+    "zoom_out": "Zoom out",
+    "word_outline": "Outline",
+    "word_prev_section": "Previous section",
+    "word_next_section": "Next section",
+    "word_section_of": "Section {{current}} of {{total}}",
+    "word_view_paper": "Paper",
+    "word_view_flow": "Flow",
+    "word_search_placeholder": "Find in doc...",
+    "word_search_prev": "Previous match",
+    "word_search_next": "Next match",
+    "word_zoom_fit": "Fit to screen",
+    "word_notes": "Notes",
+    "word_footnotes": "Footnotes",
+    "word_endnotes": "Endnotes",
+    "word_loading": "Loading Word document...",
+    "word_load_error": "Unable to display this Word document.",
+    "word_paper_ink": "Toggle paper brightness"
   },
   "analytics": {
     "title": "Reading Analytics & Stats",

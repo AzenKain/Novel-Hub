@@ -1370,7 +1370,25 @@
       "reset_object_position": "重置位置"
     },
     "share_highlight_club": "分享给读书会",
-    "club_shared_badge": "读书会"
+    "club_shared_badge": "读书会",
+    "zoom_in": "放大",
+    "zoom_out": "缩小",
+    "word_outline": "大纲",
+    "word_prev_section": "上一节",
+    "word_next_section": "下一节",
+    "word_section_of": "第 {{current}} / {{total}} 节",
+    "word_view_paper": "纸张视图",
+    "word_view_flow": "流式视图",
+    "word_search_placeholder": "在文档中查找...",
+    "word_search_prev": "上一个匹配",
+    "word_search_next": "下一个匹配",
+    "word_zoom_fit": "适应屏幕",
+    "word_notes": "注释",
+    "word_footnotes": "脚注",
+    "word_endnotes": "尾注",
+    "word_loading": "正在加载 Word 文档...",
+    "word_load_error": "无法显示此 Word 文档。",
+    "word_paper_ink": "切换纸张背景"
   },
   "analytics": {
     "title": "阅读分析与统计",

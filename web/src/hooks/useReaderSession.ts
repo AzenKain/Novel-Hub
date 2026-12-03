@@ -19,6 +19,7 @@ import {
   isPdfReaderTarget,
   isPresentationReaderTarget,
   isSpreadsheetReaderTarget,
+  isWordReaderTarget,
 } from "@/utils/readerHtml";
 import { useOfflineAssets } from "./useOfflineAssets";
 import { rawFileKey } from "./useOfflineBook";
@@ -52,7 +53,11 @@ export function deriveReaderFormatFlags(
     activeFile?.format,
     currentChapter?.content_path,
   );
-  const isCustomStage = isPdfAudio || isPresentation || isSpreadsheet;
+  const isWord = isWordReaderTarget(
+    activeFile?.format,
+    currentChapter?.content_path,
+  );
+  const isCustomStage = isPdfAudio || isPresentation || isSpreadsheet || isWord;
   const rawFileUrl = `${API_BASE}/reader/${encodeURIComponent(bookId || "")}/file?file_id=${encodeURIComponent(activeFile?.id || fileId || "")}`;
 
   return {
@@ -64,6 +69,7 @@ export function deriveReaderFormatFlags(
     isPdfAudio,
     isPresentation,
     isSpreadsheet,
+    isWord,
     isCustomStage,
     rawFileUrl,
   };
@@ -118,6 +124,8 @@ export function useReaderSession({
   const [gridInitialSheet, setGridInitialSheet] = useState<number | undefined>(
     undefined,
   );
+  const [wordJumpSection, setWordJumpSection] = useState<number | null>(null);
+  const [wordInitialSection, setWordInitialSection] = useState(1);
 
   // Document title.
   useEffect(() => {
@@ -244,6 +252,8 @@ export function useReaderSession({
     setDeckInitialSlide(1);
     setGridJumpSheet(null);
     setGridInitialSheet(undefined);
+    setWordJumpSection(null);
+    setWordInitialSection(1);
     onResetSyncTrackers();
     setLoading(true);
 
@@ -290,6 +300,7 @@ export function useReaderSession({
             setPdfInitialPage(restored.pdfInitialPage);
             setDeckInitialSlide(restored.deckInitialSlide);
             setGridInitialSheet(restored.gridInitialSheet);
+            setWordInitialSection(restored.wordInitialSection || 1);
             if (restored.locationCfi) {
               pendingFragmentRef.current = restored.locationCfi;
             }
@@ -419,5 +430,8 @@ export function useReaderSession({
     gridJumpSheet,
     setGridJumpSheet,
     gridInitialSheet,
+    wordJumpSection,
+    setWordJumpSection,
+    wordInitialSection,
   };
 }

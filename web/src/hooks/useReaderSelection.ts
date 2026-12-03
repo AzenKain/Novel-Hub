@@ -270,15 +270,19 @@ export function useReaderSelection({
             getToolbarPosition(rect, window.innerWidth, window.innerHeight),
           );
 
-          // Calculate saved selection asynchronously in background without blocking UI render
-          if (typeof window !== "undefined" && "requestIdleCallback" in window) {
-            (window as any).requestIdleCallback(() => {
-              savedSelectionRef.current = saveSelection(container, cloned);
-            });
+          if (columnsRef.current) {
+            // Calculate saved selection asynchronously in background without blocking UI render
+            if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+              (window as any).requestIdleCallback(() => {
+                savedSelectionRef.current = saveSelection(container, cloned);
+              });
+            } else {
+              setTimeout(() => {
+                savedSelectionRef.current = saveSelection(container, cloned);
+              }, 0);
+            }
           } else {
-            setTimeout(() => {
-              savedSelectionRef.current = saveSelection(container, cloned);
-            }, 0);
+            savedSelectionRef.current = null;
           }
           return;
         }
@@ -553,7 +557,7 @@ export function useReaderSelection({
 
   const handleCopyText = () => {
     const container = columnsRef.current || contentRef.current;
-    if (!savedSelectionRef.current && container && selectionRange) {
+    if (columnsRef.current && !savedSelectionRef.current && container && selectionRange) {
       savedSelectionRef.current = saveSelection(container, selectionRange);
     }
     const saved = savedSelectionRef.current;

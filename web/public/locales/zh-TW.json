@@ -1370,7 +1370,25 @@
       "reset_object_position": "重設位置"
     },
     "share_highlight_club": "分享給讀書會",
-    "club_shared_badge": "讀書會"
+    "club_shared_badge": "讀書會",
+    "zoom_in": "放大",
+    "zoom_out": "縮小",
+    "word_outline": "大綱",
+    "word_prev_section": "上一節",
+    "word_next_section": "下一節",
+    "word_section_of": "第 {{current}} / {{total}} 節",
+    "word_view_paper": "紙張檢視",
+    "word_view_flow": "流式檢視",
+    "word_search_placeholder": "在文件中搜尋...",
+    "word_search_prev": "上一個符合項目",
+    "word_search_next": "下一個符合項目",
+    "word_zoom_fit": "符合螢幕",
+    "word_notes": "註釋",
+    "word_footnotes": "註腳",
+    "word_endnotes": "章節附註",
+    "word_loading": "正在載入 Word 文件...",
+    "word_load_error": "無法顯示此 Word 文件。",
+    "word_paper_ink": "切換紙張背景"
   },
   "analytics": {
     "title": "閱讀分析與統計",
