@@ -133,10 +133,46 @@ func OpenWithOptions(data []byte, opts Options) (*Document, error) {
 	if err := doc.initSecurity(opts.Password); err != nil {
 		return nil, err
 	}
+	if doc.shouldReconstructAfterSecurity() {
+		if repaired, rErr := repairXRefByScan(data, limits, budget); rErr == nil && repaired != nil {
+			doc.xref = repaired
+			doc.sec = nil
+			doc.objects = make(map[int]Object)
+			doc.objStms = make(map[int]map[int]Object)
+			doc.pageContents = make(map[int]*PageContent)
+			doc.fontDecoders = make(map[int]*fontDecoder)
+			if err := doc.initSecurity(opts.Password); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := doc.loadPageTree(); err != nil {
 		return nil, err
 	}
 	return doc, nil
+}
+
+func (d *Document) shouldReconstructAfterSecurity() bool {
+	if d.xref == nil || d.xref.fromScan || d.xref.trailer == nil {
+		return false
+	}
+	rootDict, ok := AsDict(d.Resolve(d.xref.trailer.Get("Root")))
+	if !ok || rootDict == nil {
+		return true
+	}
+	tp, _ := rootDict.GetName("Type")
+	if tp != "Catalog" && rootDict.Get("Pages") == nil {
+		return true
+	}
+	if d.xref.revisions == 1 {
+		pagesDict, pOK := AsDict(d.Resolve(rootDict.Get("Pages")))
+		if !pOK || pagesDict == nil {
+			if idx1 := bytes.Index(d.data, []byte("startxref")); idx1 >= 0 && bytes.Contains(d.data[idx1+9:], []byte("startxref")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (d *Document) initSecurity(password string) error {
@@ -230,7 +266,7 @@ func (d *Document) Resolve(obj Object) Object {
 }
 
 func (d *Document) resolveDepth(obj Object, depth int, seen map[int]bool) Object {
-	if obj == nil || depth > d.limits.MaxRecursionDepth {
+	if d == nil || obj == nil || depth > d.limits.MaxRecursionDepth {
 		return obj
 	}
 	ref, ok := AsRef(obj)
@@ -290,6 +326,13 @@ func (d *Document) loadObject(objNum int, expectedGen int, seen map[int]bool) (O
 		return Null{}, nil
 	case xrefUncompressed:
 		obj, err := d.parseIndirectAt(entry.offset, objNum, entry.gen, seen)
+		if err != nil && d.xref.located != nil {
+			if loc, hasLoc := d.xref.located[objNum]; hasLoc && loc.offset != entry.offset {
+				if obj2, err2 := d.parseIndirectAt(loc.offset, objNum, loc.gen, seen); err2 == nil {
+					obj, err = obj2, nil
+				}
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -343,6 +386,9 @@ func (d *Document) parseIndirectAt(offset int64, expectedNum int, expectedGen in
 	t2 := p.next()
 	if t0.kind != tokInt || t1.kind != tokInt || t2.kind != tokKeyword || t2.str != "obj" {
 		return nil, fmt.Errorf("missing 'obj' header for %d %d at %d", expectedNum, expectedGen, offset)
+	}
+	if d.xref != nil && d.xref.located != nil && int(t0.intVal) != expectedNum {
+		return nil, fmt.Errorf("object header mismatch: got %d want %d at %d", t0.intVal, expectedNum, offset)
 	}
 	obj, err := p.parseObject(0)
 	if err != nil {
@@ -480,7 +526,8 @@ func (d *Document) DecodeStream(stm *Stream) ([]byte, error) {
 			dict["DecodeParms"] = resolved
 		}
 	}
-	return decodeFilters(stm.Raw, dict, d.budget)
+	rows, _ := AsInt(d.Resolve(dict.Get("Height")))
+	return decodeFiltersWithOptions(stm.Raw, dict, d.budget, rows, d.Resolve)
 }
 
 func (d *Document) rootDict() Dict {
@@ -700,7 +747,9 @@ func (d *Document) Metadata() Metadata {
 
 	if root := d.rootDict(); root != nil {
 		if lang, ok := AsString(d.Resolve(root.Get("Lang"))); ok {
-			m.Language = strings.TrimSpace(DecodePDFTextString(lang))
+			if valid := validateBCP47LangTag(DecodePDFTextString(lang)); valid != "" {
+				m.Language = valid
+			}
 		}
 		if xmpStm, ok := AsStream(d.Resolve(root.Get("Metadata"))); ok {
 			if raw, err := d.DecodeStream(xmpStm); err == nil {
@@ -916,7 +965,9 @@ func (d *Document) mergeXMP(m *Metadata, xmpBytes []byte) {
 		m.Description = xmpDesc
 	}
 	if m.Language == "" && xmpLang != "" {
-		m.Language = xmpLang
+		if valid := validateBCP47LangTag(xmpLang); valid != "" {
+			m.Language = valid
+		}
 	}
 	if m.Publisher == "" && xmpPub != "" {
 		m.Publisher = xmpPub
@@ -936,6 +987,50 @@ func (d *Document) mergeXMP(m *Metadata, xmpBytes []byte) {
 	if len(m.Keywords) == 0 && len(xmpSubjects) > 0 {
 		m.Keywords = xmpSubjects
 	}
+}
+
+func validateBCP47LangTag(raw string) string {
+	tag := strings.TrimSpace(raw)
+	if len(tag) == 0 || len(tag) > 255 {
+		return ""
+	}
+	parts := strings.Split(tag, "-")
+	primary := parts[0]
+	if len(primary) < 2 || len(primary) > 3 {
+		return ""
+	}
+	for i := 0; i < len(primary); i++ {
+		c := primary[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return ""
+		}
+	}
+	private := false
+	singleton := false
+	for _, s := range parts[1:] {
+		if len(s) < 1 || len(s) > 8 {
+			return ""
+		}
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+				return ""
+			}
+		}
+		if len(s) == 1 && !private {
+			if singleton {
+				return ""
+			}
+			private = s[0] == 'x' || s[0] == 'X'
+			singleton = true
+		} else {
+			singleton = false
+		}
+	}
+	if singleton {
+		return ""
+	}
+	return tag
 }
 
 func splitKeywords(s string) []string {
@@ -1220,6 +1315,152 @@ func (p *Page) PageContentRaw() ([]byte, error) {
 		}
 	}
 	return buf.Bytes(), nil
+}
+
+// PageLabel returns the formatted /Catalog /PageLabels label for 0-based page idx,
+// or "" if the PDF defines no /PageLabels entry covering that page.
+func (d *Document) PageLabel(idx int) string {
+	if d == nil || idx < 0 {
+		return ""
+	}
+	root := d.rootDict()
+	if root == nil {
+		return ""
+	}
+	plObj := d.Resolve(root.Get("PageLabels"))
+	if plObj == nil {
+		return ""
+	}
+	type pageLabelRange struct {
+		startPage int
+		style     string
+		prefix    string
+		startNum  int
+	}
+	var ranges []pageLabelRange
+	visited := make(map[int]bool)
+	var walk func(obj Object, depth int)
+	walk = func(obj Object, depth int) {
+		if depth > 64 || len(ranges) >= 4096 {
+			return
+		}
+		if ref, ok := AsRef(obj); ok {
+			if visited[ref.Num] {
+				return
+			}
+			visited[ref.Num] = true
+		}
+		dict, ok := AsDict(d.Resolve(obj))
+		if !ok {
+			return
+		}
+		if nums, ok := AsArray(d.Resolve(dict.Get("Nums"))); ok {
+			for i := 0; i+1 < len(nums) && len(ranges) < 4096; i += 2 {
+				sp, ok := AsInt(d.Resolve(nums[i]))
+				if !ok || sp < 0 {
+					continue
+				}
+				ld, ok := AsDict(d.Resolve(nums[i+1]))
+				if !ok {
+					continue
+				}
+				style, _ := AsName(d.Resolve(ld.Get("S")))
+				var prefix string
+				if pBytes, ok := AsString(d.Resolve(ld.Get("P"))); ok {
+					prefix = DecodePDFTextString(pBytes)
+				}
+				st := 1
+				if stVal, ok := AsInt(d.Resolve(ld.Get("St"))); ok && stVal >= 1 {
+					st = int(stVal)
+				}
+				ranges = append(ranges, pageLabelRange{
+					startPage: int(sp),
+					style:     style,
+					prefix:    prefix,
+					startNum:  st,
+				})
+			}
+		}
+		if kids, ok := AsArray(d.Resolve(dict.Get("Kids"))); ok {
+			for _, kid := range kids {
+				walk(kid, depth+1)
+			}
+		}
+	}
+	walk(plObj, 0)
+	if len(ranges) == 0 {
+		return ""
+	}
+	bestIdx := -1
+	for i, r := range ranges {
+		if r.startPage <= idx && (bestIdx < 0 || r.startPage >= ranges[bestIdx].startPage) {
+			bestIdx = i
+		}
+	}
+	if bestIdx < 0 {
+		return ""
+	}
+	r := ranges[bestIdx]
+	n := r.startNum + (idx - r.startPage)
+	return r.prefix + formatPageLabelNum(r.style, n)
+}
+
+func formatPageLabelNum(style string, n int) string {
+	switch style {
+	case "D":
+		return strconv.Itoa(n)
+	case "R":
+		return toRomanLabel(n, true)
+	case "r":
+		return toRomanLabel(n, false)
+	case "A":
+		return toAlphaLabel(n, true)
+	case "a":
+		return toAlphaLabel(n, false)
+	default:
+		return ""
+	}
+}
+
+func toRomanLabel(n int, upper bool) string {
+	if n <= 0 || n >= 4000 {
+		if n <= 0 {
+			return ""
+		}
+		return strconv.Itoa(n)
+	}
+	vals := [...]int{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
+	syms := [...]string{"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"}
+	var b strings.Builder
+	for i, v := range vals {
+		for n >= v {
+			b.WriteString(syms[i])
+			n -= v
+		}
+	}
+	if upper {
+		return strings.ToUpper(b.String())
+	}
+	return b.String()
+}
+
+func toAlphaLabel(n int, upper bool) string {
+	if n <= 0 || n > 10000 {
+		return ""
+	}
+	letter := byte('a' + (n-1)%26)
+	rep := (n-1)/26 + 1
+	if upper {
+		letter = byte('A' + (n-1)%26)
+	}
+	return strings.Repeat(string(letter), rep)
+}
+
+func (d *Document) pageTitleFromNumber(idx int) string {
+	if lbl := d.PageLabel(idx); lbl != "" {
+		return "Page " + lbl
+	}
+	return PageTitleFromNumber(idx)
 }
 
 // PageTitleFromNumber formats a fallback page title.

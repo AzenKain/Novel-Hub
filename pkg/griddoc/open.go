@@ -171,5 +171,36 @@ func ReadAsset(filePath, assetPath string) ([]byte, error) {
 	if ierr != nil {
 		return nil, ierr
 	}
-	return readZipPart(idx, norm)
+	data, err := readZipPart(idx, norm)
+	if err == nil {
+		return data, nil
+	}
+	if strings.EqualFold(filepath.Ext(filePath), ".zip") {
+		for _, zf := range zr.File {
+			switch strings.ToLower(filepath.Ext(zf.Name)) {
+			case ".xlsx", ".xlsm", ".xltx", ".xltm", ".ods", ".ots", ".xlsb":
+				rc, oerr := zf.Open()
+				if oerr != nil {
+					continue
+				}
+				entryData, rerr := io.ReadAll(io.LimitReader(rc, MaxTotalDecompressedBytes+1))
+				rc.Close()
+				if rerr != nil || int64(len(entryData)) > MaxTotalDecompressedBytes {
+					continue
+				}
+				innerZR, zerr := zip.NewReader(bytes.NewReader(entryData), int64(len(entryData)))
+				if zerr != nil {
+					continue
+				}
+				innerIdx, iierr := buildZipIndex(innerZR)
+				if iierr != nil {
+					continue
+				}
+				if innerData, ierr := readZipPart(innerIdx, norm); ierr == nil {
+					return innerData, nil
+				}
+			}
+		}
+	}
+	return nil, err
 }

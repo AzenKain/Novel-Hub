@@ -154,6 +154,11 @@ func (p *parser) parseDict(depth int) (Dict, error) {
 			return nil, fmt.Errorf("expected dict key name at %d, got %q", tok.pos, tok.str)
 		}
 		keyTok := p.next()
+		if p.peek(0).kind == tokDictEnd {
+			dict[Name(keyTok.str)] = Null{}
+			p.next()
+			return dict, nil
+		}
 		val, err := p.parseObject(depth + 1)
 		if err != nil {
 			return nil, err
@@ -169,7 +174,15 @@ func (p *parser) readStreamData(dict Dict, streamKeywordEnd int) ([]byte, error)
 	data := p.lex.data
 	pos := streamKeywordEnd
 
-	// Skip exact single EOL after "stream": CRLF or LF (or CR if non-standard).
+	// Skip spaces/tabs immediately before EOL after "stream" (e.g. Microsoft Reporting Services "stream \r\n"),
+	// then skip exact single EOL: CRLF, LF, or standalone CR.
+	eol := pos
+	for eol < len(data) && (data[eol] == ' ' || data[eol] == '\t') {
+		eol++
+	}
+	if eol < len(data) && (data[eol] == '\r' || data[eol] == '\n') {
+		pos = eol
+	}
 	if pos < len(data) && data[pos] == '\r' {
 		pos++
 		if pos < len(data) && data[pos] == '\n' {
@@ -193,7 +206,7 @@ func (p *parser) readStreamData(dict Dict, streamKeywordEnd int) ([]byte, error)
 
 	if length >= 0 && length <= int64(len(data)-pos) {
 		end := pos + int(length)
-		// Verify endstream follows shortly after end (allowing whitespace); otherwise scan.
+		// Verify endstream (or misspelled endstrea / omitted endobj) follows after end; otherwise scan.
 		if endstreamNearby(data, end) {
 			raw := data[pos:end]
 			p.lex.pos = skipEndstream(data, end)
@@ -201,8 +214,8 @@ func (p *parser) readStreamData(dict Dict, streamKeywordEnd int) ([]byte, error)
 		}
 	}
 
-	// Fallback: scan for endstream marker.
-	idx := bytes.Index(data[pos:], []byte("endstream"))
+	// Fallback: scan for a whole-token "endstream" marker.
+	idx := findWholeEndstreamToken(data[pos:])
 	if idx < 0 {
 		// Graceful truncation if malformed
 		raw := data[pos:]
@@ -222,12 +235,68 @@ func (p *parser) readStreamData(dict Dict, streamKeywordEnd int) ([]byte, error)
 	return raw, nil
 }
 
+func isWholeKeywordAt(data []byte, pos int, kw []byte) bool {
+	if pos < 0 || pos+len(kw) > len(data) || !bytes.Equal(data[pos:pos+len(kw)], kw) {
+		return false
+	}
+	if pos+len(kw) < len(data) && pdfCharClass[data[pos+len(kw)]] == 0 {
+		return false
+	}
+	return true
+}
+
+func findWholeEndstreamToken(data []byte) int {
+	kw := []byte("endstream")
+	searchFrom := 0
+	for {
+		rel := bytes.Index(data[searchFrom:], kw)
+		if rel < 0 {
+			return -1
+		}
+		at := searchFrom + rel
+		if at+len(kw) >= len(data) || pdfCharClass[data[at+len(kw)]] != 0 {
+			return at
+		}
+		searchFrom = at + len(kw)
+	}
+}
+
 func endstreamNearby(data []byte, pos int) bool {
 	scan := pos
 	for scan < len(data) && scan < pos+32 && isPDFWhitespace(data[scan]) {
 		scan++
 	}
-	return bytes.HasPrefix(data[scan:], []byte("endstream"))
+	if isWholeKeywordAt(data, scan, []byte("endstream")) {
+		return true
+	}
+	if scan >= len(data) {
+		return true
+	}
+	if isWholeKeywordAt(data, scan, []byte("endstrea")) {
+		scan += len("endstrea")
+	} else if isWholeKeywordAt(data, scan, []byte("endobj")) {
+		scan += len("endobj")
+	} else {
+		return false
+	}
+	for scan < len(data) && isPDFWhitespace(data[scan]) {
+		scan++
+	}
+	if scan >= len(data) {
+		return true
+	}
+	if isWholeKeywordAt(data, scan, []byte("xref")) ||
+		isWholeKeywordAt(data, scan, []byte("trailer")) ||
+		isWholeKeywordAt(data, scan, []byte("startxref")) ||
+		isWholeKeywordAt(data, scan, []byte("endobj")) {
+		return true
+	}
+	// Accept "N G obj" object header following endstrea/endobj.
+	lx := &lexer{data: data, pos: scan}
+	t1 := lx.nextToken()
+	t2 := lx.nextToken()
+	t3 := lx.nextToken()
+	return t1.kind == tokInt && t2.kind == tokInt && t3.kind == tokKeyword && t3.str == "obj"
 }
 
 func skipEndstream(data []byte, pos int) int {
@@ -235,8 +304,11 @@ func skipEndstream(data []byte, pos int) int {
 	for scan < len(data) && isPDFWhitespace(data[scan]) {
 		scan++
 	}
-	if bytes.HasPrefix(data[scan:], []byte("endstream")) {
+	if isWholeKeywordAt(data, scan, []byte("endstream")) {
 		return scan + len("endstream")
+	}
+	if isWholeKeywordAt(data, scan, []byte("endstrea")) {
+		return scan + len("endstrea")
 	}
 	return pos
 }

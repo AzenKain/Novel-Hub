@@ -26,8 +26,44 @@ type xrefEntry struct {
 var objHeaderRE = regexp.MustCompile(`(?m)(?:^|[\r\n])\s*(\d+)\s+(\d+)\s+obj\b`)
 
 type xrefTable struct {
-	entries map[int]xrefEntry
-	trailer Dict
+	entries     map[int]xrefEntry
+	trailer     Dict
+	revisions   int
+	fromScan    bool
+	setAside    map[int]bool
+	shiftedEnds map[int]bool
+	located     map[int]xrefEntry
+}
+
+func looksLikeObj1Header(data []byte, offset int64) bool {
+	if offset < 0 || int(offset) >= len(data) {
+		return false
+	}
+	lex := newLexer(data, int(offset))
+	t0 := lex.nextToken()
+	t1 := lex.nextToken()
+	t2 := lex.nextToken()
+	return t0.kind == tokInt && t0.intVal == 1 && t1.kind == tokInt && t2.kind == tokKeyword && t2.str == "obj"
+}
+
+func (t *xrefTable) markSetAside(objNum int) {
+	if objNum == 0 {
+		return
+	}
+	if t.setAside == nil {
+		t.setAside = make(map[int]bool)
+	}
+	t.setAside[objNum] = true
+}
+
+func (t *xrefTable) markShiftedEnd(count int) {
+	if count <= 0 {
+		return
+	}
+	if t.shiftedEnds == nil {
+		t.shiftedEnds = make(map[int]bool)
+	}
+	t.shiftedEnds[count] = true
 }
 
 func findHeaderOffset(data []byte) int64 {
@@ -81,6 +117,7 @@ func loadXRefAndTrailer(data []byte, limits Limits, budget *budgetTracker) (*xre
 		resolvedOff := resolveXRefOffset(data, headerOff, startOffset)
 		if resolvedOff >= 0 && int(resolvedOff) < len(data) {
 			if err := parseXRefChain(data, resolvedOff, headerOff, tbl, limits, budget); err == nil && len(tbl.entries) > 0 && tbl.trailer != nil {
+				fillXRefGaps(data, tbl, limits)
 				return tbl, nil
 			}
 		}
@@ -120,6 +157,7 @@ func parseXRefChain(data []byte, offset, headerOff int64, tbl *xrefTable, limits
 			break
 		}
 		visited[curOffset] = true
+		tbl.revisions++
 
 		lex := newLexer(data, int(curOffset))
 		tok := lex.nextToken()
@@ -198,6 +236,7 @@ func checkXRefObjectBudget(existing int, addCount int64, limits Limits) error {
 
 func parseClassicXRef(data []byte, lex *lexer, headerOff int64, tbl *xrefTable, limits Limits) (Dict, map[int]bool, error) {
 	var addedFree map[int]bool
+	firstSubsection := true
 	for {
 		tok := lex.nextToken()
 		if tok.kind == tokEOF {
@@ -228,6 +267,28 @@ func parseClassicXRef(data []byte, lex *lexer, headerOff int64, tbl *xrefTable, 
 		}
 		count := int(cntTok.intVal)
 
+		// Recover off-by-one classic subsections declared as "1 N" when row 0 is the free obj 0 marker.
+		if startObj == 1 && count >= 2 {
+			peek := *lex
+			off0, gen0, flag0 := peek.nextToken(), peek.nextToken(), peek.nextToken()
+			off1, gen1, flag1 := peek.nextToken(), peek.nextToken(), peek.nextToken()
+			if off0.kind == tokInt && off0.intVal == 0 && gen0.kind == tokInt && gen0.intVal == 65535 &&
+				flag0.kind == tokKeyword && flag0.str == "f" &&
+				off1.kind == tokInt && off1.intVal > 0 && gen1.kind == tokInt &&
+				flag1.kind == tokKeyword && flag1.str == "n" {
+				if looksLikeObj1Header(data, off1.intVal) || (headerOff > 0 && looksLikeObj1Header(data, headerOff+off1.intVal)) {
+					startObj = 0
+				}
+			}
+		} else if firstSubsection && startObj == 0 && count > 0 {
+			peek := *lex
+			off0, gen0, flag0 := peek.nextToken(), peek.nextToken(), peek.nextToken()
+			if off0.kind == tokInt && off0.intVal > 0 && gen0.kind == tokInt && flag0.kind == tokKeyword && flag0.str == "n" {
+				tbl.markShiftedEnd(count)
+			}
+		}
+		firstSubsection = false
+
 		for i := 0; i < count; i++ {
 			offTok := lex.nextToken()
 			genTok := lex.nextToken()
@@ -254,6 +315,8 @@ func parseClassicXRef(data []byte, lex *lexer, headerOff int64, tbl *xrefTable, 
 						offset: entryOff,
 						gen:    int(genTok.intVal),
 					}
+				} else {
+					tbl.markSetAside(objNum)
 				}
 			}
 		}
@@ -356,6 +419,8 @@ func parseXRefStreamAt(data []byte, offset, headerOff int64, tbl *xrefTable, lim
 						offset: entryOff,
 						gen:    int(f2),
 					}
+				} else {
+					tbl.markSetAside(objNum)
 				}
 			case 2:
 				tbl.entries[objNum] = xrefEntry{
@@ -414,27 +479,23 @@ func offsetInSpans(pos int, spans [][2]int) bool {
 	return i < len(spans) && pos >= spans[i][0] && pos < spans[i][1]
 }
 
-func repairXRefByScan(data []byte, limits Limits, budget *budgetTracker) (*xrefTable, error) {
-	tbl := &xrefTable{
-		entries: make(map[int]xrefEntry),
-	}
+type scannedObjHeader struct {
+	num    int
+	gen    int
+	offset int64
+}
 
+func scanObjectHeaders(data []byte, limits Limits) ([]scannedObjHeader, [][2]int, map[int]xrefEntry, error) {
 	matches := objHeaderRE.FindAllSubmatchIndex(data, -1)
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("not a valid PDF: no objects found")
+		return nil, nil, nil, fmt.Errorf("not a valid PDF: no objects found")
 	}
 	if len(matches) > limits.MaxObjects {
-		return nil, ErrObjectLimit
+		return nil, nil, nil, ErrObjectLimit
 	}
-
 	streamSpans := findStreamByteRanges(data)
-
-	type scannedObj struct {
-		num    int
-		gen    int
-		offset int64
-	}
-	var scanned []scannedObj
+	scanned := make([]scannedObjHeader, 0, len(matches))
+	located := make(map[int]xrefEntry, len(matches))
 	for _, m := range matches {
 		headerStart := m[2]
 		if offsetInSpans(headerStart, streamSpans) {
@@ -447,15 +508,60 @@ func repairXRefByScan(data []byte, limits Limits, budget *budgetTracker) (*xrefT
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		scanned = append(scanned, scannedObj{num: objNum, gen: genNum, offset: int64(headerStart)})
-		tbl.entries[objNum] = xrefEntry{
+		scanned = append(scanned, scannedObjHeader{num: objNum, gen: genNum, offset: int64(headerStart)})
+		located[objNum] = xrefEntry{
 			kind:   xrefUncompressed,
 			offset: int64(headerStart),
 			gen:    genNum,
 		}
 	}
 	if len(scanned) == 0 {
-		return nil, fmt.Errorf("not a valid PDF: no objects found outside streams")
+		return nil, streamSpans, nil, fmt.Errorf("not a valid PDF: no objects found outside streams")
+	}
+	return scanned, streamSpans, located, nil
+}
+
+func fillXRefGaps(data []byte, tbl *xrefTable, limits Limits) {
+	if tbl == nil {
+		return
+	}
+	needScan := false
+	if e0, ok := tbl.entries[0]; ok && e0.kind == xrefUncompressed {
+		needScan = true
+	} else {
+		for num := range tbl.setAside {
+			if _, ok := tbl.entries[num]; !ok {
+				needScan = true
+				break
+			}
+		}
+	}
+	if !needScan {
+		return
+	}
+	_, _, located, err := scanObjectHeaders(data, limits)
+	if err != nil || len(located) == 0 {
+		return
+	}
+	for num, entry := range located {
+		if num == 0 {
+			continue
+		}
+		if _, exists := tbl.entries[num]; !exists && (tbl.shiftedEnds[num] || tbl.setAside[num]) {
+			tbl.entries[num] = entry
+		}
+	}
+	tbl.located = located
+}
+
+func repairXRefByScan(data []byte, limits Limits, budget *budgetTracker) (*xrefTable, error) {
+	scanned, streamSpans, located, err := scanObjectHeaders(data, limits)
+	if err != nil {
+		return nil, err
+	}
+	tbl := &xrefTable{
+		entries:  located,
+		fromScan: true,
 	}
 
 	// Sort newest-offset first for deterministic XRef-stream and Catalog inspection.

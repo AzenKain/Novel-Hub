@@ -511,6 +511,9 @@ func parseXLSXStylesWithPalette(data []byte, theme [12]uint32) ([]Style, map[int
 			switch t.Name.Local {
 			case "indexedColors":
 				inIndexedColors = false
+				if customIdx > 0 && customIdx < len(palette) {
+					palette = palette[:customIdx]
+				}
 			case "fonts", "fills", "borders":
 				section = ""
 			case "cellXfs":
@@ -528,7 +531,7 @@ func parseXLSXStylesWithPalette(data []byte, theme [12]uint32) ([]Style, map[int
 					fills = append(fills, *curFill)
 					curFill = nil
 				}
-			case "top", "right", "bottom", "left", "start", "end":
+			case "top", "right", "bottom", "left", "start", "end", "diagonal":
 				borderEdge = ""
 			case "border":
 				if curBorder != nil {
@@ -607,16 +610,13 @@ func parseXLSXStylesWithPalette(data []byte, theme [12]uint32) ([]Style, map[int
 	return styles, numFmts, palette
 }
 
-func parseXLSXDxfs(data []byte, theme [12]uint32, palette []uint32) []dxfStyle {
+func parseXLSXDxfs(data []byte, theme [12]uint32, palette []uint32, numFmts map[int]string) []dxfStyle {
 	if len(data) == 0 {
 		return nil
 	}
 	dec := newBoundedXMLDecoder(data)
 	var out []dxfStyle
 	inDxfs := false
-	inFill := false
-	inFont := false
-	var cur *dxfStyle
 	for {
 		tok, err := dec.Token()
 		if err != nil {
@@ -629,46 +629,204 @@ func parseXLSXDxfs(data []byte, theme [12]uint32, palette []uint32) []dxfStyle {
 				inDxfs = true
 			case "dxf":
 				if inDxfs {
-					cur = &dxfStyle{}
+					out = append(out, parseSingleDxfElement(dec, theme, palette, numFmts))
 				}
+			}
+		case xml.EndElement:
+			if t.Name.Local == "dxfs" {
+				inDxfs = false
+			}
+		}
+	}
+	return out
+}
+
+func parseSingleDxfElement(dec *boundedXMLDecoder, theme [12]uint32, palette []uint32, numFmts map[int]string) dxfStyle {
+	var cur dxfStyle
+	inFill := false
+	inFont := false
+	inBorder := false
+	borderEdge := ""
+	patType := ""
+	fgHex := ""
+	bgHex := ""
+	boolPtr := func(v bool) *bool { return &v }
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			switch t.Name.Local {
 			case "fill":
-				if cur != nil {
-					inFill = true
+				inFill = true
+				patType = ""
+				fgHex = ""
+				bgHex = ""
+			case "patternFill":
+				if inFill {
+					patType = strings.ToLower(strings.TrimSpace(attrVal(t.Attr, "patternType")))
 				}
 			case "font":
-				if cur != nil {
-					inFont = true
+				inFont = true
+			case "border":
+				inBorder = true
+				borderEdge = ""
+			case "top", "right", "bottom", "left", "start", "end":
+				if inBorder {
+					borderEdge = t.Name.Local
+					if st := strings.TrimSpace(attrVal(t.Attr, "style")); st != "" && st != "none" {
+						side := &BorderSide{Style: mapBorderStyle(st)}
+						switch borderEdge {
+						case "top":
+							cur.BorderTop = side
+						case "right", "end":
+							if cur.BorderRight == nil {
+								cur.BorderRight = side
+							}
+						case "bottom":
+							cur.BorderBottom = side
+						case "left", "start":
+							if cur.BorderLeft == nil {
+								cur.BorderLeft = side
+							}
+						}
+					}
 				}
-			case "bgColor", "fgColor":
-				if cur != nil && inFill && cur.FillColor == "" {
+			case "b":
+				if inFont {
+					cur.Bold = boolPtr(attrBool(t.Attr, "val", true))
+				}
+			case "i":
+				if inFont {
+					cur.Italic = boolPtr(attrBool(t.Attr, "val", true))
+				}
+			case "u":
+				if inFont {
+					uVal := strings.ToLower(strings.TrimSpace(attrVal(t.Attr, "val")))
+					cur.Underline = boolPtr(uVal != "none")
+				}
+			case "strike":
+				if inFont {
+					cur.Strike = boolPtr(attrBool(t.Attr, "val", true))
+				}
+			case "sz":
+				if inFont {
+					if sz, ok := parseFiniteFloat(attrVal(t.Attr, "val")); ok && sz > 0 && sz <= 409 {
+						v := sz
+						cur.FontSize = &v
+					}
+				}
+			case "name", "rFont":
+				if inFont && cur.FontName == "" {
+					if nm := strings.TrimSpace(attrVal(t.Attr, "val")); nm != "" {
+						cur.FontName = nm
+					}
+				}
+			case "numFmt":
+				if fc := attrVal(t.Attr, "formatCode"); fc != "" {
+					cur.NumFmt = fc
+				} else if idStr := attrVal(t.Attr, "numFmtId"); idStr != "" {
+					if id, perr := strconv.Atoi(idStr); perr == nil {
+						if c, ok := numFmts[id]; ok {
+							cur.NumFmt = c
+						} else if c := BuiltinNumFmt(id); c != "" {
+							cur.NumFmt = c
+						}
+					}
+				}
+			case "alignment":
+				if h := mapHAlign(attrVal(t.Attr, "horizontal")); h != "" {
+					cur.HAlign = h
+				}
+				if v := mapVAlign(attrVal(t.Attr, "vertical")); v != "" {
+					cur.VAlign = v
+				}
+				if attrVal(t.Attr, "wrapText") != "" {
+					cur.WrapText = boolPtr(attrBool(t.Attr, "wrapText", false))
+				}
+				if ind, err := strconv.Atoi(attrVal(t.Attr, "indent")); err == nil && ind >= 0 {
+					cur.Indent = &ind
+				}
+				if rot, err := strconv.Atoi(attrVal(t.Attr, "textRotation")); err == nil && rot != 0 {
+					if rot > 90 && rot <= 180 {
+						rot = -(rot - 90)
+					}
+					cur.Rotation = &rot
+				}
+			case "fgColor":
+				if inFill && fgHex == "" {
 					if c := resolveColorSpec(captureColorSpec(t.Attr), theme, palette, false); c != "" {
-						cur.FillColor = c
+						fgHex = c
+					}
+				}
+			case "bgColor":
+				if inFill && bgHex == "" {
+					if c := resolveColorSpec(captureColorSpec(t.Attr), theme, palette, false); c != "" {
+						bgHex = c
 					}
 				}
 			case "color":
-				if cur != nil && inFont && cur.FontColor == "" {
+				if inBorder && borderEdge != "" {
+					c := resolveColorSpec(captureColorSpec(t.Attr), theme, palette, false)
+					if c != "" {
+						switch borderEdge {
+						case "top":
+							if cur.BorderTop != nil {
+								cur.BorderTop.Color = c
+							}
+						case "right", "end":
+							if cur.BorderRight != nil {
+								cur.BorderRight.Color = c
+							}
+						case "bottom":
+							if cur.BorderBottom != nil {
+								cur.BorderBottom.Color = c
+							}
+						case "left", "start":
+							if cur.BorderLeft != nil {
+								cur.BorderLeft.Color = c
+							}
+						}
+					}
+				} else if inFont && cur.FontColor == "" {
 					if c := resolveColorSpec(captureColorSpec(t.Attr), theme, palette, true); c != "" {
 						cur.FontColor = c
 					}
 				}
 			}
 		case xml.EndElement:
+			depth--
 			switch t.Name.Local {
-			case "dxfs":
-				inDxfs = false
 			case "fill":
+				if inFill && patType != "none" {
+					if patType == "" || patType == "solid" {
+						if fgHex != "" {
+							cur.FillColor = fgHex
+						} else if bgHex != "" {
+							cur.FillColor = bgHex
+						}
+					} else if bgHex != "" {
+						cur.FillColor = bgHex
+					} else if fgHex != "" {
+						cur.FillColor = fgHex
+					}
+				}
 				inFill = false
 			case "font":
 				inFont = false
-			case "dxf":
-				if cur != nil {
-					out = append(out, *cur)
-					cur = nil
-				}
+			case "top", "right", "bottom", "left", "start", "end":
+				borderEdge = ""
+			case "border":
+				inBorder = false
+				borderEdge = ""
 			}
 		}
 	}
-	return out
+	return cur
 }
 
 func mapBorderStyle(s string) string {
@@ -690,7 +848,7 @@ func mapBorderStyle(s string) string {
 
 func mapHAlign(s string) string {
 	switch strings.ToLower(s) {
-	case "left", "center", "right", "justify":
+	case "left", "center", "right", "justify", "fill", "distributed":
 		return strings.ToLower(s)
 	case "centercontinuous":
 		return "centerContinuous"

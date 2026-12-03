@@ -140,7 +140,11 @@ var (
 
 // SerialToTime converts an Excel serial number (1900 or 1904 epoch) to UTC time.Time.
 func SerialToTime(serial float64, date1904 bool) (time.Time, bool) {
-	if math.IsNaN(serial) || math.IsInf(serial, 0) || serial < 0 || serial > 2958466 {
+	maxSerial := 2958466.0
+	if date1904 {
+		maxSerial = 2957003.0
+	}
+	if math.IsNaN(serial) || math.IsInf(serial, 0) || serial < 0 || serial > maxSerial {
 		return time.Time{}, false
 	}
 	wholeDays := math.Floor(serial + 1e-11)
@@ -207,24 +211,32 @@ func IsDateFormat(code string) bool {
 }
 
 func computeIsDateFormat(code string) bool {
-	sec := firstNumSection(code)
-	_, strippedTagFree := extractSectionColor(stripLocalePrefix(sec))
-	stripped := stripQuotedAndBrackets(strippedTagFree)
-	// Reject date classification if numeric placeholders (0, #, ?) appear outside fractional seconds after `s.`
-	if hasNonSubsecondPlaceholders(stripped) {
-		return false
+	sections := getCachedFormatSections(code)
+	for _, sec := range sections {
+		_, strippedTagFree := extractSectionColor(stripLocalePrefix(sec))
+		stripped := stripQuotedAndBrackets(strippedTagFree)
+		if strings.TrimSpace(stripped) == "" || stripped == "@" {
+			continue
+		}
+		if hasNonSubsecondPlaceholders(stripped) {
+			continue
+		}
+		lower := strings.ToLower(stripped)
+		if strings.ContainsAny(lower, "ymdhseb") &&
+			(strings.Contains(lower, "y") ||
+				strings.Contains(lower, "d") ||
+				strings.Contains(lower, "h") ||
+				strings.Contains(lower, "s") ||
+				strings.Contains(lower, "e") ||
+				strings.Contains(lower, "m/") ||
+				strings.Contains(lower, "/m") ||
+				strings.Contains(lower, "-m") ||
+				strings.Contains(lower, "m-") ||
+				strings.Contains(lower, "mm")) {
+			return true
+		}
 	}
-	lower := strings.ToLower(stripped)
-	return strings.ContainsAny(lower, "ymdhs") &&
-		(strings.Contains(lower, "y") ||
-			strings.Contains(lower, "d") ||
-			strings.Contains(lower, "h") ||
-			strings.Contains(lower, "s") ||
-			strings.Contains(lower, "m/") ||
-			strings.Contains(lower, "/m") ||
-			strings.Contains(lower, "-m") ||
-			strings.Contains(lower, "m-") ||
-			strings.Contains(lower, "mm"))
+	return false
 }
 
 func hasNonSubsecondPlaceholders(stripped string) bool {
@@ -763,6 +775,10 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 		dayVal = 29
 		monthVal = 2
 		monthName = "February"
+	} else if strings.Contains(lower, "b2") {
+		// Kuwaiti/Islamic tabular calendar conversion when B2 modifier is active.
+		hy, hm, hd := gregorianToHijriTabular(yearVal, monthVal, dayVal)
+		yearVal, monthVal, dayVal = hy, hm, hd
 	}
 
 	var out strings.Builder
@@ -790,6 +806,8 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 		if ch == '_' || ch == '*' {
 			if ch == '_' {
 				out.WriteByte(' ')
+			} else if ch == '*' && i+1 < len(sec) {
+				out.WriteByte(sec[i+1])
 			}
 			if i+1 < len(sec) {
 				i += 2
@@ -820,7 +838,11 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 					lastWasHour = false
 				case "s", "ss":
 					secs := totalMS / 1000
-					out.WriteString(strconv.FormatInt(secs, 10))
+					if tag == "ss" && secs < 10 {
+						writeFixedDigits(&out, secs, 2)
+					} else {
+						out.WriteString(strconv.FormatInt(secs, 10))
+					}
 					lastWasHour = false
 				}
 				i += end + 1
@@ -847,15 +869,28 @@ func formatDateCode(serial float64, sec string, date1904 bool) string {
 			}
 			i += 3
 			continue
-		case strings.HasPrefix(lowRest, "yyyy"):
+		case strings.HasPrefix(lowRest, "b1"), strings.HasPrefix(lowRest, "b2"):
+			i += 2
+			continue
+		case strings.HasPrefix(lowRest, "eeee"), strings.HasPrefix(lowRest, "yyyy"):
 			writeFixedDigits(&out, int64(yearVal), 4)
 			lastWasHour = false
 			i += 4
 			continue
-		case strings.HasPrefix(lowRest, "yy"):
+		case strings.HasPrefix(lowRest, "ee"), strings.HasPrefix(lowRest, "yy"):
 			writeFixedDigits(&out, int64(yearVal%100), 2)
 			lastWasHour = false
 			i += 2
+			continue
+		case ch == 'e' || ch == 'E':
+			out.WriteString(strconv.Itoa(yearVal))
+			lastWasHour = false
+			i++
+			continue
+		case strings.HasPrefix(lowRest, "mmmmm"):
+			out.WriteByte(monthName[0])
+			lastWasHour = false
+			i += 5
 			continue
 		case strings.HasPrefix(lowRest, "mmmm"):
 			out.WriteString(monthName)
@@ -1029,12 +1064,12 @@ func formatNumericSection(val float64, sec string, suppressMinus bool) string {
 	}
 
 	useGrouping := hasInternalGroupingComma(clean)
-	_, decClean, hasDot := strings.Cut(clean, ".")
+	intClean, decClean, hasDot := strings.Cut(clean, ".")
 	decDigits, minIntDigits := analyzePlaceholders(clean)
 
 	neg := !suppressMinus && scaled < 0
 	absVal := math.Abs(scaled)
-	rounded := strconv.FormatFloat(absVal, 'f', decDigits, 64)
+	rounded := roundExcelDecimalHalfUp(absVal, decDigits)
 	intPart, fracPart, _ := strings.Cut(rounded, ".")
 
 	for len(intPart) < minIntDigits {
@@ -1046,12 +1081,33 @@ func formatNumericSection(val float64, sec string, suppressMinus bool) string {
 	if useGrouping && len(intPart) > 3 {
 		intPart = insertCommas(intPart)
 	}
+	intQSlots := strings.Count(intClean, "?") + strings.Count(intClean, "0") + strings.Count(intClean, "#")
+	if strings.Contains(intClean, "?") && len(intPart) < intQSlots {
+		intPart = strings.Repeat(" ", intQSlots-len(intPart)) + intPart
+	}
 
-	// Trim trailing optional '#' zeros in fractional part while retaining required '0' digits.
+	// Trim trailing optional '#' zeros in fractional part while retaining required '0' digits,
+	// and replace trailing '?' insignificant zeros with spaces.
 	if hasDot && len(fracPart) > 0 {
 		minReqDec := strings.LastIndexByte(decClean, '0') + 1
-		for len(fracPart) > minReqDec && strings.HasSuffix(fracPart, "0") {
+		minQDec := strings.LastIndexByte(decClean, '?') + 1
+		trimTo := minReqDec
+		if minQDec > trimTo {
+			trimTo = minQDec
+		}
+		for len(fracPart) > trimTo && strings.HasSuffix(fracPart, "0") {
 			fracPart = fracPart[:len(fracPart)-1]
+		}
+		if minQDec > minReqDec && len(fracPart) > minReqDec {
+			b := []byte(fracPart)
+			for idx := len(b) - 1; idx >= minReqDec; idx-- {
+				if b[idx] == '0' && idx < len(decClean) && decClean[idx] == '?' {
+					b[idx] = ' '
+				} else {
+					break
+				}
+			}
+			fracPart = string(b)
 		}
 	}
 
@@ -1184,8 +1240,8 @@ func renderPlainLiterals(sec string) string {
 		if ch == '_' || ch == '*' {
 			if ch == '_' {
 				out.WriteByte(' ')
-			} else if ch == '*' && i+1 < len(sec) && sec[i+1] == ' ' {
-				out.WriteByte(' ')
+			} else if ch == '*' && i+1 < len(sec) {
+				out.WriteByte(sec[i+1])
 			}
 			i++
 			continue
@@ -1300,8 +1356,8 @@ func spliceFormattedNumber(sec string, numStr string) string {
 		if ch == '_' || ch == '*' {
 			if ch == '_' {
 				out.WriteByte(' ')
-			} else if ch == '*' && i+1 < len(sec) && sec[i+1] == ' ' {
-				out.WriteByte(' ')
+			} else if ch == '*' && i+1 < len(sec) {
+				out.WriteByte(sec[i+1])
 			}
 			i++
 			continue
@@ -1340,17 +1396,17 @@ func formatScientific(val float64, sec, clean string) string {
 		expMinDigits = 1
 	}
 
-	// Engineering notation if integer part of mantissa has multiple `#` / `0` slots (`##0.0E+0`)
+	// Engineering notation if integer part of mantissa has multiple `#` / `0` / `?` slots (`##0.0E+0` or `##.0E+0`)
 	intMant, _, _ := strings.Cut(mant, ".")
-	engWidth := strings.Count(intMant, "0") + strings.Count(intMant, "#")
+	engWidth := strings.Count(intMant, "0") + strings.Count(intMant, "#") + strings.Count(intMant, "?")
 	decDigits, _ := analyzePlaceholders(mant)
 
 	var core string
-	if engWidth >= 3 && val != 0 {
+	if engWidth >= 2 && val != 0 {
 		absV := math.Abs(val)
 		exp3 := int(math.Floor(math.Log10(absV)/3.0)) * 3
 		scaled := absV / math.Pow10(exp3)
-		scaledStr := strconv.FormatFloat(scaled, 'f', decDigits, 64)
+		scaledStr := roundExcelDecimalHalfUp(scaled, decDigits)
 		// Carry exponent when rounding pushes a 3-digit engineering mantissa to 1000+ (e.g. 999.99 -> 1.0E+3).
 		intDigits := scaledStr
 		if dot := strings.IndexByte(scaledStr, '.'); dot >= 0 {
@@ -1508,6 +1564,23 @@ func formatFraction(val float64, sec, clean string) string {
 		whole++
 		bestNum = 0
 	}
+	numMinDigits, denMinDigits := 0, 0
+	if len(parts) == 2 {
+		_, numSpec, hasSp := strings.Cut(parts[0], " ")
+		if !hasSp {
+			numSpec = parts[0]
+		}
+		numMinDigits = strings.Count(numSpec, "0")
+		denMinDigits = strings.Count(parts[1], "0")
+	}
+	fmtNum := strconv.Itoa(bestNum)
+	for len(fmtNum) < numMinDigits {
+		fmtNum = "0" + fmtNum
+	}
+	fmtDen := strconv.Itoa(bestDen)
+	for len(fmtDen) < denMinDigits {
+		fmtDen = "0" + fmtDen
+	}
 	prefix := ""
 	if neg {
 		prefix = "-"
@@ -1520,9 +1593,9 @@ func formatFraction(val float64, sec, clean string) string {
 			core = "0"
 		}
 	} else if hasWhole && whole > 0 {
-		core = fmt.Sprintf("%s%.0f %d/%d", prefix, whole, bestNum, bestDen)
+		core = fmt.Sprintf("%s%.0f %s/%s", prefix, whole, fmtNum, fmtDen)
 	} else {
-		core = fmt.Sprintf("%s%d/%d", prefix, bestNum, bestDen)
+		core = fmt.Sprintf("%s%s/%s", prefix, fmtNum, fmtDen)
 	}
 	return spliceScientificOrFraction(sec, core)
 }
@@ -1552,8 +1625,8 @@ func spliceScientificOrFraction(sec, core string) string {
 		if ch == '_' || ch == '*' {
 			if ch == '_' {
 				out.WriteByte(' ')
-			} else if ch == '*' && i+1 < len(sec) && sec[i+1] == ' ' {
-				out.WriteByte(' ')
+			} else if ch == '*' && i+1 < len(sec) {
+				out.WriteByte(sec[i+1])
 			}
 			i++
 			continue
@@ -1574,4 +1647,102 @@ func spliceScientificOrFraction(sec, core string) string {
 		return core
 	}
 	return out.String()
+}
+
+// roundExcelDecimalHalfUp converts binary float64 to Excel's 15 significant decimal digits
+// before performing decimal half-away-from-zero rounding (e.g. 1.005 with decDigits=2 -> "1.01").
+func roundExcelDecimalHalfUp(absVal float64, decDigits int) string {
+	if decDigits < 0 {
+		decDigits = 0
+	}
+	if decDigits > 15 {
+		decDigits = 15
+	}
+	if absVal == 0 || !isFiniteFloat(absVal) {
+		return strconv.FormatFloat(absVal, 'f', decDigits, 64)
+	}
+	g := strconv.FormatFloat(absVal, 'g', 15, 64)
+	mant, expStr, hasExp := strings.Cut(g, "e")
+	if !hasExp {
+		mant, expStr, hasExp = strings.Cut(g, "E")
+	}
+	intStr, fracStr, _ := strings.Cut(mant, ".")
+	digits := intStr + fracStr
+	dotPos := len(intStr)
+	if hasExp {
+		expVal, err := strconv.Atoi(expStr)
+		if err != nil {
+			return strconv.FormatFloat(absVal, 'f', decDigits, 64)
+		}
+		dotPos += expVal
+	}
+	var normInt, normFrac string
+	if dotPos <= 0 {
+		normInt = "0"
+		normFrac = strings.Repeat("0", -dotPos) + digits
+	} else if dotPos >= len(digits) {
+		normInt = digits + strings.Repeat("0", dotPos-len(digits))
+		normFrac = ""
+	} else {
+		normInt = digits[:dotPos]
+		normFrac = digits[dotPos:]
+	}
+	normInt = strings.TrimLeft(normInt, "0")
+	if normInt == "" {
+		normInt = "0"
+	}
+	for len(normFrac) < decDigits+1 {
+		normFrac += "0"
+	}
+	roundUp := normFrac[decDigits] >= '5'
+	fracBuf := []byte(normFrac[:decDigits])
+	intBuf := []byte(normInt)
+	if roundUp {
+		carry := true
+		for i := len(fracBuf) - 1; i >= 0 && carry; i-- {
+			if fracBuf[i] == '9' {
+				fracBuf[i] = '0'
+			} else {
+				fracBuf[i]++
+				carry = false
+			}
+		}
+		for i := len(intBuf) - 1; i >= 0 && carry; i-- {
+			if intBuf[i] == '9' {
+				intBuf[i] = '0'
+			} else {
+				intBuf[i]++
+				carry = false
+			}
+		}
+		if carry {
+			intBuf = append([]byte{'1'}, intBuf...)
+		}
+	}
+	if decDigits == 0 {
+		return string(intBuf)
+	}
+	return string(intBuf) + "." + string(fracBuf)
+}
+
+func gregorianToHijriTabular(y, m, d int) (int, int, int) {
+	if m < 3 {
+		y--
+		m += 12
+	}
+	a := y / 100
+	b := 2 - a + (a / 4)
+	if y < 1583 {
+		b = 0
+	}
+	jd := int(math.Floor(365.25*float64(y+4716))) + int(math.Floor(30.6001*float64(m+1))) + d + b - 1524
+	l := jd - 1948440 + 10632
+	n := (l - 1) / 10631
+	l = l - 10631*n + 354
+	j := ((10985 - l) / 5316) * ((50 * l) / 17719) + (l/5670)*((43*l)/15238)
+	l = l - ((30-j)/15)*((17719*j)/50) - (j/16)*((15238*j)/43) + 29
+	hm := (24 * l) / 709
+	hd := l - (709*hm)/24
+	hy := 30*n + j - 30
+	return hy, hm, hd
 }

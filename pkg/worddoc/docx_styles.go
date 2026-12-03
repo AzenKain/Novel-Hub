@@ -459,13 +459,13 @@ func parseDocxStylesXML(doc *Document, theme *docxTheme, data []byte) {
 				}
 			case "tcPr":
 				if curStyle != nil {
-					parseDocxStyleTcPrInto(dec, theme, &curStyle.TableCellShading, &curStyle.TableCellVAlign, &curStyle.Para.Align)
+					parseDocxStyleTcPrInto(dec, theme, &curStyle.TableCellShading, &curStyle.TableCellVAlign, &curStyle.Para.Align, &curStyle.TableBorders)
 				} else {
 					skipElement(dec)
 				}
 			case "tblPr":
 				if curStyle != nil {
-					parseDocxStyleTblPrInto(dec, theme, &curStyle.TableCellShading, &curStyle.Para.Align)
+					parseDocxStyleTblPrInto(dec, theme, &curStyle.TableCellShading, &curStyle.Para.Align, &curStyle.TableBorders)
 				} else {
 					skipElement(dec)
 				}
@@ -730,7 +730,9 @@ func parseDocxNumberingXML(doc *Document, theme *docxTheme, data []byte) {
 func parseDocxPPrInto(dec *xml.Decoder, theme *docxTheme, out *ParaProps) {
 	depth := 1
 	inNumPr := false
+	inListPr := false
 	inPBdr := false
+	inTabs := false
 
 	for depth > 0 {
 		tok, err := dec.Token()
@@ -744,9 +746,26 @@ func parseDocxPPrInto(dec *xml.Decoder, theme *docxTheme, out *ParaProps) {
 		case xml.StartElement:
 			depth++
 			switch t.Name.Local {
-			case "pPrChange", "sectPrChange", "rPr", "tblPr":
+			case "pPrChange", "sectPrChange", "tblPr":
 				skipElement(dec)
 				depth--
+			case "rPr":
+				var markChar CharProps
+				parseDocxRPrInto(dec, theme, &markChar)
+				if markChar.Hidden != TriUnset {
+					out.MarkHidden = markChar.Hidden
+				}
+				depth--
+			case "framePr":
+				dc := strings.ToLower(strings.TrimSpace(attrVal(t.Attr, "dropCap")))
+				if dc == "drop" || dc == "margin" {
+					out.DropCap = dc
+					if lnStr := attrVal(t.Attr, "lines"); lnStr != "" {
+						if ln, err := strconv.Atoi(lnStr); err == nil && ln > 0 && ln <= 20 {
+							out.DropCapLines = ln
+						}
+					}
+				}
 			case "pStyle":
 				out.StyleID = attrVal(t.Attr, "val")
 			case "jc":
@@ -757,10 +776,12 @@ func parseDocxPPrInto(dec *xml.Decoder, theme *docxTheme, out *ParaProps) {
 					out.Align = AlignCenter
 				case "right", "end":
 					out.Align = AlignRight
-				case "both", "distribute":
+				case "both", "distribute", "lowkashida", "mediumkashida", "highkashida":
 					out.Align = AlignJustify
 				}
-			case "outlineLvl":
+			case "bidi":
+				out.Bidi = parseOOXMLBool(t.Attr)
+			case "outlineLvl", "outline-lvl":
 				if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
 					out.OutlineLevel = intPtr(v)
 				}
@@ -771,21 +792,47 @@ func parseDocxPPrInto(dec *xml.Decoder, theme *docxTheme, out *ParaProps) {
 				if v, ok := twipsAttr(t.Attr, "right", "end"); ok {
 					out.IndentRightPt = floatPtr(v)
 				}
-				if v, ok := twipsAttr(t.Attr, "firstLine"); ok {
-					out.FirstLinePt = floatPtr(v)
-				} else if v, ok := twipsAttr(t.Attr, "hanging"); ok {
+				if v, ok := twipsAttr(t.Attr, "hanging"); ok {
 					out.FirstLinePt = floatPtr(-v)
+				} else if v, ok := twipsAttr(t.Attr, "firstLine", "first-line"); ok {
+					out.FirstLinePt = floatPtr(v)
+				}
+				if v, ok := charsAttr(t.Attr, "leftChars", "startChars", "left-chars"); ok {
+					out.IndentLeftChars = floatPtr(v)
+				}
+				if v, ok := charsAttr(t.Attr, "rightChars", "endChars", "right-chars"); ok {
+					out.IndentRightChars = floatPtr(v)
+				}
+				hc, hasHC := charsAttr(t.Attr, "hangingChars", "hanging-chars")
+				fc, hasFC := charsAttr(t.Attr, "firstLineChars", "first-line-chars")
+				if hasHC && (hc != 0 || !hasFC) {
+					out.FirstLineChars = floatPtr(-hc)
+				} else if hasFC {
+					out.FirstLineChars = floatPtr(fc)
 				}
 			case "spacing":
 				if v, ok := twipsAttr(t.Attr, "before"); ok {
 					out.SpaceBeforePt = floatPtr(v)
 				}
+				if bAuto := strings.ToLower(strings.TrimSpace(attrVal(t.Attr, "beforeAutospacing"))); bAuto == "1" || bAuto == "true" || bAuto == "on" {
+					out.SpaceBeforePt = floatPtr(14.0)
+				} else if bAuto := strings.ToLower(strings.TrimSpace(attrVal(t.Attr, "before-autospacing"))); bAuto == "1" || bAuto == "true" || bAuto == "on" {
+					out.SpaceBeforePt = floatPtr(14.0)
+				}
 				if v, ok := twipsAttr(t.Attr, "after"); ok {
 					out.SpaceAfterPt = floatPtr(v)
+				}
+				if aAuto := strings.ToLower(strings.TrimSpace(attrVal(t.Attr, "afterAutospacing"))); aAuto == "1" || aAuto == "true" || aAuto == "on" {
+					out.SpaceAfterPt = floatPtr(14.0)
+				} else if aAuto := strings.ToLower(strings.TrimSpace(attrVal(t.Attr, "after-autospacing"))); aAuto == "1" || aAuto == "true" || aAuto == "on" {
+					out.SpaceAfterPt = floatPtr(14.0)
 				}
 				if vStr := attrVal(t.Attr, "line"); vStr != "" {
 					if v, err := strconv.ParseFloat(vStr, 64); err == nil && isFiniteFloat(v) {
 						rule := strings.ToLower(attrVal(t.Attr, "lineRule"))
+						if rule == "" {
+							rule = strings.ToLower(attrVal(t.Attr, "line-rule"))
+						}
 						if rule == "exact" || rule == "atleast" {
 							out.LineSpacingPt = floatPtr(v / 20.0)
 						} else if v > 0 {
@@ -801,29 +848,79 @@ func parseDocxPPrInto(dec *xml.Decoder, theme *docxTheme, out *ParaProps) {
 				}
 			case "pBdr":
 				inPBdr = true
-			case "left":
+			case "top", "left", "start", "bottom", "right", "end", "between":
 				if inPBdr {
-					val := strings.ToLower(attrVal(t.Attr, "val"))
-					if val != "" && val != "none" && val != "nil" {
-						out.HasLeftBorder = true
+					b := parseDocxBorder(t.Attr, theme)
+					if out.Borders == nil {
+						out.Borders = &BorderBox{}
+					}
+					switch t.Name.Local {
+					case "top":
+						out.Borders.Top = b
+					case "left", "start":
+						out.Borders.Left = b
+						if b != nil && b.Style != "none" && b.Style != "" {
+							out.HasLeftBorder = true
+						}
+					case "bottom":
+						out.Borders.Bottom = b
+					case "right", "end":
+						out.Borders.Right = b
+					case "between":
+						out.Borders.InsideH = b
 					}
 				}
-			case "keepNext":
+			case "tabs":
+				inTabs = true
+			case "tab":
+				if inTabs {
+					val := strings.ToLower(strings.TrimSpace(attrVal(t.Attr, "val")))
+					leader := strings.ToLower(strings.TrimSpace(attrVal(t.Attr, "leader")))
+					if posPt, ok := twipsAttr(t.Attr, "pos"); ok {
+						if val == "clear" {
+							filtered := out.Tabs[:0]
+							for _, ts := range out.Tabs {
+								if math.Abs(ts.PosPt-posPt) > 0.5 {
+									filtered = append(filtered, ts)
+								}
+							}
+							out.Tabs = filtered
+						} else {
+							if val == "" {
+								val = "left"
+							}
+							if len(out.Tabs) < 64 {
+								out.Tabs = append(out.Tabs, TabStop{PosPt: posPt, Align: val, Leader: leader})
+							}
+						}
+					}
+				}
+			case "keepNext", "keep-next":
 				out.KeepNext = parseOOXMLBool(t.Attr)
-			case "pageBreakBefore":
+			case "keepLines", "keep-lines":
+				out.KeepLines = parseOOXMLBool(t.Attr)
+			case "pageBreakBefore", "page-break-before":
 				out.PageBreakBefore = parseOOXMLBool(t.Attr)
-			case "suppressAutoHyphens":
+			case "suppressAutoHyphens", "suppress-auto-hyphens":
 				// ignore
 			case "numPr":
 				inNumPr = true
+			case "listPr":
+				inListPr = true
 			case "numId":
 				if inNumPr {
 					if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
 						out.NumID = intPtr(v)
 					}
 				}
+			case "ilfo":
+				if inListPr {
+					if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
+						out.NumID = intPtr(v)
+					}
+				}
 			case "ilvl":
-				if inNumPr {
+				if inNumPr || inListPr {
 					if v, err := strconv.Atoi(attrVal(t.Attr, "val")); err == nil {
 						out.NumLevel = intPtr(v)
 					}
@@ -833,8 +930,12 @@ func parseDocxPPrInto(dec *xml.Decoder, theme *docxTheme, out *ParaProps) {
 			switch t.Name.Local {
 			case "numPr":
 				inNumPr = false
+			case "listPr":
+				inListPr = false
 			case "pBdr":
 				inPBdr = false
+			case "tabs":
+				inTabs = false
 			}
 			depth--
 		}
@@ -874,6 +975,9 @@ func parseDocxRPrInto(dec *xml.Decoder, theme *docxTheme, out *CharProps) {
 				}
 				if font == "" {
 					font = attrVal(t.Attr, "hAnsi")
+					if font == "" {
+						font = attrVal(t.Attr, "h-ansi")
+					}
 				}
 				if font == "" {
 					if thSlot := attrVal(t.Attr, "eastAsiaTheme"); thSlot != "" {
@@ -882,6 +986,9 @@ func parseDocxRPrInto(dec *xml.Decoder, theme *docxTheme, out *CharProps) {
 				}
 				if font == "" {
 					font = attrVal(t.Attr, "eastAsia")
+					if font == "" {
+						font = attrVal(t.Attr, "fareast")
+					}
 				}
 				if font == "" {
 					font = attrVal(t.Attr, "cs")
@@ -889,25 +996,27 @@ func parseDocxRPrInto(dec *xml.Decoder, theme *docxTheme, out *CharProps) {
 				if font != "" {
 					out.FontFamily = font
 				}
-			case "sz", "szCs":
-				// Prefer w:sz over w:szCs when w:sz already present.
-				if t.Name.Local == "szCs" && out.FontSizePt != nil {
+			case "sz", "szCs", "sz-cs":
+				// Prefer w:sz over w:szCs/sz-cs when w:sz already present.
+				if (t.Name.Local == "szCs" || t.Name.Local == "sz-cs") && out.FontSizePt != nil {
 					break
 				}
 				if v, err := strconv.ParseFloat(attrVal(t.Attr, "val"), 64); err == nil && isFinitePositiveFloat(v) {
 					out.FontSizePt = floatPtr(v / 2.0)
 				}
-			case "b":
+			case "b", "b-cs":
 				out.Bold = parseOOXMLBool(t.Attr)
-			case "i":
+			case "i", "i-cs":
 				out.Italic = parseOOXMLBool(t.Attr)
+			case "rtl":
+				out.RTL = parseOOXMLBool(t.Attr)
 			case "strike", "dstrike":
 				out.Strike = parseOOXMLBool(t.Attr)
 			case "caps":
 				out.Caps = parseOOXMLBool(t.Attr)
-			case "smallCaps":
+			case "smallCaps", "small-caps":
 				out.SmallCaps = parseOOXMLBool(t.Attr)
-			case "vanish", "webHidden":
+			case "vanish", "webHidden", "web-hidden":
 				out.Hidden = parseOOXMLBool(t.Attr)
 			case "u":
 				val := strings.ToLower(attrVal(t.Attr, "val"))
@@ -936,7 +1045,7 @@ func parseDocxRPrInto(dec *xml.Decoder, theme *docxTheme, out *CharProps) {
 						out.HighlightHex = fill
 					}
 				}
-			case "vertAlign":
+			case "vertAlign", "vert-align":
 				va := strings.ToLower(attrVal(t.Attr, "val"))
 				if va == "superscript" || va == "subscript" || va == "baseline" {
 					out.VertAlign = va
@@ -949,6 +1058,10 @@ func parseDocxRPrInto(dec *xml.Decoder, theme *docxTheme, out *CharProps) {
 }
 
 func resolveDocxShdHex(attrs []xml.Attr, theme *docxTheme) string {
+	val := strings.ToLower(strings.TrimSpace(attrVal(attrs, "val")))
+	if val == "nil" {
+		return ""
+	}
 	fill := attrVal(attrs, "fill")
 	if tc := attrVal(attrs, "themeFill"); tc != "" {
 		if resolved := theme.resolveThemeColor(tc, attrVal(attrs, "themeFillTint"), attrVal(attrs, "themeFillShade")); resolved != "" {
@@ -956,14 +1069,97 @@ func resolveDocxShdHex(attrs []xml.Attr, theme *docxTheme) string {
 		}
 	}
 	norm := normalizeHexColor(fill)
+	if (norm == "" || strings.EqualFold(norm, "auto")) && val == "solid" {
+		fg := attrVal(attrs, "color")
+		if tc := attrVal(attrs, "themeColor"); tc != "" {
+			if resolved := theme.resolveThemeColor(tc, attrVal(attrs, "themeTint"), attrVal(attrs, "themeShade")); resolved != "" {
+				fg = resolved
+			}
+		}
+		norm = normalizeHexColor(fg)
+	}
 	if norm == "" || strings.EqualFold(norm, "auto") {
 		return ""
 	}
 	return norm
 }
 
-func parseDocxStyleTcPrInto(dec *xml.Decoder, theme *docxTheme, shdOut, vaOut *string, alignOut *Align) {
+func parseDocxBorder(attrs []xml.Attr, theme *docxTheme) *Border {
+	val := strings.ToLower(strings.TrimSpace(attrVal(attrs, "val")))
+	if val == "" || val == "none" || val == "nil" {
+		return &Border{Style: "none"}
+	}
+	style := "single"
+	switch val {
+	case "double", "triple", "thinThickSmallGap", "thickThinSmallGap", "thinThickThinSmallGap", "thinThickMediumGap", "thickThinMediumGap":
+		style = "double"
+	case "dotted":
+		style = "dotted"
+	case "dashed", "dashSmallGap", "dashDotStroked":
+		style = "dashed"
+	case "dotDash", "dotDotDash":
+		style = "dotDash"
+	case "wave", "doubleWave":
+		style = "wave"
+	case "thick":
+		style = "thick"
+	}
+	wPt := 0.5
+	if szStr := attrVal(attrs, "sz"); szStr != "" {
+		if sz, err := strconv.ParseFloat(szStr, 64); err == nil && sz > 0 {
+			wPt = sz / 8.0
+			if wPt < 0.25 {
+				wPt = 0.25
+			} else if wPt > 12 {
+				wPt = 12
+			}
+		}
+	}
+	col := attrVal(attrs, "color")
+	if tc := attrVal(attrs, "themeColor"); tc != "" {
+		if resolved := theme.resolveThemeColor(tc, attrVal(attrs, "themeTint"), attrVal(attrs, "themeShade")); resolved != "" {
+			col = resolved
+		}
+	}
+	normCol := normalizeHexColor(col)
+	if normCol == "" || strings.EqualFold(normCol, "auto") {
+		normCol = "auto"
+	}
+	var spacePt float64
+	if spStr := attrVal(attrs, "space"); spStr != "" {
+		if sp, err := strconv.ParseFloat(spStr, 64); err == nil && sp >= 0 {
+			spacePt = sp
+		}
+	}
+	return &Border{Style: style, WidthPt: wPt, ColorHex: normCol, SpacePt: spacePt}
+}
+
+func applyDocxBorderEdge(dst **BorderBox, edge string, b *Border) {
+	if dst == nil || b == nil {
+		return
+	}
+	if *dst == nil {
+		*dst = &BorderBox{}
+	}
+	switch edge {
+	case "top":
+		(*dst).Top = b
+	case "left", "start":
+		(*dst).Left = b
+	case "bottom":
+		(*dst).Bottom = b
+	case "right", "end":
+		(*dst).Right = b
+	case "insideH":
+		(*dst).InsideH = b
+	case "insideV":
+		(*dst).InsideV = b
+	}
+}
+
+func parseDocxStyleTcPrInto(dec *xml.Decoder, theme *docxTheme, shdOut, vaOut *string, alignOut *Align, bordersOut **BorderBox) {
 	depth := 1
+	inBorders := false
 	for depth > 0 {
 		tok, err := dec.Token()
 		if err != nil {
@@ -973,9 +1169,17 @@ func parseDocxStyleTcPrInto(dec *xml.Decoder, theme *docxTheme, shdOut, vaOut *s
 		case xml.StartElement:
 			depth++
 			switch t.Name.Local {
+			case "tcBorders", "tblBorders":
+				inBorders = true
+			case "top", "left", "start", "bottom", "right", "end", "insideH", "insideV":
+				if inBorders && bordersOut != nil {
+					applyDocxBorderEdge(bordersOut, t.Name.Local, parseDocxBorder(t.Attr, theme))
+				}
 			case "shd":
-				if hex := resolveDocxShdHex(t.Attr, theme); hex != "" && shdOut != nil {
-					*shdOut = hex
+				if !inBorders {
+					if hex := resolveDocxShdHex(t.Attr, theme); hex != "" && shdOut != nil {
+						*shdOut = hex
+					}
 				}
 			case "vAlign":
 				if vaOut != nil {
@@ -1003,13 +1207,16 @@ func parseDocxStyleTcPrInto(dec *xml.Decoder, theme *docxTheme, shdOut, vaOut *s
 				}
 			}
 		case xml.EndElement:
+			if t.Name.Local == "tcBorders" || t.Name.Local == "tblBorders" {
+				inBorders = false
+			}
 			depth--
 		}
 	}
 }
 
-func parseDocxStyleTblPrInto(dec *xml.Decoder, theme *docxTheme, shdOut *string, alignOut *Align) {
-	parseDocxStyleTcPrInto(dec, theme, shdOut, nil, alignOut)
+func parseDocxStyleTblPrInto(dec *xml.Decoder, theme *docxTheme, shdOut *string, alignOut *Align, bordersOut **BorderBox) {
+	parseDocxStyleTcPrInto(dec, theme, shdOut, nil, alignOut, bordersOut)
 }
 
 func parseDocxTblStylePr(dec *xml.Decoder, theme *docxTheme, tp string) *TableStylePart {
@@ -1031,10 +1238,10 @@ func parseDocxTblStylePr(dec *xml.Decoder, theme *docxTheme, tp string) *TableSt
 				parseDocxRPrInto(dec, theme, &part.Char)
 				depth--
 			case "tcPr":
-				parseDocxStyleTcPrInto(dec, theme, &part.CellShading, &part.CellVAlign, &part.Align)
+				parseDocxStyleTcPrInto(dec, theme, &part.CellShading, &part.CellVAlign, &part.Align, &part.CellBorders)
 				depth--
 			case "tblPr":
-				parseDocxStyleTblPrInto(dec, theme, &part.CellShading, &part.Align)
+				parseDocxStyleTblPrInto(dec, theme, &part.CellShading, &part.Align, &part.CellBorders)
 				depth--
 			case "trPr":
 				skipElement(dec)
@@ -1114,6 +1321,22 @@ func twipsAttr(attrs []xml.Attr, keys ...string) (float64, bool) {
 		if s := attrVal(attrs, k); s != "" {
 			if v, err := strconv.ParseFloat(s, 64); err == nil && isFiniteFloat(v) {
 				return v / 20.0, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func charsAttr(attrs []xml.Attr, keys ...string) (float64, bool) {
+	for _, k := range keys {
+		if s := attrVal(attrs, k); s != "" {
+			if v, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+				if v > 158400 {
+					v = 158400
+				} else if v < -158400 {
+					v = -158400
+				}
+				return float64(v) / 100.0, true
 			}
 		}
 	}

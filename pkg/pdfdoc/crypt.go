@@ -46,6 +46,7 @@ type securityHandler struct {
 	permissions     int32
 	stmMethod       cryptMethod
 	strMethod       cryptMethod
+	efMethod        cryptMethod
 	cfMethods       map[string]cryptMethod
 	encryptMetadata bool
 	encryptObjNum   int
@@ -124,23 +125,31 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 		sh.cfMethods = cfRes.methods
 		sh.stmMethod = cfRes.stmMethod
 		sh.strMethod = cfRes.strMethod
+		sh.efMethod = cfRes.efMethod
 		if v == 4 && !hasLength {
 			if cfRes.strKeyLen > 0 {
 				keyLen = cfRes.strKeyLen
 			} else if cfRes.stmKeyLen > 0 {
 				keyLen = cfRes.stmKeyLen
-			} else if cfRes.strMethod == cryptAES128 || cfRes.stmMethod == cryptAES128 {
+			} else if cfRes.efKeyLen > 0 {
+				keyLen = cfRes.efKeyLen
+			} else if cfRes.strMethod == cryptAES128 || cfRes.stmMethod == cryptAES128 || cfRes.efMethod == cryptAES128 {
 				// ISO 32000-1 Table 25: AESV2 requires 128-bit (16-byte) key
 				keyLen = 16
 			}
 		}
 		key, ok := authenticateLegacy(password, oBytes, uBytes, int32(pVal), fileID, int(r), keyLen, encryptMetadata)
 		if !ok && v == 4 && hasLength {
-			// Fallback: honor /CF/<name>/Length when it differs from top-level /Length.
-			for _, cfLen := range []int{cfRes.strKeyLen, cfRes.stmKeyLen} {
+			// Fallback: honor /CF/<name>/Length or 16 bytes when /AESV2 is declared with stale /Length.
+			aesFallback := 0
+			if cfRes.strMethod == cryptAES128 || cfRes.stmMethod == cryptAES128 || cfRes.efMethod == cryptAES128 {
+				aesFallback = 16
+			}
+			for _, cfLen := range []int{cfRes.strKeyLen, cfRes.stmKeyLen, cfRes.efKeyLen, aesFallback} {
 				if cfLen > 0 && cfLen != keyLen {
 					if k2, ok2 := authenticateLegacy(password, oBytes, uBytes, int32(pVal), fileID, int(r), cfLen, encryptMetadata); ok2 {
 						key, ok = k2, true
+						keyLen = cfLen
 						break
 					}
 				}
@@ -149,6 +158,10 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 		if !ok && int(r) >= 4 && !encryptMetadata {
 			// Quirk retry: some generators hash without 0xFFFFFFFF even when /EncryptMetadata is false.
 			key, ok = authenticateLegacy(password, oBytes, uBytes, int32(pVal), fileID, int(r), keyLen, true)
+		}
+		if !ok && password == "" && v >= 4 && sh.strMethod == cryptNone && sh.stmMethod == cryptNone && isEFOpenOnly(doc, enc) {
+			sh.key = nil
+			return sh, nil
 		}
 		if !ok {
 			return nil, ErrEncryptedPDF
@@ -164,9 +177,14 @@ func newSecurityHandler(doc *Document, enc Dict, encryptObjNum int, fileID []byt
 		sh.cfMethods = cfRes.methods
 		sh.stmMethod = cfRes.stmMethod
 		sh.strMethod = cfRes.strMethod
+		sh.efMethod = cfRes.efMethod
 		ueBytes, _ := AsString(resolveObj(enc.Get("UE")))
 		oeBytes, _ := AsString(resolveObj(enc.Get("OE")))
 		key, ok := deriveKeyV5(password, int(r), uBytes, ueBytes, oBytes, oeBytes)
+		if !ok && password == "" && sh.strMethod == cryptNone && sh.stmMethod == cryptNone && isEFOpenOnly(doc, enc) {
+			sh.key = nil
+			return sh, nil
+		}
 		if !ok {
 			return nil, ErrEncryptedPDF
 		}
@@ -190,13 +208,15 @@ type resolvedCryptFilters struct {
 	keyLens   map[string]int
 	stmMethod cryptMethod
 	strMethod cryptMethod
+	efMethod  cryptMethod
 	stmKeyLen int
 	strKeyLen int
+	efKeyLen  int
 }
 
 func resolveCryptFilters(doc *Document, enc Dict, v int) (resolvedCryptFilters, error) {
 	if v < 4 {
-		return resolvedCryptFilters{stmMethod: cryptRC4, strMethod: cryptRC4}, nil
+		return resolvedCryptFilters{stmMethod: cryptRC4, strMethod: cryptRC4, efMethod: cryptRC4}, nil
 	}
 	resolveObj := func(obj Object) Object {
 		if doc != nil {
@@ -268,14 +288,56 @@ func resolveCryptFilters(doc *Document, enc Dict, v int) (resolvedCryptFilters, 
 	if err != nil {
 		return resolvedCryptFilters{}, err
 	}
+	efM, efKL := stmM, stmKL
+	if efName, ok := AsName(resolveObj(enc.Get("EFF"))); ok && efName != "" {
+		efM, efKL, err = lookup("EFF")
+		if err != nil {
+			return resolvedCryptFilters{}, err
+		}
+	}
 	return resolvedCryptFilters{
 		methods:   methods,
 		keyLens:   keyLens,
 		stmMethod: stmM,
 		strMethod: strM,
+		efMethod:  efM,
 		stmKeyLen: stmKL,
 		strKeyLen: strKL,
+		efKeyLen:  efKL,
 	}, nil
+}
+
+func isEFOpenOnly(doc *Document, enc Dict) bool {
+	if enc == nil {
+		return false
+	}
+	resolveObj := func(obj Object) Object {
+		if doc != nil {
+			return doc.Resolve(obj)
+		}
+		return obj
+	}
+	cfDict, ok := AsDict(resolveObj(enc.Get("CF")))
+	if !ok || cfDict == nil {
+		return false
+	}
+	encryptingCount := 0
+	for _, val := range cfDict {
+		cfd, ok := AsDict(resolveObj(val))
+		if !ok || cfd == nil {
+			continue
+		}
+		cfm, _ := AsName(resolveObj(cfd.Get("CFM")))
+		if cfm != "V2" && cfm != "AESV2" && cfm != "AESV3" {
+			continue
+		}
+		authEvent, _ := AsName(resolveObj(cfd.Get("AuthEvent")))
+		if authEvent != "EFOpen" {
+			return false
+		}
+		encryptingCount++
+	}
+	return encryptingCount > 0
 }
 
 func authenticateLegacy(password string, oBytes, uBytes []byte, pVal int32, fileID []byte, r, keyLen int, encryptMetadata bool) ([]byte, bool) {
@@ -386,7 +448,11 @@ func deriveKeyLegacyOwnerBytes(ownerRaw, oBytes, uBytes []byte, pVal int32, file
 }
 
 func deriveKeyLegacyWithPadded(padded, oBytes, uBytes []byte, pVal int32, fileID []byte, r, keyLen int, encryptMetadata bool) ([]byte, bool) {
-	if len(oBytes) < 32 || len(uBytes) < 32 || keyLen <= 0 || keyLen > 16 {
+	minULen := 32
+	if r >= 3 {
+		minULen = 16
+	}
+	if len(oBytes) < 32 || len(uBytes) < minULen || keyLen <= 0 || keyLen > 16 {
 		return nil, false
 	}
 	h := md5.New()
@@ -635,7 +701,7 @@ func (s *securityHandler) objectKey(objNum, gen int, isAES bool) []byte {
 }
 
 func (s *securityHandler) decryptBytes(data []byte, objNum, gen int, method cryptMethod) ([]byte, error) {
-	if s == nil || method == cryptNone || len(data) == 0 {
+	if s == nil || len(s.key) == 0 || method == cryptNone || len(data) == 0 {
 		return data, nil
 	}
 	switch method {
@@ -706,6 +772,15 @@ func pkcs7Unpad(data []byte) ([]byte, error) {
 
 func (s *securityHandler) streamMethod(dict Dict) cryptMethod {
 	method := s.stmMethod
+	if dict != nil {
+		tpObj := dict.Get("Type")
+		if s != nil && s.doc != nil && tpObj != nil {
+			tpObj = s.doc.Resolve(tpObj)
+		}
+		if tp, _ := AsName(tpObj); tp == "EmbeddedFile" {
+			method = s.efMethod
+		}
+	}
 	resolvedDict := dict
 	cloned := false
 	if s.doc != nil && dict != nil {
@@ -767,12 +842,7 @@ func (s *securityHandler) decryptObject(obj Object, objNum, gen, depth int) (Obj
 		}
 		return out, nil
 	case Dict:
-		isSig := false
-		if tp, ok := v.GetName("Type"); ok && (tp == "Sig" || tp == "DocTimeStamp") {
-			isSig = true
-		} else if v.Get("ByteRange") != nil && v.Get("Contents") != nil {
-			isSig = true
-		}
+		isSig := s.isSignatureDict(v, depth == 0)
 		out := make(Dict, len(v))
 		for k, val := range v {
 			if isSig && k == "Contents" {
@@ -815,4 +885,35 @@ func (s *securityHandler) decryptObject(obj Object, objNum, gen, depth int) (Obj
 	default:
 		return obj, nil
 	}
+}
+
+func (s *securityHandler) isSignatureDict(d Dict, allowResolve bool) bool {
+	if d == nil {
+		return false
+	}
+	if _, ok := d.Get("Contents").(String); !ok {
+		return false
+	}
+	entry := func(key Name) Object {
+		v := d.Get(key)
+		if v == nil {
+			return nil
+		}
+		if allowResolve && s != nil && s.doc != nil {
+			v = s.doc.Resolve(v)
+		}
+		if _, isNull := v.(Null); isNull {
+			return nil
+		}
+		return v
+	}
+	if entry("Subtype") != nil {
+		return false
+	}
+	if tpObj := entry("Type"); tpObj != nil {
+		tp, _ := AsName(tpObj)
+		return tp == "Sig" || tp == "DocTimeStamp"
+	}
+	_, isArr := entry("ByteRange").(Array)
+	return isArr
 }

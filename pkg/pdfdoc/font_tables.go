@@ -153,6 +153,19 @@ var timesBoldWidths = [...]uint16{
 	556, 556, 444, 389, 333, 556, 500, 722, 500, 500, 444, 394, 220, 394, 520,
 }
 
+func isUpperHex(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if !((b >= '0' && b <= '9') || (b >= 'A' && b <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 func glyphNameToUnicode(name string) string {
 	if name == "" || name == ".notdef" || name == ".null" {
 		return ""
@@ -184,8 +197,8 @@ func glyphNameToUnicode(name string) string {
 			return out.String()
 		}
 	}
-	// uniXXXX or uniXXXXYYYY... (multiple BMP 4-hex code points).
-	if strings.HasPrefix(name, "uni") && len(name) >= 7 && (len(name)-3)%4 == 0 {
+	// uniXXXX or uniXXXXYYYY... (multiple BMP 4-hex code points; Adobe Glyph List requires uppercase hex).
+	if strings.HasPrefix(name, "uni") && len(name) >= 7 && (len(name)-3)%4 == 0 && isUpperHex(name[3:]) {
 		var out strings.Builder
 		valid := true
 		for i := 3; i+4 <= len(name); i += 4 {
@@ -200,8 +213,8 @@ func glyphNameToUnicode(name string) string {
 			return out.String()
 		}
 	}
-	// uXXXX..uXXXXXX (single scalar value).
-	if strings.HasPrefix(name, "u") && len(name) >= 5 && len(name) <= 7 {
+	// uXXXX..uXXXXXX (single scalar value; uppercase hex only).
+	if strings.HasPrefix(name, "u") && len(name) >= 5 && len(name) <= 7 && isUpperHex(name[1:]) {
 		if v, err := strconv.ParseUint(name[1:], 16, 32); err == nil && v <= 0x10FFFF && !(v >= 0xD800 && v <= 0xDFFF) {
 			return string(rune(v))
 		}

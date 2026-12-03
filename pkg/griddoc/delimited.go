@@ -32,7 +32,55 @@ func decodeTextBytes(data []byte) string {
 	if utf8.Valid(data) {
 		return string(data)
 	}
+	if looksLikeWindows1256(data) {
+		return decodeWindows1256Bytes(data)
+	}
 	return decodeWindows1252Bytes(data)
+}
+
+func looksLikeWindows1256(b []byte) bool {
+	arabic, high := 0, 0
+	for _, c := range b {
+		if c >= 0x80 {
+			high++
+			if (c >= 0xC1 && c <= 0xDA) || (c >= 0xE1 && c <= 0xFA) || c == 0xDC {
+				arabic++
+			}
+		}
+	}
+	return high >= 2 && arabic*4 >= high*3
+}
+
+var cp1256Upper = [128]rune{
+	0x20AC, 0x067E, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+	0x02C6, 0x2030, 0x0679, 0x2039, 0x0152, 0x0686, 0x0698, 0x0688,
+	0x06AF, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+	0x06A9, 0x2122, 0x0691, 0x203A, 0x0153, 0x200C, 0x200D, 0x06BA,
+	0x00A0, 0x060C, 0x00A2, 0x00A3, 0x00A4, 0x00A5, 0x00A6, 0x00A7,
+	0x00A8, 0x00A9, 0x06BE, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x00AF,
+	0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x00B4, 0x00B5, 0x00B6, 0x00B7,
+	0x00B8, 0x00B9, 0x061B, 0x00BB, 0x00BC, 0x00BD, 0x00BE, 0x061F,
+	0x06C1, 0x0621, 0x0622, 0x0623, 0x0624, 0x0625, 0x0626, 0x0627,
+	0x0628, 0x0629, 0x062A, 0x062B, 0x062C, 0x062D, 0x062E, 0x062F,
+	0x0630, 0x0631, 0x0632, 0x0633, 0x0634, 0x0635, 0x0636, 0x0637,
+	0x0638, 0x0639, 0x063A, 0x0640, 0x0641, 0x0642, 0x0643, 0x0644,
+	0x00E0, 0x0644, 0x00E2, 0x0645, 0x0646, 0x0647, 0x0648, 0x00E7,
+	0x00E8, 0x00E9, 0x00EA, 0x00EB, 0x0649, 0x064A, 0x00EE, 0x00EF,
+	0x064B, 0x064C, 0x064D, 0x064E, 0x00F4, 0x064F, 0x0650, 0x00F7,
+	0x0651, 0x00F9, 0x0652, 0x00FB, 0x00FC, 0x200E, 0x200F, 0x06D2,
+}
+
+func decodeWindows1256Bytes(b []byte) string {
+	var out strings.Builder
+	out.Grow(len(b))
+	for _, c := range b {
+		if c < 0x80 {
+			out.WriteByte(c)
+		} else {
+			out.WriteRune(cp1256Upper[c-0x80])
+		}
+	}
+	return out.String()
 }
 
 func decodeUTF16Bytes(b []byte, order binary.ByteOrder) string {
@@ -95,7 +143,7 @@ func extractSepDirective(text string) (delim rune, hasSep bool, rest string) {
 	return 0, false, text
 }
 
-// sniffDelimiter chooses the best delimiter among `,`, `;`, `\t`, `|` based on consistent column counts.
+// sniffDelimiter chooses the best delimiter among `,`, `;`, `\t`, `|` based on consistent column counts and quote coherence.
 func sniffDelimiter(text string) rune {
 	candidates := []rune{',', ';', '\t', '|'}
 	bestDelim := ','
@@ -104,9 +152,15 @@ func sniffDelimiter(text string) rune {
 	for _, cand := range candidates {
 		counts := make(map[int]int)
 		rowsSampled := 0
+		unquotedErrs := 0
 		parseDelimitedRecords(text, cand, '"', 64, 40, func(rec []string) bool {
 			if len(rec) == 1 && strings.TrimSpace(rec[0]) == "" {
 				return true
+			}
+			for _, cell := range rec {
+				if strings.Count(cell, `"`)%2 != 0 {
+					unquotedErrs++
+				}
 			}
 			counts[len(rec)]++
 			rowsSampled++
@@ -119,7 +173,7 @@ func sniffDelimiter(text string) rune {
 			if cols <= 1 {
 				continue
 			}
-			score := freq*100 + cols
+			score := freq*100 + cols - unquotedErrs*50
 			if score > bestScore {
 				bestScore = score
 				bestDelim = cand
@@ -422,14 +476,26 @@ func parseSmartDelimitedCell(col int, raw string, dateRule csvDateRule) Cell {
 		return Cell{Col: col, Type: CellBool, Bool: false, Raw: raw, Display: "FALSE"}
 	}
 
-	// ISO dates
+	// ISO dates / datetimes
 	if serial, _, ok := parseODSISO8601Date(trimmed, false); ok {
 		return Cell{Col: col, Type: CellDate, Num: serial, Raw: trimmed, Display: trimmed}
 	}
+	// Space-separated ISO datetime `YYYY-MM-DD HH:MM[:SS]`
+	if len(trimmed) >= 16 && trimmed[4] == '-' && trimmed[7] == '-' && (trimmed[10] == ' ' || trimmed[10] == 'T') {
+		if serial, _, ok := parseODSISO8601Date(trimmed[:10]+"T"+trimmed[11:], false); ok {
+			return Cell{Col: col, Type: CellDate, Num: serial, Raw: trimmed, Display: trimmed}
+		}
+	}
 
-	// Slash/dash dates respecting inferred column DateRule
+	// Standalone time `HH:MM` or `HH:MM:SS` with optional AM/PM
+	if ser, ok := parseDelimitedTime(trimmed); ok {
+		return Cell{Col: col, Type: CellDate, Num: ser, Raw: trimmed, Display: trimmed}
+	}
+
+	// Slash/dash dates respecting inferred column DateRule (and optional trailing HH:MM[:SS])
+	datePart, timeSuffix, hasSpaceTime := strings.Cut(trimmed, " ")
 	if dateRule != csvDateConflict {
-		if a, b, y, ok := splitSlashOrDashDateParts(trimmed); ok && y >= 1900 && y <= 2999 {
+		if a, b, y, ok := splitSlashOrDashDateParts(datePart); ok && y >= 1900 && y <= 2999 {
 			var m, d int
 			switch dateRule {
 			case csvDateDMY:
@@ -444,10 +510,28 @@ func parseSmartDelimitedCell(col int, raw string, dateRule csvDateRule) Cell {
 			if m >= 1 && m <= 12 && d >= 1 && d <= 31 {
 				t := time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC)
 				if int(t.Month()) == m && t.Day() == d {
-					return Cell{Col: col, Type: CellDate, Num: TimeToSerial(t, false), Raw: trimmed, Display: trimmed}
+					ser := TimeToSerial(t, false)
+					if !hasSpaceTime {
+						return Cell{Col: col, Type: CellDate, Num: ser, Raw: trimmed, Display: trimmed}
+					}
+					if tFrac, okT := parseDelimitedTime(strings.TrimSpace(timeSuffix)); okT {
+						return Cell{Col: col, Type: CellDate, Num: ser + tFrac, Raw: trimmed, Display: trimmed}
+					}
 				}
 			}
 		}
+	}
+
+	// Mixed fractions (`3 1/4`)
+	if hasSpaceTime {
+		if fracVal, okF := parseDelimitedFraction(trimmed); okF {
+			return Cell{Col: col, Type: CellNumber, Num: fracVal, Raw: raw, Display: trimmed}
+		}
+	}
+
+	// Currency (`$1,234.56`, `-$50`, `($50.00)`, `€99`, `£10`, `¥500`)
+	if curVal, okC := parseDelimitedCurrency(trimmed); okC {
+		return Cell{Col: col, Type: CellNumber, Num: curVal, Raw: raw, Display: trimmed}
 	}
 
 	// Numbers (plain, grouped 1,234.56, or percentage)
@@ -638,13 +722,13 @@ sylkLoop:
 		if len(fields) == 0 {
 			continue
 		}
-		recType := fields[0]
+		recType := strings.ToUpper(fields[0])
 		switch recType {
 		case "E":
 			break sylkLoop
 		case "P":
 			for _, f := range fields[1:] {
-				if strings.HasPrefix(f, "P") {
+				if len(f) >= 1 && (f[0] == 'P' || f[0] == 'p') {
 					fmtPalette = append(fmtPalette, unescapeSYLK(f[1:]))
 				}
 			}
@@ -657,24 +741,40 @@ sylkLoop:
 				if f == "" {
 					continue
 				}
-				switch {
-				case strings.HasPrefix(f, "Y"):
+				switch strings.ToUpper(f[:1]) {
+				case "Y":
 					if r, err := strconv.Atoi(f[1:]); err == nil && r > 0 {
 						targetRow = r - 1
 						curRow = targetRow
 						hasCellTarget = true
 					}
-				case strings.HasPrefix(f, "X"):
+				case "X":
 					if c, err := strconv.Atoi(f[1:]); err == nil && c > 0 {
 						targetCol = c - 1
 						curCol = targetCol
 						hasCellTarget = true
 					}
-				case strings.HasPrefix(f, "P"):
+				case "R":
+					if f == "R" || f == "r" {
+						hasCellTarget = true
+					} else if r, err := strconv.Atoi(f[1:]); err == nil && r > 0 {
+						targetRow = r - 1
+						curRow = targetRow
+						hasCellTarget = true
+					}
+				case "C":
+					if f == "C" || f == "c" {
+						hasCellTarget = true
+					} else if c, err := strconv.Atoi(f[1:]); err == nil && c > 0 {
+						targetCol = c - 1
+						curCol = targetCol
+						hasCellTarget = true
+					}
+				case "P":
 					if p, err := strconv.Atoi(f[1:]); err == nil {
 						pIdx = p
 					}
-				case strings.HasPrefix(f, "W"):
+				case "W":
 					parts := strings.Fields(f[1:])
 					if len(parts) == 3 {
 						c1, err1 := strconv.Atoi(parts[0])
@@ -708,33 +808,37 @@ sylkLoop:
 				if f == "" {
 					continue
 				}
-				switch f[0] {
-				case 'Y':
+				switch strings.ToUpper(f[:1]) {
+				case "Y":
 					if parsed, err := strconv.Atoi(f[1:]); err == nil && parsed > 0 {
 						r = parsed - 1
 						curRow = r
 					}
-				case 'X':
+				case "X":
 					if parsed, err := strconv.Atoi(f[1:]); err == nil && parsed > 0 {
 						c = parsed - 1
 						curCol = c
 					}
-				case 'K':
+				case "K":
 					hasVal = true
 					valStr = f[1:]
-				case 'E':
+				case "E":
 					formulaR1C1 = unescapeSYLK(f[1:])
-				case 'S':
+				case "S":
 					isShared = true
-				case 'R':
+				case "R":
 					if isShared {
-						if parsed, err := strconv.Atoi(f[1:]); err == nil && parsed > 0 {
+						if len(f) == 1 {
+							sharedRow = r
+						} else if parsed, err := strconv.Atoi(f[1:]); err == nil && parsed > 0 {
 							sharedRow = parsed - 1
 						}
 					}
-				case 'C':
+				case "C":
 					if isShared {
-						if parsed, err := strconv.Atoi(f[1:]); err == nil && parsed > 0 {
+						if len(f) == 1 {
+							sharedCol = c
+						} else if parsed, err := strconv.Atoi(f[1:]); err == nil && parsed > 0 {
 							sharedCol = parsed - 1
 						}
 					}
@@ -807,7 +911,213 @@ func splitSYLKFields(line string) []string {
 }
 
 func unescapeSYLK(s string) string {
-	return strings.ReplaceAll(s, ";;", ";")
+	s = strings.ReplaceAll(s, ";;", ";")
+	if !strings.ContainsRune(s, '\x1b') {
+		return s
+	}
+	return decodeSYLKISO6937(s)
+}
+
+func decodeSYLKISO6937(s string) string {
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1B && i+3 < len(s) && s[i+1] == 'N' {
+			comb, base := s[i+2], s[i+3]
+			if r := iso6937Combined(comb, base); r != 0 {
+				out.WriteRune(r)
+				i += 4
+				continue
+			}
+		}
+		out.WriteByte(s[i])
+		i++
+	}
+	return out.String()
+}
+
+func iso6937Combined(comb, base byte) rune {
+	switch comb {
+	case 0x41, 0xC1: // grave
+		switch base {
+		case 'a':
+			return 'à'
+		case 'e':
+			return 'è'
+		case 'i':
+			return 'ì'
+		case 'o':
+			return 'ò'
+		case 'u':
+			return 'ù'
+		case 'A':
+			return 'À'
+		case 'E':
+			return 'È'
+		}
+	case 0x42, 0xC2: // acute
+		switch base {
+		case 'a':
+			return 'á'
+		case 'e':
+			return 'é'
+		case 'i':
+			return 'í'
+		case 'o':
+			return 'ó'
+		case 'u':
+			return 'ú'
+		case 'A':
+			return 'Á'
+		case 'E':
+			return 'É'
+		}
+	case 0x43, 0xC3: // circumflex
+		switch base {
+		case 'a':
+			return 'â'
+		case 'e':
+			return 'ê'
+		case 'i':
+			return 'î'
+		case 'o':
+			return 'ô'
+		case 'u':
+			return 'û'
+		}
+	case 0x44, 0xC4: // tilde
+		switch base {
+		case 'a':
+			return 'ã'
+		case 'n':
+			return 'ñ'
+		case 'o':
+			return 'õ'
+		}
+	case 0x48, 0xC8: // umlaut
+		switch base {
+		case 'a':
+			return 'ä'
+		case 'e':
+			return 'ë'
+		case 'i':
+			return 'ï'
+		case 'o':
+			return 'ö'
+		case 'u':
+			return 'ü'
+		}
+	case 0x4B, 0xCB: // cedilla
+		if base == 'c' {
+			return 'ç'
+		}
+		if base == 'C' {
+			return 'Ç'
+		}
+	}
+	return 0
+}
+
+func parseDelimitedTime(s string) (float64, bool) {
+	upper := strings.ToUpper(strings.TrimSpace(s))
+	ampm := ""
+	if strings.HasSuffix(upper, "AM") || strings.HasSuffix(upper, "PM") {
+		ampm = upper[len(upper)-2:]
+		upper = strings.TrimSpace(upper[:len(upper)-2])
+	}
+	parts := strings.Split(upper, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, false
+	}
+	h, err1 := strconv.Atoi(parts[0])
+	m, err2 := strconv.Atoi(parts[1])
+	sec := 0
+	if len(parts) == 3 {
+		var err3 error
+		sec, err3 = strconv.Atoi(parts[2])
+		if err3 != nil || sec < 0 || sec >= 60 {
+			return 0, false
+		}
+	}
+	if err1 != nil || err2 != nil || m < 0 || m >= 60 {
+		return 0, false
+	}
+	if ampm != "" {
+		if h < 1 || h > 12 {
+			return 0, false
+		}
+		if ampm == "AM" && h == 12 {
+			h = 0
+		} else if ampm == "PM" && h < 12 {
+			h += 12
+		}
+	} else if h < 0 || h >= 24 {
+		return 0, false
+	}
+	return float64(h*3600+m*60+sec) / 86400.0, true
+}
+
+func parseDelimitedFraction(s string) (float64, bool) {
+	neg := strings.HasPrefix(s, "-")
+	work := strings.TrimSpace(strings.TrimPrefix(s, "-"))
+	wStr, fracStr, ok := strings.Cut(work, " ")
+	if !ok {
+		return 0, false
+	}
+	whole, errW := strconv.Atoi(strings.TrimSpace(wStr))
+	nStr, dStr, okSlash := strings.Cut(strings.TrimSpace(fracStr), "/")
+	if errW != nil || !okSlash {
+		return 0, false
+	}
+	num, errN := strconv.Atoi(strings.TrimSpace(nStr))
+	den, errD := strconv.Atoi(strings.TrimSpace(dStr))
+	if errN != nil || errD != nil || den <= 0 || num < 0 {
+		return 0, false
+	}
+	val := float64(whole) + float64(num)/float64(den)
+	if neg {
+		val = -val
+	}
+	return val, true
+}
+
+func parseDelimitedCurrency(s string) (float64, bool) {
+	work := strings.TrimSpace(s)
+	neg := false
+	if strings.HasPrefix(work, "(") && strings.HasSuffix(work, ")") {
+		neg = true
+		work = strings.TrimSpace(work[1 : len(work)-1])
+	}
+	if strings.HasPrefix(work, "-") {
+		neg = !neg
+		work = strings.TrimSpace(work[1:])
+	}
+	curSym := false
+	for _, sym := range []string{"$", "€", "£", "¥"} {
+		if strings.HasPrefix(work, sym) {
+			work = strings.TrimSpace(strings.TrimPrefix(work, sym))
+			curSym = true
+			break
+		}
+	}
+	if !curSym || work == "" {
+		return 0, false
+	}
+	if strings.HasPrefix(work, "-") {
+		neg = !neg
+		work = strings.TrimSpace(work[1:])
+	}
+	if digitsOnlyCount(work) > 15 {
+		return 0, false
+	}
+	val, err := parseCommaFloat(work)
+	if err != nil {
+		return 0, false
+	}
+	if neg {
+		val = -val
+	}
+	return val, true
 }
 
 func parseSYLKValue(raw string, cell *Cell, _ *Workbook) {

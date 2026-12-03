@@ -286,6 +286,9 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 				wb.Date1904 = attrBool(t.Attr, "date1904", false)
 			case "calcPr":
 				wb.fullCalcOnLoad = attrBool(t.Attr, "fullCalcOnLoad", false)
+				if rm := attrVal(t.Attr, "refMode"); rm != "" {
+					wb.RefMode = rm
+				}
 			case "workbookView":
 				if tabStr := attrVal(t.Attr, "activeTab"); tabStr != "" {
 					if tab, perr := strconv.Atoi(tabStr); perr == nil && tab >= 0 {
@@ -353,15 +356,16 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 		}
 	}
 	palette := ExcelIndexedPalette[:]
+	var numFmts map[int]string
 	if styleData, serr := readZipPart(idx, "xl/styles.xml"); serr == nil {
-		wb.Styles, _, palette = parseXLSXStylesWithPalette(styleData, theme)
-		wb.dxfs = parseXLSXDxfs(styleData, theme, palette)
+		wb.Styles, numFmts, palette = parseXLSXStylesWithPalette(styleData, theme)
+		wb.dxfs = parseXLSXDxfs(styleData, theme, palette, numFmts)
 	} else {
 		for _, r := range wbRels {
 			if strings.HasSuffix(strings.ToLower(r.Type), "/styles") {
 				if styleData, serr := readZipPart(idx, r.Target); serr == nil {
-					wb.Styles, _, palette = parseXLSXStylesWithPalette(styleData, theme)
-					wb.dxfs = parseXLSXDxfs(styleData, theme, palette)
+					wb.Styles, numFmts, palette = parseXLSXStylesWithPalette(styleData, theme)
+					wb.dxfs = parseXLSXDxfs(styleData, theme, palette, numFmts)
 				}
 				break
 			}
@@ -385,6 +389,8 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 		}
 	}
 
+	richImages := parseXLSXRichCellImages(wbRels, idx, wb)
+
 	if len(sheetsMeta) == 0 {
 		return nil, fmt.Errorf("workbook contains no worksheets")
 	}
@@ -406,7 +412,7 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 			continue
 		}
 		sheetRels := parseRelsPart(idx, rel.Target)
-		sh, parsedCells := parseXLSXSheet(sheetData, sm, sheetRels, idx, wb, sharedStrings, persons, theme, palette, cellBudget)
+		sh, parsedCells := parseXLSXSheet(sheetData, sm, sheetRels, idx, wb, sharedStrings, persons, richImages, theme, palette, numFmts, cellBudget)
 		cellBudget -= parsedCells
 		if cellBudget < 0 {
 			cellBudget = 0
@@ -426,13 +432,30 @@ func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
 	return wb, nil
 }
 
+func mapAutoFilterOp(op string) string {
+	switch op {
+	case "lessThan":
+		return "<"
+	case "lessThanOrEqual":
+		return "<="
+	case "notEqual":
+		return "<>"
+	case "greaterThanOrEqual":
+		return ">="
+	case "greaterThan":
+		return ">"
+	default:
+		return "="
+	}
+}
+
 type sharedFormulaBase struct {
 	baseRow int
 	baseCol int
 	formula string
 }
 
-func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, idx zipIndex, wb *Workbook, sst []string, persons map[string]string, theme [12]uint32, palette []uint32, cellBudget int) (Sheet, int) {
+func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, idx zipIndex, wb *Workbook, sst []string, persons map[string]string, richImages []CellImage, theme [12]uint32, palette []uint32, numFmts map[int]string, cellBudget int) (Sheet, int) {
 	showGrid := true
 	sh := Sheet{
 		Name:               meta.name,
@@ -477,6 +500,7 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 
 	dec := newBoundedXMLDecoder(data)
 	var curRow *Row
+	curRowStyleIdx := 0
 	nextRowIdx := 0
 	nextColIdx := 0
 	parsedCount := 0
@@ -484,6 +508,7 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 	var curCell *Cell
 	var curCellRow, curCellCol int
 	var curCellType string
+	var curCellVM int
 	inF := false
 	inV := false
 	hasV := false
@@ -491,20 +516,44 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 	inIST := false
 	inISRPh := false
 	var fBuf, vBuf, isBuf strings.Builder
-	var curFType, curFSI string
+	var curFType, curFSI, curFRef string
+	type xlsxArrayRange struct {
+		sr, sc, r1, c1, r2, c2 int
+	}
+	var arrayRanges []xlsxArrayRange
+	var arrayChecks int
+
 	inCondFmt := false
+	inX14CFs := false
 	curCFSqref := ""
 	var curCFRule *xlsxCFRule
+	var x14CFBlockRules []xlsxCFRule
 	inCFDataBar := false
 	inCFColorScale := false
+	inCFIconSet := false
+	inCFCFVO := false
 	inCFFormula := false
-	var cfFormulaBuf strings.Builder
+	inCFExtID := false
+	inX14CFSqref := false
+	var cfFormulaBuf, cfExtIDBuf, x14SqrefBuf strings.Builder
+
+	inAutoFilter := false
+	var curAFCol *AutoFilterColumn
+	inAFFilters := false
+	inAFCustom := false
+
+	inDVs := false
+	var curDV *DataValidation
+	inDVF1 := false
+	inDVF2 := false
+	inDVSqref := false
+	var dvBuf strings.Builder
 
 	flushRow := func() {
 		if curRow == nil {
 			return
 		}
-		if len(curRow.Cells) > 0 || curRow.HeightPx > 0 || curRow.Hidden {
+		if len(curRow.Cells) > 0 || curRow.HeightPx > 0 || curRow.Hidden || curRow.OutlineLevel > 0 || curRow.Collapsed {
 			if curRow.Index+1 > sh.MaxRow {
 				sh.MaxRow = curRow.Index + 1
 			}
@@ -521,12 +570,41 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "tabColor":
+				if col := resolveColorSpec(captureColorSpec(t.Attr), theme, palette, false); col != "" {
+					sh.TabColor = col
+				}
 			case "sheetView":
 				if sg := attrVal(t.Attr, "showGridLines"); sg != "" {
 					b := sg == "1" || strings.EqualFold(sg, "true")
 					sh.ShowGridLines = &b
 				}
+				if tl := attrVal(t.Attr, "topLeftCell"); tl != "" {
+					sh.TopLeftCell = tl
+				}
+				if zs := attrVal(t.Attr, "zoomScale"); zs != "" {
+					if z, zerr := strconv.Atoi(zs); zerr == nil && z >= 10 && z <= 400 {
+						sh.ZoomScale = z
+					}
+				}
+				if sf := attrVal(t.Attr, "showFormulas"); sf != "" {
+					sh.ShowFormulas = attrBool(t.Attr, "showFormulas", false)
+				}
+				if sz := attrVal(t.Attr, "showZeros"); sz != "" {
+					b := attrBool(t.Attr, "showZeros", true)
+					sh.ShowZeros = &b
+				}
+				if rtl := attrVal(t.Attr, "rightToLeft"); rtl != "" {
+					sh.RightToLeft = attrBool(t.Attr, "rightToLeft", false)
+				}
+			case "selection":
+				if ac := attrVal(t.Attr, "activeCell"); ac != "" && sh.ActiveCell == "" {
+					sh.ActiveCell = ac
+				}
 			case "pane":
+				if tl := attrVal(t.Attr, "topLeftCell"); tl != "" && sh.TopLeftCell == "" {
+					sh.TopLeftCell = tl
+				}
 				if state := attrVal(t.Attr, "state"); state == "frozen" || state == "frozenSplit" {
 					xs, okX := parseFiniteFloat(attrVal(t.Attr, "xSplit"))
 					ys, okY := parseFiniteFloat(attrVal(t.Attr, "ySplit"))
@@ -543,6 +621,11 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 						}
 					}
 				}
+			case "outlinePr":
+				sb := attrBool(t.Attr, "summaryBelow", true)
+				sr := attrBool(t.Attr, "summaryRight", true)
+				sh.SummaryBelow = &sb
+				sh.SummaryRight = &sr
 			case "sheetFormatPr":
 				if wStr := attrVal(t.Attr, "defaultColWidth"); wStr != "" {
 					if w, ok := parseFiniteFloat(wStr); ok && w > 0 {
@@ -553,6 +636,18 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 					if h, ok := parseFiniteFloat(hStr); ok && h > 0 {
 						sh.DefaultRowHeightPx = PtToPx(h)
 					}
+				}
+				if olr, ok := strconv.Atoi(attrVal(t.Attr, "outlineLevelRow")); ok == nil && olr > 0 {
+					if olr > 7 {
+						olr = 7
+					}
+					sh.OutlineLevelRow = olr
+				}
+				if olc, ok := strconv.Atoi(attrVal(t.Attr, "outlineLevelCol")); ok == nil && olc > 0 {
+					if olc > 7 {
+						olc = 7
+					}
+					sh.OutlineLevelCol = olc
 				}
 			case "col":
 				minC, err1 := strconv.Atoi(attrVal(t.Attr, "min"))
@@ -573,14 +668,34 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 						}
 					}
 					hidden := attrBool(t.Attr, "hidden", false)
-					if end > 512 && !hidden && widthPt == sh.DefaultColWidthPx {
+					colStyleIdx := 0
+					if sStr := attrVal(t.Attr, "style"); sStr != "" {
+						if sParsed, perr := strconv.Atoi(sStr); perr == nil && sParsed > 0 && sParsed < len(wb.Styles) {
+							colStyleIdx = sParsed
+						}
+					}
+					colOutline := 0
+					if ol, oerr := strconv.Atoi(attrVal(t.Attr, "outlineLevel")); oerr == nil && ol > 0 {
+						if ol > 7 {
+							ol = 7
+						}
+						colOutline = ol
+						if ol > sh.OutlineLevelCol {
+							sh.OutlineLevelCol = ol
+						}
+					}
+					colCollapsed := attrBool(t.Attr, "collapsed", false)
+					if end > 512 && !hidden && widthPt == sh.DefaultColWidthPx && colStyleIdx == 0 && colOutline == 0 && !colCollapsed {
 						continue
 					}
 					sh.Cols = append(sh.Cols, ColDef{
-						Start:   start,
-						End:     end,
-						WidthPx: widthPt,
-						Hidden:  hidden,
+						Start:        start,
+						End:          end,
+						WidthPx:      widthPt,
+						Hidden:       hidden,
+						StyleIdx:     colStyleIdx,
+						OutlineLevel: colOutline,
+						Collapsed:    colCollapsed,
 					})
 				}
 			case "row":
@@ -593,6 +708,12 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				}
 				nextRowIdx = rIdx + 1
 				nextColIdx = 0
+				curRowStyleIdx = 0
+				if attrBool(t.Attr, "customFormat", false) || attrVal(t.Attr, "s") != "" {
+					if sParsed, perr := strconv.Atoi(attrVal(t.Attr, "s")); perr == nil && sParsed >= 0 && sParsed < len(wb.Styles) {
+						curRowStyleIdx = sParsed
+					}
+				}
 				if rIdx >= MaxRows {
 					continue
 				}
@@ -606,6 +727,18 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				if attrBool(t.Attr, "hidden", false) {
 					row.Hidden = true
 					sh.HiddenRows[rIdx] = true
+				}
+				if ol, oerr := strconv.Atoi(attrVal(t.Attr, "outlineLevel")); oerr == nil && ol > 0 {
+					if ol > 7 {
+						ol = 7
+					}
+					row.OutlineLevel = ol
+					if ol > sh.OutlineLevelRow {
+						sh.OutlineLevelRow = ol
+					}
+				}
+				if attrBool(t.Attr, "collapsed", false) {
+					row.Collapsed = true
 				}
 				curRow = &row
 			case "c":
@@ -630,7 +763,18 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				if curCellType == "" {
 					curCellType = "n"
 				}
-				styleIdx := 0
+				styleIdx := curRowStyleIdx
+				if styleIdx == 0 && len(sh.Cols) > 0 {
+					for ci := len(sh.Cols) - 1; ci >= 0; ci-- {
+						cd := &sh.Cols[ci]
+						if colIdx >= cd.Start && colIdx <= cd.End {
+							if cd.StyleIdx > 0 {
+								styleIdx = cd.StyleIdx
+							}
+							break
+						}
+					}
+				}
 				if sStr := attrVal(t.Attr, "s"); sStr != "" {
 					if sParsed, perr := strconv.Atoi(sStr); perr == nil && sParsed >= 0 && sParsed < len(wb.Styles) {
 						styleIdx = sParsed
@@ -641,17 +785,33 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 					Type:     CellEmpty,
 					StyleIdx: styleIdx,
 				}
+				curCellVM = 0
+				if vmStr := attrVal(t.Attr, "vm"); vmStr != "" {
+					if vm, verr := strconv.Atoi(vmStr); verr == nil && vm > 0 {
+						curCellVM = vm
+					}
+				}
 				fBuf.Reset()
 				vBuf.Reset()
 				isBuf.Reset()
 				hasV = false
 				curFType = ""
 				curFSI = ""
+				curFRef = ""
 			case "f":
 				if curCell != nil {
 					inF = true
 					curFType = attrVal(t.Attr, "t")
 					curFSI = attrVal(t.Attr, "si")
+					curFRef = attrVal(t.Attr, "ref")
+				} else if inDVF1 || inDVF2 {
+					dvBuf.Reset()
+				} else if inCFCFVO && curCFRule != nil {
+					inCFFormula = true
+					cfFormulaBuf.Reset()
+				} else if inX14CFs && curCFRule != nil {
+					inCFFormula = true
+					cfFormulaBuf.Reset()
 				}
 			case "v":
 				if curCell != nil {
@@ -682,8 +842,136 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 					}
 				}
 			case "autoFilter":
+				inAutoFilter = true
 				if ref := attrVal(t.Attr, "ref"); ref != "" && sh.AutoFilter == "" {
 					sh.AutoFilter = ref
+				}
+			case "filterColumn":
+				if inAutoFilter {
+					if colID, err := strconv.Atoi(attrVal(t.Attr, "colId")); err == nil && colID >= 0 {
+						curAFCol = &AutoFilterColumn{ColID: colID}
+					}
+				}
+			case "filters":
+				if curAFCol != nil {
+					curAFCol.Kind = "values"
+					curAFCol.Blanks = attrBool(t.Attr, "blank", false)
+					inAFFilters = true
+				}
+			case "filter":
+				if curAFCol != nil && inAFFilters {
+					curAFCol.Values = append(curAFCol.Values, attrVal(t.Attr, "val"))
+				}
+			case "customFilters":
+				if curAFCol != nil {
+					curAFCol.Kind = "custom"
+					curAFCol.And = attrBool(t.Attr, "and", false)
+					inAFCustom = true
+				}
+			case "customFilter":
+				if curAFCol != nil && inAFCustom && len(curAFCol.Custom) < 2 {
+					op := mapAutoFilterOp(attrVal(t.Attr, "operator"))
+					curAFCol.Custom = append(curAFCol.Custom, AutoFilterCustomCond{
+						Op:  op,
+						Val: attrVal(t.Attr, "val"),
+					})
+				}
+			case "top10":
+				if curAFCol != nil {
+					cnt := 10.0
+					if vStr := attrVal(t.Attr, "val"); vStr != "" {
+						if fv, ok := parseFiniteFloat(vStr); ok && fv > 0 {
+							cnt = fv
+						}
+					}
+					curAFCol.Kind = "top10"
+					curAFCol.Bottom = !attrBool(t.Attr, "top", true)
+					curAFCol.Percent = attrBool(t.Attr, "percent", false)
+					curAFCol.Count = cnt
+				}
+			case "dynamicFilter":
+				if curAFCol != nil {
+					switch attrVal(t.Attr, "type") {
+					case "aboveAverage":
+						b := true
+						curAFCol.Kind = "aboveAverage"
+						curAFCol.AboveAverage = &b
+					case "belowAverage":
+						b := false
+						curAFCol.Kind = "aboveAverage"
+						curAFCol.AboveAverage = &b
+					}
+				}
+			case "colorFilter":
+				if curAFCol != nil {
+					cellColor := attrBool(t.Attr, "cellColor", true)
+					if dID, err := strconv.Atoi(attrVal(t.Attr, "dxfId")); err == nil && dID >= 0 && dID < len(wb.dxfs) {
+						dxf := wb.dxfs[dID]
+						if cellColor {
+							curAFCol.Kind = "fillColor"
+							curAFCol.Color = dxf.FillColor
+						} else {
+							curAFCol.Kind = "fontColor"
+							curAFCol.Color = dxf.FontColor
+						}
+					}
+				}
+			case "iconFilter":
+				if curAFCol != nil {
+					curAFCol.Kind = "icon"
+					curAFCol.IconSet = attrVal(t.Attr, "iconSet")
+					if idStr := attrVal(t.Attr, "iconId"); idStr != "" {
+						if idV, err := strconv.Atoi(idStr); err == nil {
+							curAFCol.IconID = &idV
+						}
+					}
+				}
+			case "dataValidations":
+				inDVs = true
+			case "dataValidation":
+				if inDVs {
+					tp := attrVal(t.Attr, "type")
+					if tp == "" {
+						tp = "none"
+					}
+					curDV = &DataValidation{
+						Sqref:          strings.TrimSpace(attrVal(t.Attr, "sqref")),
+						Type:           tp,
+						Operator:       attrVal(t.Attr, "operator"),
+						AllowBlank:     attrBool(t.Attr, "allowBlank", false),
+						InCellDropdown: !attrBool(t.Attr, "showDropDown", false),
+						ShowInput:      attrBool(t.Attr, "showInputMessage", false),
+						InputTitle:     attrVal(t.Attr, "promptTitle"),
+						InputMessage:   attrVal(t.Attr, "prompt"),
+						ShowError:      attrBool(t.Attr, "showErrorMessage", false),
+						ErrorStyle:     attrVal(t.Attr, "errorStyle"),
+						ErrorTitle:     attrVal(t.Attr, "errorTitle"),
+						ErrorMessage:   attrVal(t.Attr, "error"),
+					}
+					if curDV.Operator == "" {
+						curDV.Operator = "between"
+					}
+					if curDV.ErrorStyle == "" {
+						curDV.ErrorStyle = "stop"
+					}
+				}
+			case "formula1":
+				if curDV != nil {
+					inDVF1 = true
+					dvBuf.Reset()
+				}
+			case "formula2":
+				if curDV != nil {
+					inDVF2 = true
+					dvBuf.Reset()
+				}
+			case "sqref":
+				if curDV != nil {
+					inDVSqref = true
+					dvBuf.Reset()
+				} else if inX14CFs && inCondFmt {
+					inX14CFSqref = true
+					x14SqrefBuf.Reset()
 				}
 			case "hyperlink":
 				ref := attrVal(t.Attr, "ref")
@@ -709,23 +997,29 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 						}
 					}
 				}
+			case "conditionalFormattings":
+				inX14CFs = true
 			case "conditionalFormatting":
 				inCondFmt = true
 				curCFSqref = strings.TrimSpace(attrVal(t.Attr, "sqref"))
 				curCFRule = nil
+				x14CFBlockRules = nil
 				inCFDataBar = false
 				inCFColorScale = false
+				inCFIconSet = false
 			case "cfRule":
 				if inCondFmt {
 					typ := attrVal(t.Attr, "type")
 					if typ != "" {
 						pri, _ := strconv.Atoi(attrVal(t.Attr, "priority"))
 						r := &xlsxCFRule{
+							ID:         attrVal(t.Attr, "id"),
 							Sqref:      curCFSqref,
 							RuleType:   typ,
 							Priority:   pri,
 							StopIfTrue: attrBool(t.Attr, "stopIfTrue", false),
 							Operator:   attrVal(t.Attr, "operator"),
+							TimePeriod: attrVal(t.Attr, "timePeriod"),
 							Text:       attrVal(t.Attr, "text"),
 							Bottom:     attrBool(t.Attr, "bottom", false),
 							Percent:    attrBool(t.Attr, "percent", false),
@@ -742,11 +1036,24 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 							b := aaStr == "1" || strings.EqualFold(aaStr, "true")
 							r.AboveAvg = &b
 						}
+						r.EqualAvg = attrBool(t.Attr, "equalAverage", false)
 						if sdStr := attrVal(t.Attr, "stdDev"); sdStr != "" {
 							r.StdDev, _ = strconv.Atoi(sdStr)
 						}
 						curCFRule = r
 					}
+				}
+			case "id":
+				if curCFRule != nil && curCFRule.ID == "" && !inX14CFs {
+					inCFExtID = true
+					cfExtIDBuf.Reset()
+				}
+			case "dxf":
+				if inX14CFs && curCFRule != nil {
+					dxf := parseSingleDxfElement(dec, theme, palette, numFmts)
+					newID := len(wb.dxfs)
+					wb.dxfs = append(wb.dxfs, dxf)
+					curCFRule.DxfID = &newID
 				}
 			case "formula":
 				if curCFRule != nil {
@@ -760,19 +1067,44 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 						b := sv == "1" || strings.EqualFold(sv, "true")
 						curCFRule.ShowValue = &b
 					}
+					if gr := strings.TrimSpace(attrVal(t.Attr, "gradient")); gr != "" {
+						b := gr == "1" || strings.EqualFold(gr, "true")
+						curCFRule.Gradient = &b
+					}
 				}
 			case "colorScale":
 				if curCFRule != nil && curCFRule.RuleType == "colorScale" {
 					inCFColorScale = true
 				}
+			case "iconSet":
+				if curCFRule != nil && curCFRule.RuleType == "iconSet" {
+					inCFIconSet = true
+					if is := attrVal(t.Attr, "iconSet"); is != "" {
+						curCFRule.IconSet = is
+					} else if curCFRule.IconSet == "" {
+						curCFRule.IconSet = "3TrafficLights1"
+					}
+					if sv := strings.TrimSpace(attrVal(t.Attr, "showValue")); sv != "" {
+						b := sv == "1" || strings.EqualFold(sv, "true")
+						curCFRule.ShowValue = &b
+					}
+					curCFRule.Reverse = attrBool(t.Attr, "reverse", false)
+				}
 			case "cfvo":
-				if curCFRule != nil && (inCFDataBar || inCFColorScale) {
+				if curCFRule != nil && (inCFDataBar || inCFColorScale || inCFIconSet) {
+					inCFCFVO = true
+					var gtePtr *bool
+					if gStr := strings.TrimSpace(attrVal(t.Attr, "gte")); gStr != "" {
+						gb := gStr == "1" || strings.EqualFold(gStr, "true")
+						gtePtr = &gb
+					}
 					curCFRule.CFVOs = append(curCFRule.CFVOs, xlsxCFVO{
 						Type: attrVal(t.Attr, "type"),
 						Val:  attrVal(t.Attr, "val"),
+						Gte:  gtePtr,
 					})
 				}
-			case "color":
+			case "color", "fillColor":
 				if curCFRule != nil && (inCFDataBar || inCFColorScale) {
 					colHex := resolveColorSpec(captureColorSpec(t.Attr), theme, palette, false)
 					if inCFDataBar && curCFRule.Color == "" && colHex != "" {
@@ -785,65 +1117,192 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
+			case "filters":
+				inAFFilters = false
+			case "customFilters":
+				inAFCustom = false
+			case "filterColumn":
+				if curAFCol != nil && curAFCol.Kind != "" {
+					sh.AutoFilterCols = append(sh.AutoFilterCols, *curAFCol)
+				}
+				curAFCol = nil
+				inAFFilters = false
+				inAFCustom = false
+			case "autoFilter":
+				inAutoFilter = false
+				curAFCol = nil
+			case "formula1":
+				if inDVF1 && curDV != nil {
+					curDV.Formula1 = strings.TrimSpace(dvBuf.String())
+				}
+				inDVF1 = false
+			case "formula2":
+				if inDVF2 && curDV != nil {
+					curDV.Formula2 = strings.TrimSpace(dvBuf.String())
+				}
+				inDVF2 = false
+			case "sqref":
+				if inDVSqref && curDV != nil {
+					curDV.Sqref = strings.TrimSpace(dvBuf.String())
+					inDVSqref = false
+				} else if inX14CFSqref {
+					curCFSqref = strings.TrimSpace(x14SqrefBuf.String())
+					inX14CFSqref = false
+				}
+			case "dataValidation":
+				if curDV != nil && curDV.Sqref != "" {
+					sh.DataValidations = append(sh.DataValidations, *curDV)
+				}
+				curDV = nil
+				inDVF1 = false
+				inDVF2 = false
+				inDVSqref = false
+			case "dataValidations":
+				inDVs = false
+				curDV = nil
+			case "id":
+				if inCFExtID && curCFRule != nil {
+					curCFRule.ID = strings.TrimSpace(cfExtIDBuf.String())
+				}
+				inCFExtID = false
 			case "formula":
 				if inCFFormula && curCFRule != nil {
 					curCFRule.Formulas = append(curCFRule.Formulas, strings.TrimSpace(cfFormulaBuf.String()))
 				}
 				inCFFormula = false
+			case "cfvo":
+				inCFCFVO = false
 			case "dataBar":
 				inCFDataBar = false
 			case "colorScale":
 				inCFColorScale = false
+			case "iconSet":
+				inCFIconSet = false
 			case "cfRule":
-				if curCFRule != nil && curCFRule.Sqref != "" {
-					sh.cfRules = append(sh.cfRules, *curCFRule)
+				if curCFRule != nil {
+					if inX14CFs {
+						x14CFBlockRules = append(x14CFBlockRules, *curCFRule)
+					} else if curCFRule.Sqref != "" {
+						sh.cfRules = append(sh.cfRules, *curCFRule)
+					}
 				}
 				curCFRule = nil
 				inCFDataBar = false
 				inCFColorScale = false
+				inCFIconSet = false
+				inCFCFVO = false
 				inCFFormula = false
+				inCFExtID = false
 			case "conditionalFormatting":
+				if inX14CFs && len(x14CFBlockRules) > 0 {
+					for i := range x14CFBlockRules {
+						xr := x14CFBlockRules[i]
+						if xr.ID != "" && xr.RuleType == "dataBar" {
+							merged := false
+							for si := range sh.cfRules {
+								if sh.cfRules[si].ID == xr.ID {
+									if xr.Gradient != nil {
+										sh.cfRules[si].Gradient = xr.Gradient
+									}
+									if sh.cfRules[si].Color == "" && xr.Color != "" {
+										sh.cfRules[si].Color = xr.Color
+									}
+									merged = true
+									break
+								}
+							}
+							if merged {
+								continue
+							}
+						}
+						if xr.Sqref == "" {
+							xr.Sqref = curCFSqref
+						}
+						if xr.Sqref != "" {
+							sh.cfRules = append(sh.cfRules, xr)
+						}
+					}
+				}
 				inCondFmt = false
 				curCFSqref = ""
 				curCFRule = nil
+				x14CFBlockRules = nil
 				inCFDataBar = false
 				inCFColorScale = false
+				inCFIconSet = false
+				inCFCFVO = false
 				inCFFormula = false
+				inCFExtID = false
+				inX14CFSqref = false
+			case "conditionalFormattings":
+				inX14CFs = false
 			case "f":
-				inF = false
-				if curCell != nil {
-					fmla := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(fBuf.String()), "="))
-					if curFType == "shared" && curFSI != "" {
-						if fmla != "" {
-							sharedFormulas[curFSI] = sharedFormulaBase{
-								baseRow: curCellRow,
-								baseCol: curCellCol,
-								formula: fmla,
-							}
-							if sharedFormulaBytes+len(fmla) <= MaxSharedFormulaBytes {
-								sharedFormulaBytes += len(fmla)
-								curCell.Formula = fmla
-							}
-						} else if base, ok := sharedFormulas[curFSI]; ok {
-							if sharedFormulaBytes >= MaxSharedFormulaBytes {
-								if !sharedFormulaLimitWarned {
-									wb.addWarning("Shared formula expansion byte limit reached")
-									sharedFormulaLimitWarned = true
-								}
-							} else {
-								shifted := shiftFormulaA1(base.formula, curCellRow-base.baseRow, curCellCol-base.baseCol)
-								if sharedFormulaBytes+len(shifted) <= MaxSharedFormulaBytes {
-									sharedFormulaBytes += len(shifted)
-									curCell.Formula = shifted
-								} else if !sharedFormulaLimitWarned {
-									wb.addWarning("Shared formula expansion byte limit reached")
-									sharedFormulaLimitWarned = true
-								}
-							}
+				if inF {
+					inF = false
+					if curCell != nil {
+						if curFType == "dataTable" {
+							curCell.Formula = ""
+							break
 						}
-					} else if fmla != "" {
-						curCell.Formula = fmla
+						fmla := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(fBuf.String()), "="))
+						if curFType == "array" && fmla != "" {
+							curCell.Formula = fmla
+							if curFRef != "" {
+								if r1, c1, r2, c2, ok := ParseRangeRef(curFRef); ok && !(r1 == r2 && c1 == c2) {
+									curCell.arraySpillRef = curFRef
+									sh.hasArrayAnchors = true
+									if len(arrayRanges) < 65536 {
+										arrayRanges = append(arrayRanges, xlsxArrayRange{
+											sr: curCellRow, sc: curCellCol,
+											r1: r1, c1: c1, r2: r2, c2: c2,
+										})
+									}
+								}
+							}
+							break
+						}
+						if curFType == "shared" && curFSI != "" {
+							if fmla != "" {
+								sharedFormulas[curFSI] = sharedFormulaBase{
+									baseRow: curCellRow,
+									baseCol: curCellCol,
+									formula: fmla,
+								}
+								if sharedFormulaBytes+len(fmla) <= MaxSharedFormulaBytes {
+									sharedFormulaBytes += len(fmla)
+									curCell.Formula = fmla
+								}
+							} else if base, ok := sharedFormulas[curFSI]; ok {
+								if sharedFormulaBytes >= MaxSharedFormulaBytes {
+									if !sharedFormulaLimitWarned {
+										wb.addWarning("Shared formula expansion byte limit reached")
+										sharedFormulaLimitWarned = true
+									}
+								} else {
+									shifted := shiftFormulaA1(base.formula, curCellRow-base.baseRow, curCellCol-base.baseCol)
+									if sharedFormulaBytes+len(shifted) <= MaxSharedFormulaBytes {
+										sharedFormulaBytes += len(shifted)
+										curCell.Formula = shifted
+									} else if !sharedFormulaLimitWarned {
+										wb.addWarning("Shared formula expansion byte limit reached")
+										sharedFormulaLimitWarned = true
+									}
+								}
+							}
+						} else if fmla != "" {
+							curCell.Formula = fmla
+						}
 					}
+				} else if inDVF1 {
+					curDV.Formula1 = strings.TrimSpace(dvBuf.String())
+				} else if inDVF2 {
+					curDV.Formula2 = strings.TrimSpace(dvBuf.String())
+				} else if inCFCFVO && inCFFormula && curCFRule != nil && len(curCFRule.CFVOs) > 0 {
+					curCFRule.CFVOs[len(curCFRule.CFVOs)-1].Val = strings.TrimSpace(cfFormulaBuf.String())
+					inCFFormula = false
+				} else if inX14CFs && inCFFormula && curCFRule != nil {
+					curCFRule.Formulas = append(curCFRule.Formulas, strings.TrimSpace(cfFormulaBuf.String()))
+					inCFFormula = false
 				}
 			case "v":
 				inV = false
@@ -858,6 +1317,26 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				if curCell != nil && curRow != nil {
 					rawV := vBuf.String()
 					inlineV := isBuf.String()
+					if curCell.Formula == "" && len(arrayRanges) > 0 && arrayChecks < 16_000_000 {
+						inSpillFollower := false
+						for ai := len(arrayRanges) - 1; ai >= 0; ai-- {
+							arrayChecks++
+							ar := arrayRanges[ai]
+							if curCellRow >= ar.r1 && curCellRow <= ar.r2 && curCellCol >= ar.c1 && curCellCol <= ar.c2 && !(curCellRow == ar.sr && curCellCol == ar.sc) {
+								inSpillFollower = true
+								break
+							}
+							if arrayChecks >= 16_000_000 {
+								break
+							}
+						}
+						if inSpillFollower {
+							rawV = ""
+							inlineV = ""
+							hasV = false
+							curCellType = "n"
+						}
+					}
 					numFmt := ""
 					if curCell.StyleIdx >= 0 && curCell.StyleIdx < len(wb.Styles) {
 						numFmt = wb.Styles[curCell.StyleIdx].NumFmt
@@ -959,8 +1438,15 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 					if hl, ok := hyperlinks[[2]int{curCellRow, curCellCol}]; ok {
 						curCell.Hyperlink = hl
 					}
+					if curCellVM > 0 && curCellVM <= len(richImages) {
+						img := richImages[curCellVM-1]
+						if img.AssetPath != "" {
+							imgCopy := img
+							curCell.Image = &imgCopy
+						}
+					}
 
-					if curCell.Type != CellEmpty || curCell.Formula != "" || curCell.StyleIdx > 0 || curCell.Comment != nil || curCell.Hyperlink != "" {
+					if curCell.Type != CellEmpty || curCell.Formula != "" || curCell.StyleIdx > 0 || curCell.Comment != nil || curCell.Hyperlink != "" || curCell.Image != nil {
 						if curCellCol+1 > sh.MaxCol {
 							sh.MaxCol = curCellCol + 1
 						}
@@ -973,7 +1459,13 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 				flushRow()
 			}
 		case xml.CharData:
-			if inCFFormula {
+			if inCFExtID {
+				cfExtIDBuf.Write(t)
+			} else if inX14CFSqref {
+				x14SqrefBuf.Write(t)
+			} else if inDVF1 || inDVF2 || inDVSqref {
+				dvBuf.Write(t)
+			} else if inCFFormula {
 				cfFormulaBuf.Write(t)
 			} else if inF {
 				fBuf.Write(t)
@@ -1049,6 +1541,14 @@ func parseXLSXSheet(data []byte, meta xlsxSheetEntry, rels map[string]opcRel, id
 // shiftFormulaA1 translates relative A1, A:B, and 1:5 references cleanly while preserving
 // string literals, single-quoted sheet names, identifiers (LOG10, SALES2024), function calls, and scientific literals.
 func shiftFormulaA1(formula string, dRow, dCol int) string {
+	return shiftFormulaA1WithWrap(formula, dRow, dCol, false)
+}
+
+func shiftFormulaA1Wrapping(formula string, dRow, dCol int) string {
+	return shiftFormulaA1WithWrap(formula, dRow, dCol, true)
+}
+
+func shiftFormulaA1WithWrap(formula string, dRow, dCol int, wrap bool) string {
 	if dRow == 0 && dCol == 0 {
 		return formula
 	}
@@ -1122,7 +1622,7 @@ func shiftFormulaA1(formula string, dRow, dCol int) string {
 			}
 
 			// Check if unquoted sheet prefix (`Sheet2!`) precedes
-			if endTok, shifted, ok := tryShiftA1OrColToken(formula, i, dRow, dCol); ok {
+			if endTok, shifted, ok := tryShiftA1OrColToken(formula, i, dRow, dCol, wrap); ok {
 				out.WriteString(shifted)
 				i = endTok
 				continue
@@ -1131,7 +1631,7 @@ func shiftFormulaA1(formula string, dRow, dCol int) string {
 
 		// Row-only range (`$?12:$?34`)
 		if (ch == '$' || (ch >= '0' && ch <= '9')) && (i == 0 || !isIdentCharOrDot(formula[i-1])) {
-			if endTok, shifted, ok := tryShiftRowRange(formula, i, dRow); ok {
+			if endTok, shifted, ok := tryShiftRowRange(formula, i, dRow, wrap); ok {
 				out.WriteString(shifted)
 				i = endTok
 				continue
@@ -1152,7 +1652,7 @@ func isIdentCharOrDot(b byte) bool {
 	return isASCIILetter(b) || (b >= '0' && b <= '9') || b == '_' || b == '.'
 }
 
-func tryShiftA1OrColToken(f string, start, dRow, dCol int) (int, string, bool) {
+func tryShiftA1OrColToken(f string, start, dRow, dCol int, wrap bool) (int, string, bool) {
 	n := len(f)
 	p := start
 	absCol := false
@@ -1178,8 +1678,8 @@ func tryShiftA1OrColToken(f string, start, dRow, dCol int) (int, string, bool) {
 	if p < n && f[p] == ':' && !absCol && p+1 < n && (f[p+1] == '$' || isASCIILetter(f[p+1])) {
 		// Wait to see if next side lacks digits (pure column range)
 		if end2, col2, ok2 := parseColEndpoint(f, p+1); ok2 && (end2 == n || (!isIdentCharOrDot(f[end2]) && f[end2] != '(' && f[end2] != '!')) {
-			c1 := shiftColBounded(colIdx, false, dCol)
-			c2 := shiftColBounded(col2.idx, col2.abs, dCol)
+			c1 := shiftColBounded(colIdx, false, dCol, wrap)
+			c2 := shiftColBounded(col2.idx, col2.abs, dCol, wrap)
 			if c1 == "#REF!" || c2 == "#REF!" {
 				return end2, "#REF!", true
 			}
@@ -1188,8 +1688,8 @@ func tryShiftA1OrColToken(f string, start, dRow, dCol int) (int, string, bool) {
 	}
 	if absCol && p < n && f[p] == ':' && p+1 < n && (f[p+1] == '$' || isASCIILetter(f[p+1])) {
 		if end2, col2, ok2 := parseColEndpoint(f, p+1); ok2 && (end2 == n || (!isIdentCharOrDot(f[end2]) && f[end2] != '(' && f[end2] != '!')) {
-			c1 := shiftColBounded(colIdx, true, dCol)
-			c2 := shiftColBounded(col2.idx, col2.abs, dCol)
+			c1 := shiftColBounded(colIdx, true, dCol, wrap)
+			c2 := shiftColBounded(col2.idx, col2.abs, dCol, wrap)
 			if c1 == "#REF!" || c2 == "#REF!" {
 				return end2, "#REF!", true
 			}
@@ -1218,8 +1718,8 @@ func tryShiftA1OrColToken(f string, start, dRow, dCol int) (int, string, bool) {
 		return 0, "", false
 	}
 
-	newCol := shiftColBounded(colIdx, absCol, dCol)
-	newRow := shiftRowBounded(rowNum, absRow, dRow)
+	newCol := shiftColBounded(colIdx, absCol, dCol, wrap)
+	newRow := shiftRowBounded(rowNum, absRow, dRow, wrap)
 	if newCol == "#REF!" || newRow == "#REF!" {
 		return p, "#REF!", true
 	}
@@ -1256,7 +1756,7 @@ func parseColEndpoint(f string, p int) (int, colEndpt, bool) {
 	return p, colEndpt{abs: abs, idx: idx}, true
 }
 
-func tryShiftRowRange(f string, start, dRow int) (int, string, bool) {
+func tryShiftRowRange(f string, start, dRow int, wrap bool) (int, string, bool) {
 	n := len(f)
 	parseRowEndpt := func(p int) (int, int, bool, bool) {
 		abs := false
@@ -1285,17 +1785,21 @@ func tryShiftRowRange(f string, start, dRow int) (int, string, bool) {
 	if !ok2 || (p2 < n && (isIdentCharOrDot(f[p2]) || f[p2] == '!')) {
 		return 0, "", false
 	}
-	s1 := shiftRowBounded(r1, a1, dRow)
-	s2 := shiftRowBounded(r2, a2, dRow)
+	s1 := shiftRowBounded(r1, a1, dRow, wrap)
+	s2 := shiftRowBounded(r2, a2, dRow, wrap)
 	if s1 == "#REF!" || s2 == "#REF!" {
 		return p2, "#REF!", true
 	}
 	return p2, s1 + ":" + s2, true
 }
 
-func shiftColBounded(col int, abs bool, dCol int) string {
+func shiftColBounded(col int, abs bool, dCol int, wrap bool) string {
 	if !abs {
-		col += dCol
+		if wrap {
+			col = ((col+dCol)%MaxCols + MaxCols) % MaxCols
+		} else {
+			col += dCol
+		}
 	}
 	if col < 0 || col >= MaxCols {
 		return "#REF!"
@@ -1307,9 +1811,14 @@ func shiftColBounded(col int, abs bool, dCol int) string {
 	return prefix + ColToLetters(col)
 }
 
-func shiftRowBounded(row1Based int, abs bool, dRow int) string {
+func shiftRowBounded(row1Based int, abs bool, dRow int, wrap bool) string {
 	if !abs {
-		row1Based += dRow
+		if wrap {
+			row0 := ((row1Based-1+dRow)%MaxRows + MaxRows) % MaxRows
+			row1Based = row0 + 1
+		} else {
+			row1Based += dRow
+		}
 	}
 	if row1Based < 1 || row1Based > MaxRows {
 		return "#REF!"
@@ -2234,4 +2743,291 @@ func parseXLSXChartWithTheme(data []byte, theme [12]uint32) (Chart, bool) {
 		}
 	}
 	return ch, len(ch.Series) > 0
+}
+
+// parseXLSXRichCellImages resolves Excel xl/metadata.xml + xl/richData/* ("Place in Cell" / XLRICHVALUE)
+// into 0-based entries aligned with cell attribute vm="N" (1-based).
+func parseXLSXRichCellImages(wbRels map[string]opcRel, idx zipIndex, wb *Workbook) []CellImage {
+	findRel := func(subType, fallbackPath string) (string, []byte) {
+		for _, r := range wbRels {
+			if strings.HasSuffix(strings.ToLower(r.Type), subType) && r.Target != "" {
+				if d, err := readZipPart(idx, r.Target); err == nil {
+					return r.Target, d
+				}
+			}
+		}
+		if fallbackPath != "" {
+			if d, err := readZipPart(idx, fallbackPath); err == nil {
+				return fallbackPath, d
+			}
+		}
+		return "", nil
+	}
+
+	_, metaData := findRel("/sheetmetadata", "xl/metadata.xml")
+	if len(metaData) == 0 {
+		return nil
+	}
+	vmToRV := parseRichMetadataVM(metaData)
+	if len(vmToRV) == 0 {
+		return nil
+	}
+
+	_, structData := findRel("/rdrichvaluestructure", "xl/richData/rdrichvaluestructure.xml")
+	relDocPath, relDocData := findRel("/richvaluerel", "xl/richData/richValueRel.xml")
+	_, rvData := findRel("/rdrichvalue", "xl/richData/rdrichvalue.xml")
+	if len(relDocData) == 0 || len(rvData) == 0 {
+		return nil
+	}
+
+	// 1. Resolve <rel r:id="..."/> sequence via sibling .rels into stored asset paths.
+	relRels := parseRelsPart(idx, relDocPath)
+	relAssets := make([]string, 0, 16)
+	decRel := newBoundedXMLDecoder(relDocData)
+	for {
+		tok, err := decRel.Token()
+		if err != nil {
+			break
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != "rel" {
+			continue
+		}
+		rID := attrVal(se.Attr, "id")
+		assetPath := ""
+		if rel, exists := relRels[rID]; exists && rel.Target != "" {
+			normPath := strings.TrimLeft(strings.ReplaceAll(rel.Target, "\\", "/"), "/")
+			if _, stored := wb.Assets[normPath]; stored {
+				assetPath = normPath
+			} else if len(wb.Assets) < 4096 {
+				if imgBytes, rerr := readZipPart(idx, rel.Target); rerr == nil && len(imgBytes) > 0 {
+					wb.Assets[normPath] = imgBytes
+					assetPath = normPath
+				}
+			}
+		}
+		relAssets = append(relAssets, assetPath)
+	}
+	if len(relAssets) == 0 {
+		return nil
+	}
+
+	// 2. Parse <rvStructures> to find which structure index represents images and which field indices carry RelId & AltText.
+	type imgStructSpec struct {
+		relField int
+		altField int
+	}
+	structSpecs := make(map[int]imgStructSpec)
+	if len(structData) > 0 {
+		decSt := newBoundedXMLDecoder(structData)
+		sIdx := -1
+		inS := false
+		sType := ""
+		keyIdx := 0
+		locRelIdx := -1
+		altIdx := -1
+		for {
+			tok, err := decSt.Token()
+			if err != nil {
+				break
+			}
+			switch t := tok.(type) {
+			case xml.StartElement:
+				switch t.Name.Local {
+				case "s":
+					sIdx++
+					inS = true
+					sType = attrVal(t.Attr, "t")
+					keyIdx = 0
+					locRelIdx = -1
+					altIdx = -1
+				case "k":
+					if inS {
+						kn := attrVal(t.Attr, "n")
+						if kn == "_rvRel:LocalImageIdentifier" || strings.HasSuffix(kn, ":LocalImageIdentifier") {
+							locRelIdx = keyIdx
+						} else if strings.EqualFold(kn, "Text") || strings.EqualFold(kn, "AltText") {
+							if altIdx < 0 {
+								altIdx = keyIdx
+							}
+						}
+						keyIdx++
+					}
+				}
+			case xml.EndElement:
+				if t.Name.Local == "s" && inS {
+					if locRelIdx >= 0 || strings.EqualFold(sType, "_localImage") {
+						if locRelIdx < 0 {
+							locRelIdx = 0
+						}
+						structSpecs[sIdx] = imgStructSpec{relField: locRelIdx, altField: altIdx}
+					}
+					inS = false
+				}
+			}
+		}
+	}
+
+	// 3. Parse <rvData><rv s="..."><v>...</v></rv> into richValue index -> CellImage.
+	rvImages := make([]CellImage, 0, 16)
+	decRV := newBoundedXMLDecoder(rvData)
+	inRV := false
+	curSIdx := 0
+	var rvFields []string
+	inFieldV := false
+	var vText strings.Builder
+	for {
+		tok, err := decRV.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "rv":
+				inRV = true
+				curSIdx, _ = strconv.Atoi(attrVal(t.Attr, "s"))
+				rvFields = rvFields[:0]
+			case "v":
+				if inRV {
+					inFieldV = true
+					vText.Reset()
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "v":
+				if inFieldV {
+					rvFields = append(rvFields, strings.TrimSpace(vText.String()))
+					inFieldV = false
+				}
+			case "rv":
+				if inRV {
+					var ci CellImage
+					if spec, ok := structSpecs[curSIdx]; ok {
+						if spec.relField >= 0 && spec.relField < len(rvFields) {
+							if ri, perr := strconv.Atoi(rvFields[spec.relField]); perr == nil && ri >= 0 && ri < len(relAssets) {
+								ci.AssetPath = relAssets[ri]
+							}
+						}
+						if spec.altField >= 0 && spec.altField < len(rvFields) {
+							ci.Alt = decodeOOXMLXString(rvFields[spec.altField])
+						}
+					} else if len(structSpecs) == 0 && len(rvFields) > 0 {
+						if ri, perr := strconv.Atoi(rvFields[0]); perr == nil && ri >= 0 && ri < len(relAssets) {
+							ci.AssetPath = relAssets[ri]
+						}
+					}
+					rvImages = append(rvImages, ci)
+					inRV = false
+				}
+			}
+		case xml.CharData:
+			if inFieldV {
+				vText.Write(t)
+			}
+		}
+	}
+	if len(rvImages) == 0 {
+		return nil
+	}
+
+	// 4. Map 0-based vm index (vm-1) -> richImages[vm-1]
+	out := make([]CellImage, len(vmToRV))
+	for i, rvIdx := range vmToRV {
+		if rvIdx >= 0 && rvIdx < len(rvImages) {
+			out[i] = rvImages[rvIdx]
+		}
+	}
+	return out
+}
+
+func parseRichMetadataVM(metaData []byte) []int {
+	dec := newBoundedXMLDecoder(metaData)
+	richTypeID := 0
+	typeIdx := 0
+	inFutureRV := false
+	futureDepth := 0
+	inValueMeta := false
+	inFutureBK := false
+	curFutureRVIdx := -1
+	var futureToRV []int
+	inValueBK := false
+	curVMIdx := -1
+	var vmToRV []int
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "metadataType":
+				typeIdx++
+				if strings.EqualFold(attrVal(t.Attr, "name"), "XLRICHVALUE") {
+					richTypeID = typeIdx
+				}
+			case "futureMetadata":
+				if strings.EqualFold(attrVal(t.Attr, "name"), "XLRICHVALUE") {
+					inFutureRV = true
+					futureDepth = 1
+				}
+			case "valueMetadata":
+				inValueMeta = true
+			case "bk":
+				if inFutureRV {
+					inFutureBK = true
+					curFutureRVIdx = -1
+				} else if inValueMeta {
+					inValueBK = true
+					curVMIdx = -1
+				}
+			case "rvb":
+				if inFutureBK {
+					if iv, perr := strconv.Atoi(attrVal(t.Attr, "i")); perr == nil && iv >= 0 {
+						curFutureRVIdx = iv
+					}
+				}
+			case "rc":
+				if inValueBK {
+					tid, _ := strconv.Atoi(attrVal(t.Attr, "t"))
+					vIdx, _ := strconv.Atoi(attrVal(t.Attr, "v"))
+					if (richTypeID == 0 || tid == richTypeID) && vIdx >= 0 {
+						curVMIdx = vIdx
+					}
+				}
+			default:
+				if inFutureRV {
+					futureDepth++
+				}
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "futureMetadata":
+				inFutureRV = false
+				futureDepth = 0
+			case "valueMetadata":
+				inValueMeta = false
+			case "bk":
+				if inFutureBK {
+					futureToRV = append(futureToRV, curFutureRVIdx)
+					inFutureBK = false
+				} else if inValueBK {
+					resolvedRV := -1
+					if curVMIdx >= 0 && curVMIdx < len(futureToRV) {
+						resolvedRV = futureToRV[curVMIdx]
+					}
+					vmToRV = append(vmToRV, resolvedRV)
+					inValueBK = false
+				}
+			default:
+				if inFutureRV && futureDepth > 1 {
+					futureDepth--
+				}
+			}
+		}
+	}
+	return vmToRV
 }

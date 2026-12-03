@@ -1,12 +1,18 @@
 package deckdoc
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"html"
+	"image"
+	"image/png"
 	"math"
 	"path"
 	"strings"
+
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/tiff"
 
 	"novelhub/pkg/ebookparse/defaultcover"
 )
@@ -125,8 +131,15 @@ func (d *Deck) renderDeckPreviewBody(fallbackTitle string) string {
 		bgAttr = "#FFFFFF"
 	}
 	fmt.Fprintf(&stage, `<rect x="0" y="0" width="%.1f" height="%.1f" fill="%s"/>`, slideW, slideH, bgAttr)
+	gradCounter := 0
 	if sl.Background != nil && sl.Background.Kind == "picture" && sl.Background.AssetPath != "" {
-		if imgTag := d.renderDeckImageTag(sl.Background.AssetPath, 0, 0, slideW, slideH, "xMidYMid slice", 250*1024); imgTag != "" {
+		if sl.Background.Tile {
+			gradCounter++
+			patID := fmt.Sprintf("dc-bgpat-%d", gradCounter)
+			if patVal := d.buildTiledBlipPattern(sl.Background, patID, &defs, 250*1024); patVal != "" {
+				fmt.Fprintf(&stage, `<rect x="0" y="0" width="%.1f" height="%.1f" fill="%s"/>`, slideW, slideH, patVal)
+			}
+		} else if imgTag := d.renderDeckImageTagWithEffects(sl.Background.AssetPath, 0, 0, slideW, slideH, "xMidYMid slice", 250*1024, sl.Background.BlipEffects); imgTag != "" {
 			stage.WriteString(imgTag)
 		}
 	}
@@ -134,7 +147,6 @@ func (d *Deck) renderDeckPreviewBody(fallbackTitle string) string {
 	// Render Slide 1 elements in real Z-order at their exact slide coordinates.
 	const maxShapePathBytes = 42_000
 	pathBytes := 0
-	gradCounter := 0
 	imgBudget := 300 * 1024
 	imgCount := 0
 
@@ -180,7 +192,10 @@ func (d *Deck) renderDeckPreviewBody(fallbackTitle string) string {
 
 		case ElementShape, ElementConnector:
 			if el.SVGPath != "" && el.Width > 0 && el.Height > 0 {
-				hasFill := el.Fill != nil && ((el.Fill.Kind == "solid" && el.Fill.Opacity > 0) || ((el.Fill.Kind == "linear" || el.Fill.Kind == "radial") && len(el.Fill.Stops) > 0))
+				hasFill := el.Fill != nil && ((el.Fill.Kind == "solid" && el.Fill.Opacity > 0) ||
+					((el.Fill.Kind == "linear" || el.Fill.Kind == "radial") && len(el.Fill.Stops) > 0) ||
+					el.Fill.Kind == "pattern" ||
+					(el.Fill.Kind == "picture" && el.Fill.AssetPath != ""))
 				hasStroke := el.Stroke != nil && el.Stroke.Color != "" && el.Stroke.Color != "none" && el.Stroke.WidthPt > 0 && el.Stroke.Opacity > 0
 				if hasFill || hasStroke {
 					compact := compactSVGPath(el.SVGPath)
@@ -188,7 +203,18 @@ func (d *Deck) renderDeckPreviewBody(fallbackTitle string) string {
 					if pathBytes+len(compact) <= maxShapePathBytes || (important && len(compact) <= 28_000 && pathBytes+len(compact) <= maxShapePathBytes+20_000) {
 						gradCounter++
 						fillID := fmt.Sprintf("dc-ef-%d", gradCounter)
-						fillVal, fillOp := buildShapeFillSpec(el.Fill, fillID, &defs)
+						var fillVal string
+						var fillOp float64
+						if el.Fill != nil && el.Fill.Kind == "picture" && el.Fill.AssetPath != "" {
+							fillVal = d.buildTiledBlipPattern(el.Fill, fillID, &defs, imgBudget)
+							fillOp = 1.0
+						} else {
+							fillVal, fillOp = buildShapeFillSpec(el.Fill, fillID, &defs)
+						}
+						filterAttr := ""
+						if fltID := buildEffectFilterDef(el.Effects, el.Shadow, el.Shape3D, fillID, &defs); fltID != "" {
+							filterAttr = fmt.Sprintf(` filter="url(#%s)"`, fltID)
+						}
 						opAttr := ""
 						if fillVal != "none" && fillOp > 0 && fillOp < 0.99 {
 							opAttr = fmt.Sprintf(` fill-opacity="%.2f"`, fillOp)
@@ -198,9 +224,25 @@ func (d *Deck) renderDeckPreviewBody(fallbackTitle string) string {
 						}
 						strokeAttr := ""
 						if hasStroke {
-							strokeAttr = fmt.Sprintf(` stroke="%s" stroke-width="%.1f"`, html.EscapeString(el.Stroke.Color), math.Max(0.5, el.Stroke.WidthPt))
+							sw := math.Max(0.5, el.Stroke.WidthPt)
+							strokeAttr = fmt.Sprintf(` stroke="%s" stroke-width="%.1f"`, html.EscapeString(el.Stroke.Color), sw)
 							if el.Stroke.Opacity > 0 && el.Stroke.Opacity < 0.99 {
 								strokeAttr += fmt.Sprintf(` stroke-opacity="%.2f"`, el.Stroke.Opacity)
+							}
+							switch el.Stroke.Cap {
+							case "rnd":
+								strokeAttr += ` stroke-linecap="round"`
+							case "sq":
+								strokeAttr += ` stroke-linecap="square"`
+							case "flat":
+								strokeAttr += ` stroke-linecap="butt"`
+							}
+							if len(el.Stroke.CustomDash) >= 2 {
+								var dashParts []string
+								for _, m := range el.Stroke.CustomDash {
+									dashParts = append(dashParts, fmt.Sprintf("%.1f", math.Max(0.5, m*sw)))
+								}
+								strokeAttr += fmt.Sprintf(` stroke-dasharray="%s"`, strings.Join(dashParts, " "))
 							}
 						}
 						vw, vh := el.ViewBoxW, el.ViewBoxH
@@ -213,8 +255,25 @@ func (d *Deck) renderDeckPreviewBody(fallbackTitle string) string {
 						sx := el.Width / vw
 						sy := el.Height / vh
 						stage.WriteString(wrapOpen)
-						fmt.Fprintf(&stage, `<g transform="translate(%.1f %.1f) scale(%.4f %.4f)"><path d="%s" fill="%s"%s%s/></g>`,
-							el.X, el.Y, sx, sy, html.EscapeString(compact), fillVal, opAttr, strokeAttr)
+						if len(el.SVGSubPaths) > 0 {
+							fmt.Fprintf(&stage, `<g transform="translate(%.1f %.1f) scale(%.4f %.4f)"%s>`, el.X, el.Y, sx, sy, filterAttr)
+							for _, sp := range el.SVGSubPaths {
+								spFill := adjustSVGSubPathFill(fillVal, sp.FillMode)
+								spOp := opAttr
+								if spFill == "none" {
+									spOp = ""
+								}
+								spStroke := strokeAttr
+								if !sp.Stroke {
+									spStroke = ""
+								}
+								fmt.Fprintf(&stage, `<path d="%s" fill="%s"%s%s/>`, html.EscapeString(compactSVGPath(sp.Path)), spFill, spOp, spStroke)
+							}
+							stage.WriteString(`</g>`)
+						} else {
+							fmt.Fprintf(&stage, `<g transform="translate(%.1f %.1f) scale(%.4f %.4f)"%s><path d="%s" fill="%s"%s%s/></g>`,
+								el.X, el.Y, sx, sy, filterAttr, html.EscapeString(compact), fillVal, opAttr, strokeAttr)
+						}
 						stage.WriteString(wrapClose)
 						pathBytes += len(compact)
 					}
@@ -331,6 +390,10 @@ func renderDeckTextBodySVG(out *strings.Builder, el Element, slideIsDark bool) {
 	if el.Fill != nil {
 		if el.Fill.Kind == "solid" && el.Fill.Opacity > 0.35 && isValidHexColor(el.Fill.Color) {
 			boxIsDark = hexLuminance(el.Fill.Color) < 0.45
+		} else if el.Fill.Kind == "pattern" && isValidHexColor(el.Fill.PatternBgColor) {
+			boxIsDark = hexLuminance(el.Fill.PatternBgColor) < 0.45
+		} else if el.Fill.Kind == "pattern" && isValidHexColor(el.Fill.Color) {
+			boxIsDark = hexLuminance(el.Fill.Color) < 0.45
 		} else if (el.Fill.Kind == "linear" || el.Fill.Kind == "radial") && len(el.Fill.Stops) > 0 && isValidHexColor(el.Fill.Stops[0].Color) {
 			boxIsDark = hexLuminance(el.Fill.Stops[0].Color) < 0.45
 		}
@@ -384,7 +447,7 @@ func renderDeckTextBodySVG(out *strings.Builder, el Element, slideIsDark bool) {
 			break
 		}
 		fontSize = math.Max(9.5, fontSize*scale)
-		lineH := fontSize * 1.18
+		lineH := fontSize * 1.18 * (1.0 - clampRange(tb.LnSpcReduction, 0, 0.2))
 		maxRunes := max(8, int(availW/(fontSize*0.52)))
 		wrapped := defaultcover.WrapLines(txt, maxRunes, 6)
 		for _, wl := range wrapped {
@@ -408,8 +471,16 @@ func renderDeckTextBodySVG(out *strings.Builder, el Element, slideIsDark bool) {
 	for _, ln := range allLines {
 		totalH += ln.lineH
 	}
-	startY := el.Y + padT
 	usableH := math.Max(10, h-padT-padB)
+	if totalH > usableH && totalH > 0 {
+		shrink := math.Max(0.55, usableH/totalH)
+		for i := range allLines {
+			allLines[i].fontSize = math.Max(7.0, allLines[i].fontSize*shrink)
+			allLines[i].lineH *= shrink
+		}
+		totalH *= shrink
+	}
+	startY := el.Y + padT
 	if totalH < usableH {
 		switch tb.VertAlign {
 		case "middle":
@@ -454,6 +525,42 @@ func renderDeckTextBodySVG(out *strings.Builder, el Element, slideIsDark bool) {
 }
 
 func (d *Deck) renderDeckImageTag(assetPath string, x, y, w, h float64, preserve string, maxBytes int) string {
+	return d.renderDeckImageTagWithEffects(assetPath, x, y, w, h, preserve, maxBytes, nil)
+}
+
+func transcodeCoverRasterIfNeeded(mime string, data []byte) (string, []byte, bool) {
+	switch mime {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml":
+		return mime, data, true
+	case "image/bmp", "image/tiff":
+		var img image.Image
+		var err error
+		if mime == "image/bmp" {
+			img, err = bmp.Decode(bytes.NewReader(data))
+		} else {
+			img, err = tiff.Decode(bytes.NewReader(data))
+		}
+		if err != nil || img == nil {
+			if mime == "image/bmp" {
+				return mime, data, true
+			}
+			return mime, nil, false
+		}
+		b := img.Bounds()
+		if b.Dx() <= 0 || b.Dy() <= 0 || int64(b.Dx())*int64(b.Dy()) > 16_000_000 {
+			return mime, nil, false
+		}
+		var out bytes.Buffer
+		if err := png.Encode(&out, img); err != nil {
+			return mime, nil, false
+		}
+		return "image/png", out.Bytes(), true
+	default:
+		return mime, nil, false
+	}
+}
+
+func (d *Deck) renderDeckImageTagWithEffects(assetPath string, x, y, w, h float64, preserve string, maxBytes int, fx *BlipEffects) string {
 	a := findDeckAsset(d, assetPath)
 	if a == nil || len(a.Data) == 0 || len(a.Data) > maxBytes {
 		return ""
@@ -462,14 +569,83 @@ func (d *Deck) renderDeckImageTag(assetPath string, x, y, w, h float64, preserve
 	if mime == "" || mime == "application/octet-stream" {
 		mime = MediaTypeForExt(a.Path)
 	}
-	switch mime {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
-	default:
+	effMime, data, ok := transcodeCoverRasterIfNeeded(mime, a.Data)
+	if !ok {
 		return ""
 	}
-	enc := base64.StdEncoding.EncodeToString(a.Data)
+	mime = effMime
+	if modMime, modData := applyBlipEffectsToImage(data, fx); len(modData) > 0 {
+		mime = modMime
+		data = modData
+	}
+	enc := base64.StdEncoding.EncodeToString(data)
 	return fmt.Sprintf(`<image x="%.1f" y="%.1f" width="%.1f" height="%.1f" href="data:%s;base64,%s" preserveAspectRatio="%s"/>`,
 		x, y, w, h, html.EscapeString(mime), enc, preserve)
+}
+
+func (d *Deck) buildTiledBlipPattern(f *Fill, id string, defs *strings.Builder, maxBytes int) string {
+	if f == nil || f.AssetPath == "" {
+		return "none"
+	}
+	a := findDeckAsset(d, f.AssetPath)
+	if a == nil || len(a.Data) == 0 || len(a.Data) > maxBytes {
+		return "none"
+	}
+	mime := strings.ToLower(strings.TrimSpace(a.MediaType))
+	if mime == "" || mime == "application/octet-stream" {
+		mime = MediaTypeForExt(a.Path)
+	}
+	effMime, data, ok := transcodeCoverRasterIfNeeded(mime, a.Data)
+	if !ok {
+		return "none"
+	}
+	mime = effMime
+	if modMime, modData := applyBlipEffectsToImage(data, f.BlipEffects); len(modData) > 0 {
+		mime = modMime
+		data = modData
+	}
+	enc := base64.StdEncoding.EncodeToString(data)
+	if !f.Tile {
+		fmt.Fprintf(defs, `<pattern id="%s" width="1" height="1" patternContentUnits="objectBoundingBox"><image x="0" y="0" width="1" height="1" href="data:%s;base64,%s" preserveAspectRatio="none"/></pattern>`,
+			id, html.EscapeString(mime), enc)
+		return "url(#" + id + ")"
+	}
+	wTile, hTile := 72.0, 72.0
+	if cfg, _, err := decodeImageDimensions(data); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+		wTile = float64(cfg.Width) * 0.75
+		hTile = float64(cfg.Height) * 0.75
+	}
+	var tx, ty float64
+	flipAttr := ""
+	if f.TileSpec != nil {
+		if f.TileSpec.Sx > 0 {
+			wTile *= f.TileSpec.Sx
+		}
+		if f.TileSpec.Sy > 0 {
+			hTile *= f.TileSpec.Sy
+		}
+		tx, ty = f.TileSpec.TxPt, f.TileSpec.TyPt
+		switch f.TileSpec.Flip {
+		case "x":
+			flipAttr = fmt.Sprintf(` transform="translate(%.2f 0) scale(-1 1)"`, wTile)
+		case "y":
+			flipAttr = fmt.Sprintf(` transform="translate(0 %.2f) scale(1 -1)"`, hTile)
+		case "xy":
+			flipAttr = fmt.Sprintf(` transform="translate(%.2f %.2f) scale(-1 -1)"`, wTile, hTile)
+		}
+	}
+	fmt.Fprintf(defs, `<pattern id="%s" x="%.2f" y="%.2f" width="%.2f" height="%.2f" patternUnits="userSpaceOnUse"><image x="0" y="0" width="%.2f" height="%.2f"%s href="data:%s;base64,%s" preserveAspectRatio="none"/></pattern>`,
+		id, tx, ty, math.Max(1, wTile), math.Max(1, hTile), math.Max(1, wTile), math.Max(1, hTile), flipAttr, html.EscapeString(mime), enc)
+	return "url(#" + id + ")"
+}
+
+func decodeImageDimensions(data []byte) (struct{ Width, Height int }, string, error) {
+	if len(data) < 24 || !bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G'}) {
+		return struct{ Width, Height int }{}, "", fmt.Errorf("not png")
+	}
+	w := int(data[16])<<24 | int(data[17])<<16 | int(data[18])<<8 | int(data[19])
+	h := int(data[20])<<24 | int(data[21])<<16 | int(data[22])<<8 | int(data[23])
+	return struct{ Width, Height int }{w, h}, "png", nil
 }
 
 func findDeckAsset(d *Deck, relPath string) *EmbeddedAsset {
@@ -524,18 +700,143 @@ func renderDeckChartSVG(out *strings.Builder, el Element) {
 	}
 	fmt.Fprintf(out, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="6" fill="#FFFFFF" fill-opacity="0.9" stroke="#CBD5E1" stroke-width="1.5"/>`,
 		el.X, el.Y, el.Width, el.Height)
-	bars := 5
-	if len(el.Chart.Categories) > 0 && len(el.Chart.Categories) < bars {
-		bars = len(el.Chart.Categories)
+	switch el.Chart.ChartType {
+	case "funnel":
+		steps := 4
+		stepH := (el.Height - 24) / float64(steps)
+		for i := 0; i < steps; i++ {
+			frac := 0.85 - float64(i)*0.16
+			w := (el.Width - 24) * frac
+			bx := el.X + (el.Width-w)*0.5
+			by := el.Y + 12 + float64(i)*stepH
+			fmt.Fprintf(out, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="#2563EB" fill-opacity="0.8"/>`,
+				bx, by+1, w, math.Max(2, stepH-3))
+		}
+		return
+	case "treemap":
+		x0, y0 := el.X+12, el.Y+12
+		iw, ih := math.Max(10, el.Width-24), math.Max(10, el.Height-24)
+		fmt.Fprintf(out, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="#2563EB" fill-opacity="0.8"/>`, x0, y0, iw*0.55, ih)
+		fmt.Fprintf(out, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="#0EA5E9" fill-opacity="0.8"/>`, x0+iw*0.57, y0, iw*0.43, ih*0.52)
+		fmt.Fprintf(out, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="#14B8A6" fill-opacity="0.8"/>`, x0+iw*0.57, y0+ih*0.55, iw*0.43, ih*0.45)
+		return
+	case "sunburst":
+		cx, cy := el.X+el.Width*0.5, el.Y+el.Height*0.5
+		r := math.Max(6, math.Min(el.Width, el.Height)*0.34)
+		fmt.Fprintf(out, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="none" stroke="#2563EB" stroke-width="%.1f"/>`, cx, cy, r*0.72, r*0.4)
+		fmt.Fprintf(out, `<circle cx="%.1f" cy="%.1f" r="%.1f" fill="#0EA5E9" fill-opacity="0.8"/>`, cx, cy, r*0.36)
+		return
 	}
-	bw := (el.Width * 0.72) / float64(max(1, bars))
-	for i := 0; i < bars; i++ {
-		frac := 0.35 + 0.45*float64((i*2+1)%max(2, bars))/float64(max(2, bars))
-		bh := (el.Height - 28) * frac
-		bx := el.X + el.Width*0.14 + float64(i)*bw
-		by := el.Y + el.Height - 12 - bh
-		fmt.Fprintf(out, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="#EA580C" fill-opacity="0.8"/>`,
-			bx+bw*0.12, by, bw*0.76, bh)
+	chartPalette := [6]string{"#EA580C", "#2563EB", "#16A34A", "#D97706", "#7C3AED", "#0EA5E9"}
+	nCats := len(el.Chart.Categories)
+	for _, s := range el.Chart.Series {
+		if len(s.Values) > nCats {
+			nCats = len(s.Values)
+		}
+	}
+	if nCats <= 0 {
+		nCats = 5
+	}
+	maxVal := 1.0
+	for _, s := range el.Chart.Series {
+		for _, v := range s.Values {
+			if av := math.Abs(v); av > maxVal {
+				maxVal = av
+			}
+		}
+	}
+	plotX, plotY := el.X+el.Width*0.12, el.Y+12
+	plotW, plotH := math.Max(10, el.Width*0.76), math.Max(10, el.Height-24)
+	slotW := plotW / float64(nCats)
+
+	hasLineOverlay := false
+	barCount := 0
+	for si, s := range el.Chart.Series {
+		st := s.SeriesType
+		if st == "" {
+			st = el.Chart.ChartType
+		}
+		if st == "line" || st == "scatter" {
+			hasLineOverlay = true
+			continue
+		}
+		barCount++
+		_ = si
+	}
+	if barCount > 0 {
+		bIdx := 0
+		for si, s := range el.Chart.Series {
+			st := s.SeriesType
+			if st == "" {
+				st = el.Chart.ChartType
+			}
+			if st == "line" || st == "scatter" {
+				continue
+			}
+			serCol := chartPalette[si%len(chartPalette)]
+			if isValidHexColor(s.Color) {
+				serCol = s.Color
+			}
+			subW := (slotW * 0.78) / float64(barCount)
+			for i := 0; i < nCats; i++ {
+				v := 0.35 + 0.45*float64((i*2+1)%max(2, nCats))/float64(max(2, nCats))
+				if i < len(s.Values) {
+					v = math.Max(0.05, math.Abs(s.Values[i])/maxVal)
+				}
+				bh := plotH * v
+				bx := plotX + float64(i)*slotW + slotW*0.11 + float64(bIdx)*subW
+				by := plotY + plotH - bh
+				col := serCol
+				if i < len(s.PointColors) && isValidHexColor(s.PointColors[i]) {
+					col = s.PointColors[i]
+				} else if el.Chart.VaryColors {
+					col = chartPalette[(i+si)%len(chartPalette)]
+				}
+				fmt.Fprintf(out, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="%s" fill-opacity="0.85"/>`,
+					bx, by, math.Max(2, subW-1), bh, col)
+			}
+			bIdx++
+		}
+	} else {
+		for i := 0; i < min(5, nCats); i++ {
+			frac := 0.35 + 0.45*float64((i*2+1)%max(2, nCats))/float64(max(2, nCats))
+			bh := plotH * frac
+			bx := plotX + float64(i)*slotW
+			by := plotY + plotH - bh
+			col := "#EA580C"
+			if el.Chart.VaryColors {
+				col = chartPalette[i%len(chartPalette)]
+			}
+			fmt.Fprintf(out, `<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="2" fill="%s" fill-opacity="0.8"/>`,
+				bx+slotW*0.12, by, slotW*0.76, bh, col)
+		}
+	}
+	if hasLineOverlay {
+		for si, s := range el.Chart.Series {
+			st := s.SeriesType
+			if st == "" {
+				st = el.Chart.ChartType
+			}
+			if st != "line" && st != "scatter" {
+				continue
+			}
+			col := chartPalette[(si+1)%len(chartPalette)]
+			if isValidHexColor(s.Color) {
+				col = s.Color
+			}
+			var pts strings.Builder
+			for i := 0; i < nCats && i < len(s.Values); i++ {
+				px := plotX + float64(i)*slotW + slotW*0.5
+				py := plotY + plotH*(1.0-clamp01(math.Abs(s.Values[i])/maxVal))
+				if pts.Len() > 0 {
+					pts.WriteByte(' ')
+				}
+				fmt.Fprintf(&pts, "%.1f,%.1f", px, py)
+			}
+			if pts.Len() > 0 {
+				fmt.Fprintf(out, `<polyline fill="none" stroke="%s" stroke-width="2" points="%s"/>`, col, pts.String())
+			}
+		}
 	}
 }
 
@@ -546,28 +847,31 @@ func buildDeckFillAttr(f *Fill, id string, defs *strings.Builder) (attr string, 
 	if f.Kind == "solid" && isValidHexColor(f.Color) && f.Opacity > 0.05 {
 		return f.Color, hexLuminance(f.Color) < 0.45
 	}
+	if f.Kind == "pattern" {
+		fg := f.Color
+		if !isValidHexColor(fg) {
+			fg = "#000000"
+		}
+		defs.WriteString(renderSVGPatternDef(id, f.PatternPreset, fg, f.PatternBgColor, f.Opacity))
+		bgCand := f.PatternBgColor
+		if !isValidHexColor(bgCand) {
+			bgCand = fg
+		}
+		return "url(#" + id + ")", isValidHexColor(bgCand) && hexLuminance(bgCand) < 0.45
+	}
 	if (f.Kind == "linear" || f.Kind == "radial") && len(f.Stops) > 0 {
-		if len(f.Stops) == 1 || f.Kind == "radial" {
+		if len(f.Stops) == 1 {
 			c := f.Stops[0].Color
 			if isValidHexColor(c) {
 				return c, hexLuminance(c) < 0.45
 			}
 			return "#FFFFFF", false
 		}
-		rad := f.AngleDeg * math.Pi / 180.0
-		dx := math.Cos(rad) * 50.0
-		dy := math.Sin(rad) * 50.0
-		fmt.Fprintf(defs, `<linearGradient id="%s" x1="%.1f%%" y1="%.1f%%" x2="%.1f%%" y2="%.1f%%">`,
-			id, 50-dx, 50-dy, 50+dx, 50+dy)
-		for _, st := range f.Stops {
-			if !isValidHexColor(st.Color) {
-				continue
-			}
-			fmt.Fprintf(defs, `<stop offset="%.1f%%" stop-color="%s" stop-opacity="%.2f"/>`,
-				st.Position*100.0, st.Color, clamp01(st.Opacity))
+		val, _ := buildShapeFillSpec(f, id, defs)
+		if val == "none" {
+			return "#FFFFFF", false
 		}
-		defs.WriteString(`</linearGradient>`)
-		return "url(#" + id + ")", hexLuminance(f.Stops[0].Color) < 0.45
+		return val, isValidHexColor(f.Stops[0].Color) && hexLuminance(f.Stops[0].Color) < 0.45
 	}
 	return "#FFFFFF", false
 }
@@ -579,6 +883,18 @@ func buildShapeFillSpec(f *Fill, id string, defs *strings.Builder) (string, floa
 	if f.Kind == "solid" && isValidHexColor(f.Color) && f.Opacity > 0 {
 		return f.Color, clamp01(f.Opacity)
 	}
+	if f.Kind == "pattern" {
+		fg := f.Color
+		if !isValidHexColor(fg) {
+			fg = "#000000"
+		}
+		op := f.Opacity
+		if op <= 0 {
+			op = 1.0
+		}
+		defs.WriteString(renderSVGPatternDef(id, f.PatternPreset, fg, f.PatternBgColor, op))
+		return "url(#" + id + ")", 1.0
+	}
 	if (f.Kind == "linear" || f.Kind == "radial") && len(f.Stops) > 0 {
 		if len(f.Stops) == 1 {
 			if isValidHexColor(f.Stops[0].Color) {
@@ -586,11 +902,39 @@ func buildShapeFillSpec(f *Fill, id string, defs *strings.Builder) (string, floa
 			}
 			return "none", 0
 		}
+		if f.Kind == "radial" {
+			if f.GradPath == "rect" || f.GradPath == "shape" {
+				if dataURI := rasterPathGradientPNG(f); dataURI != "" {
+					fmt.Fprintf(defs, `<pattern id="%s" width="1" height="1" patternContentUnits="objectBoundingBox"><image width="1" height="1" href="%s" preserveAspectRatio="none"/></pattern>`,
+						id, dataURI)
+					return "url(#" + id + ")", 1.0
+				}
+			}
+			cx, cy := 50.0, 50.0
+			if f.FillToRect != nil {
+				cx = clamp01((f.FillToRect[0]+(1.0-f.FillToRect[2]))*0.5) * 100.0
+				cy = clamp01((f.FillToRect[1]+(1.0-f.FillToRect[3]))*0.5) * 100.0
+			}
+			fmt.Fprintf(defs, `<radialGradient id="%s" cx="%.1f%%" cy="%.1f%%" r="70.7%%">`, id, cx, cy)
+			for _, st := range f.Stops {
+				if !isValidHexColor(st.Color) {
+					continue
+				}
+				fmt.Fprintf(defs, `<stop offset="%.1f%%" stop-color="%s" stop-opacity="%.2f"/>`,
+					st.Position*100.0, st.Color, clamp01(st.Opacity))
+			}
+			defs.WriteString(`</radialGradient>`)
+			return "url(#" + id + ")", 1.0
+		}
 		rad := f.AngleDeg * math.Pi / 180.0
 		dx := math.Cos(rad) * 50.0
 		dy := math.Sin(rad) * 50.0
-		fmt.Fprintf(defs, `<linearGradient id="%s" x1="%.1f%%" y1="%.1f%%" x2="%.1f%%" y2="%.1f%%">`,
-			id, 50-dx, 50-dy, 50+dx, 50+dy)
+		spread := ""
+		if f.GradFlip == "x" || f.GradFlip == "y" || f.GradFlip == "xy" {
+			spread = ` spreadMethod="reflect"`
+		}
+		fmt.Fprintf(defs, `<linearGradient id="%s" x1="%.1f%%" y1="%.1f%%" x2="%.1f%%" y2="%.1f%%"%s>`,
+			id, 50-dx, 50-dy, 50+dx, 50+dy, spread)
 		for _, st := range f.Stops {
 			if !isValidHexColor(st.Color) {
 				continue
@@ -602,6 +946,71 @@ func buildShapeFillSpec(f *Fill, id string, defs *strings.Builder) (string, floa
 		return "url(#" + id + ")", 1.0
 	}
 	return "none", 0
+}
+
+func buildEffectFilterDef(fx *EffectList, fallbackShadow *Shadow, s3 *Shape3D, baseID string, defs *strings.Builder) string {
+	var sh *Shadow
+	var inner *Shadow
+	var glow *GlowEffect
+	var soft *SoftEdgeEffect
+	if fx != nil {
+		sh = fx.OuterShadow
+		if sh == nil && fx.PresetShadow != nil {
+			rad := fx.PresetShadow.DirDeg * math.Pi / 180.0
+			sh = &Shadow{
+				Color:     fx.PresetShadow.Color,
+				Opacity:   fx.PresetShadow.Opacity,
+				OffsetXPt: fx.PresetShadow.DistPt * math.Cos(rad),
+				OffsetYPt: fx.PresetShadow.DistPt * math.Sin(rad),
+			}
+		}
+		inner = fx.InnerShadow
+		glow = fx.Glow
+		soft = fx.SoftEdge
+	}
+	if sh == nil {
+		sh = fallbackShadow
+	}
+	if sh == nil && inner == nil && glow == nil && soft == nil && (s3 == nil || (s3.ExtrusionHPt <= 0 && s3.BevelTopType == "")) {
+		return ""
+	}
+	fid := baseID + "-fx"
+	var fb strings.Builder
+	hasOp := false
+	if soft != nil && soft.RadiusPt > 0 {
+		fmt.Fprintf(&fb, `<feGaussianBlur in="SourceAlpha" stdDeviation="%.2f" result="softMask"/><feComposite in="SourceGraphic" in2="softMask" operator="in" result="softOut"/>`,
+			soft.RadiusPt/3.0)
+		hasOp = true
+	}
+	baseSrc := "SourceGraphic"
+	if hasOp {
+		baseSrc = "softOut"
+	}
+	if glow != nil && isValidHexColor(glow.Color) && glow.RadiusPt > 0 {
+		fmt.Fprintf(&fb, `<feGaussianBlur in="SourceAlpha" stdDeviation="%.2f" result="glowBlur"/><feFlood flood-color="%s" flood-opacity="%.2f" result="glowClr"/><feComposite in="glowClr" in2="glowBlur" operator="in" result="glowOut"/><feMerge><feMergeNode in="glowOut"/><feMergeNode in="%s"/></feMerge>`,
+			glow.RadiusPt/3.0, glow.Color, clamp01(glow.Opacity), baseSrc)
+		hasOp = true
+	} else if sh != nil && isValidHexColor(sh.Color) {
+		fmt.Fprintf(&fb, `<feDropShadow dx="%.2f" dy="%.2f" stdDeviation="%.2f" flood-color="%s" flood-opacity="%.2f"/>`,
+			sh.OffsetXPt, sh.OffsetYPt, math.Max(0, sh.BlurPt/3.0), sh.Color, clamp01(sh.Opacity))
+		hasOp = true
+	} else if inner != nil && isValidHexColor(inner.Color) {
+		fmt.Fprintf(&fb, `<feOffset dx="%.2f" dy="%.2f" in="SourceAlpha" result="iOff"/><feGaussianBlur stdDeviation="%.2f" in="iOff" result="iBlur"/><feComposite in="SourceAlpha" in2="iBlur" operator="out" result="iMask"/><feFlood flood-color="%s" flood-opacity="%.2f" result="iClr"/><feComposite in="iClr" in2="iMask" operator="in" result="iShdw"/><feMerge><feMergeNode in="%s"/><feMergeNode in="iShdw"/></feMerge>`,
+			inner.OffsetXPt, inner.OffsetYPt, math.Max(0.5, inner.BlurPt/3.0), inner.Color, clamp01(inner.Opacity), baseSrc)
+		hasOp = true
+	} else if s3 != nil && (s3.ExtrusionHPt > 0 || s3.BevelTopType != "") {
+		extColor := "#334155"
+		if isValidHexColor(s3.ExtrusionColor) {
+			extColor = s3.ExtrusionColor
+		}
+		fmt.Fprintf(&fb, `<feDropShadow dx="2.0" dy="2.5" stdDeviation="0.5" flood-color="%s" flood-opacity="0.65"/>`, extColor)
+		hasOp = true
+	}
+	if !hasOp {
+		return ""
+	}
+	fmt.Fprintf(defs, `<filter id="%s" x="-35%%" y="-35%%" width="170%%" height="170%%">%s</filter>`, fid, fb.String())
+	return fid
 }
 
 func compactSVGPath(d string) string {
@@ -655,6 +1064,40 @@ func isValidHexColor(s string) bool {
 		}
 	}
 	return true
+}
+
+func adjustSVGSubPathFill(baseFill, mode string) string {
+	switch mode {
+	case "none":
+		return "none"
+	case "", "norm":
+		return baseFill
+	}
+	if !isValidHexColor(baseFill) {
+		return baseFill
+	}
+	r, g, b := parseHexRGB(strings.TrimPrefix(baseFill, "#"))
+	adj := func(c uint8) uint8 {
+		f := float64(c)
+		switch mode {
+		case "lighten":
+			f = f + (255-f)*0.4
+		case "lightenLess":
+			f = f + (255-f)*0.2
+		case "darken":
+			f = f * 0.6
+		case "darkenLess":
+			f = f * 0.8
+		}
+		if f < 0 {
+			return 0
+		}
+		if f > 255 {
+			return 255
+		}
+		return uint8(math.Round(f))
+	}
+	return fmt.Sprintf("#%02X%02X%02X", adj(r), adj(g), adj(b))
 }
 
 func hexNibbleCover(b byte) (byte, bool) {

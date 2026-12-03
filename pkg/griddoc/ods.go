@@ -67,13 +67,22 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 	}
 
 	rawStyles := make(map[string]odsStyleNode)
+	dataStyles := make(map[string]string)
 	colWidthMap := make(map[string]float64)
 	rowHeightMap := make(map[string]float64)
 
 	if len(stylesXML) > 0 {
-		parseODSStylesXML(stylesXML, rawStyles, colWidthMap, rowHeightMap)
+		parseODSStylesXMLWithData(stylesXML, rawStyles, dataStyles, colWidthMap, rowHeightMap)
 	}
-	parseODSStylesXML(contentXML, rawStyles, colWidthMap, rowHeightMap)
+	parseODSStylesXMLWithData(contentXML, rawStyles, dataStyles, colWidthMap, rowHeightMap)
+	for nm, node := range rawStyles {
+		if node.dataStyle != "" && node.style.NumFmt == "" {
+			if nf := dataStyles[node.dataStyle]; nf != "" {
+				node.style.NumFmt = nf
+				rawStyles[nm] = node
+			}
+		}
+	}
 
 	resolvedStyles := resolveODSStyleParents(rawStyles)
 	styleIndex := make(map[string]int)
@@ -111,6 +120,7 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 	var curRowHidden bool
 	var curRowRepeat int
 	var curRowCells []Cell
+	var curRowMerges []MergeRange
 	var curColCursor int
 
 	inSpreadsheets := isFlat
@@ -121,6 +131,7 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 	inTextP := false
 	explicitSpaceEnd := false
 	implicitSpaceEnd := false
+	var curColDefStyles []string
 	var textBuf strings.Builder
 	var annoBuf strings.Builder
 	var cellLink string
@@ -166,6 +177,7 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 	type odsCellPending struct {
 		valType   string
 		valStr    string
+		strVal    string
 		dateVal   string
 		timeVal   string
 		boolVal   string
@@ -236,6 +248,14 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 				curSheet.HiddenRows[rPos] = true
 			}
 			curSheet.Rows = append(curSheet.Rows, row)
+			for _, m := range curRowMerges {
+				curSheet.Merges = append(curSheet.Merges, MergeRange{
+					StartRow: rPos,
+					StartCol: m.StartCol,
+					EndRow:   rPos + m.EndRow,
+					EndCol:   m.EndCol,
+				})
+			}
 		}
 		// Advance curRowIdx safely without signed integer wrap.
 		curRowIdx = addBoundedCursor(curRowIdx, rep, MaxRows)
@@ -313,10 +333,27 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 				if inTable && curSheet != nil {
 					rep := parseODSRepeatCount(attrVal(t.Attr, "number-columns-repeated"), MaxCols)
 					stName := attrVal(t.Attr, "style-name")
+					defCellSt := attrVal(t.Attr, "default-cell-style-name")
 					vis := attrVal(t.Attr, "visibility")
 					wPx := colWidthMap[stName]
 					hidden := vis == "collapse" || vis == "filter"
-					if curColCursor < 1024 && (wPx > 0 || hidden) {
+					var defIdx int
+					if defCellSt != "" {
+						defIdx = getStyleIdx(defCellSt)
+					}
+					if defCellSt != "" && curColCursor < 1024 {
+						endC := curColCursor + rep
+						if endC > 1024 {
+							endC = 1024
+						}
+						for len(curColDefStyles) < endC {
+							curColDefStyles = append(curColDefStyles, "")
+						}
+						for c := curColCursor; c < endC; c++ {
+							curColDefStyles[c] = defCellSt
+						}
+					}
+					if curColCursor < 1024 && (wPx > 0 || hidden || defIdx > 0) {
 						end := curColCursor + rep - 1
 						if end >= 1024 {
 							end = 1023
@@ -325,10 +362,11 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 							wPx = DefaultColWidthPx
 						}
 						curSheet.Cols = append(curSheet.Cols, ColDef{
-							Start:   curColCursor,
-							End:     end,
-							WidthPx: wPx,
-							Hidden:  hidden,
+							Start:    curColCursor,
+							End:      end,
+							WidthPx:  wPx,
+							Hidden:   hidden,
+							StyleIdx: defIdx,
 						})
 					}
 					curColCursor = addBoundedCursor(curColCursor, rep, MaxCols)
@@ -337,6 +375,7 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 				if inTable {
 					inRow = true
 					curRowCells = curRowCells[:0]
+					curRowMerges = curRowMerges[:0]
 					curRowRepeat = parseODSRepeatCount(attrVal(t.Attr, "number-rows-repeated"), MaxRows)
 					curRowHeight = rowHeightMap[attrVal(t.Attr, "style-name")]
 					vis := attrVal(t.Attr, "visibility")
@@ -349,15 +388,20 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 					rep := parseODSRepeatCount(attrVal(t.Attr, "number-columns-repeated"), MaxCols)
 					cs, _ := strconv.Atoi(attrVal(t.Attr, "number-columns-spanned"))
 					rs, _ := strconv.Atoi(attrVal(t.Attr, "number-rows-spanned"))
+					cellStyle := attrVal(t.Attr, "style-name")
+					if cellStyle == "" && curColCursor >= 0 && curColCursor < len(curColDefStyles) {
+						cellStyle = curColDefStyles[curColCursor]
+					}
 					pending = odsCellPending{
 						valType:   attrVal(t.Attr, "value-type"),
 						valStr:    attrVal(t.Attr, "value"),
+						strVal:    attrVal(t.Attr, "string-value"),
 						dateVal:   attrVal(t.Attr, "date-value"),
 						timeVal:   attrVal(t.Attr, "time-value"),
 						boolVal:   attrVal(t.Attr, "boolean-value"),
 						currency:  attrVal(t.Attr, "currency"),
 						formula:   cleanODSFormula(attrVal(t.Attr, "formula")),
-						styleName: attrVal(t.Attr, "style-name"),
+						styleName: cellStyle,
 						repeat:    rep,
 						colSpan:   cs,
 						rowSpan:   rs,
@@ -371,7 +415,7 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 				if inCell {
 					inAnnotation = true
 				}
-			case "p":
+			case "p", "h":
 				if inCell {
 					inTextP = true
 					explicitSpaceEnd = false
@@ -463,7 +507,7 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 				}
 			case "annotation":
 				inAnnotation = false
-			case "p":
+			case "p", "h":
 				if inCell && inTextP {
 					trimTrailingImplicitSpace()
 				}
@@ -477,6 +521,9 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 						continue
 					}
 					txt := strings.TrimRight(textBuf.String(), "\r\n")
+					if txt == "" && pending.strVal != "" {
+						txt = pending.strVal
+					}
 					anno := strings.TrimSpace(annoBuf.String())
 					stIdx := getStyleIdx(pending.styleName)
 					cell := buildODSCell(pending.valType, pending.valStr, pending.dateVal, pending.timeVal, pending.boolVal, pending.currency, pending.formula, txt, stIdx, wb.Date1904)
@@ -504,7 +551,7 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 							cCopy := cell
 							cCopy.Col = cPos
 							curRowCells = append(curRowCells, cCopy)
-							if curRowIdx < MaxRows && (pending.colSpan > 1 || pending.rowSpan > 1) {
+							if pending.colSpan > 1 || pending.rowSpan > 1 {
 								cs := pending.colSpan
 								rs := pending.rowSpan
 								if cs < 1 {
@@ -513,10 +560,10 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 								if rs < 1 {
 									rs = 1
 								}
-								curSheet.Merges = append(curSheet.Merges, MergeRange{
-									StartRow: curRowIdx,
+								curRowMerges = append(curRowMerges, MergeRange{
+									StartRow: 0,
 									StartCol: cPos,
-									EndRow:   curRowIdx + rs - 1,
+									EndRow:   rs - 1,
 									EndCol:   cPos + cs - 1,
 								})
 							}
@@ -537,7 +584,7 @@ func parseODSContent(format string, isFlat bool, idx zipIndex, contentXML, style
 	if len(wb.Sheets) == 0 {
 		return nil, fmt.Errorf("ODS workbook contains no tables")
 	}
-	wb.addWarning("Imported ODS spreadsheet values and styles (formula recalculation disabled).")
+	evaluateUncachedFormulas(wb)
 	return wb, nil
 }
 
@@ -619,6 +666,18 @@ func buildODSCell(valType, valStr, dateVal, timeVal, boolVal, currency, formula,
 			c.Display = "FALSE"
 		}
 		return c
+	case "error":
+		errTxt := strings.TrimSpace(text)
+		if errTxt == "" {
+			errTxt = strings.TrimSpace(valStr)
+		}
+		if errTxt == "" {
+			errTxt = "#VALUE!"
+		}
+		c.Type = CellError
+		c.Raw = errTxt
+		c.Display = errTxt
+		return c
 	}
 
 	if text != "" {
@@ -633,7 +692,7 @@ func buildODSCell(valType, valStr, dateVal, timeVal, boolVal, currency, formula,
 	return c
 }
 
-var odfCellBracketRe = regexp.MustCompile(`\[\.(\$?[A-Z]{1,3}\$?[0-9]+)(?::\.(\$?[A-Z]{1,3}\$?[0-9]+))?\]`)
+var odfCellBracketRe = regexp.MustCompile(`\[([^.\]]*)\.(\$?[A-Z]{1,3}\$?[0-9]+)(?::([^.\]]*)\.(\$?[A-Z]{1,3}\$?[0-9]+))?\]`)
 
 func cleanODSFormula(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -649,13 +708,20 @@ func cleanODSFormula(raw string) string {
 	s = strings.TrimSpace(strings.TrimPrefix(s, "="))
 	s = odfCellBracketRe.ReplaceAllStringFunc(s, func(m string) string {
 		sub := odfCellBracketRe.FindStringSubmatch(m)
-		if len(sub) == 3 && sub[2] != "" {
-			return sub[1] + ":" + sub[2]
+		if len(sub) < 5 {
+			return m
 		}
-		if len(sub) >= 2 {
-			return sub[1]
+		s1, ref1, ref2 := sub[1], sub[2], sub[4]
+		if s1 != "" {
+			if ref2 != "" {
+				return s1 + "!" + ref1 + ":" + ref2
+			}
+			return s1 + "!" + ref1
 		}
-		return m
+		if ref2 != "" {
+			return ref1 + ":" + ref2
+		}
+		return ref1
 	})
 	return s
 }
@@ -748,15 +814,27 @@ func parseODSTimeDuration(raw string) (float64, bool) {
 }
 
 type odsStyleNode struct {
-	parent string
-	style  Style
+	parent    string
+	dataStyle string
+	style     Style
 }
 
 func parseODSStylesXML(data []byte, rawStyles map[string]odsStyleNode, colWidths map[string]float64, rowHeights map[string]float64) {
+	parseODSStylesXMLWithData(data, rawStyles, nil, colWidths, rowHeights)
+}
+
+func parseODSStylesXMLWithData(data []byte, rawStyles map[string]odsStyleNode, dataStyles map[string]string, colWidths map[string]float64, rowHeights map[string]float64) {
 	dec := newBoundedXMLDecoder(data)
-	var curName, curParent, curFamily string
+	var curName, curParent, curFamily, curDataStyle string
 	var curStyle Style
 	inStyle := false
+
+	inDataStyle := false
+	curDSName := ""
+	curDSKind := ""
+	var dsBuf strings.Builder
+	inCurrencySym := false
+	inDSText := false
 
 	for {
 		tok, err := dec.Token()
@@ -768,11 +846,115 @@ func parseODSStylesXML(data []byte, rawStyles map[string]odsStyleNode, colWidths
 			switch t.Name.Local {
 			case "body":
 				return
+			case "number-style", "currency-style", "percentage-style", "date-style", "time-style":
+				if dataStyles != nil {
+					inDataStyle = true
+					curDSName = attrVal(t.Attr, "name")
+					curDSKind = t.Name.Local
+					dsBuf.Reset()
+				}
+			case "currency-symbol":
+				if inDataStyle {
+					inCurrencySym = true
+				}
+			case "text":
+				if inDataStyle {
+					inDSText = true
+				}
+			case "number":
+				if inDataStyle {
+					dp := 0
+					if v, err := strconv.Atoi(attrVal(t.Attr, "decimal-places")); err == nil && v > 0 && v <= 10 {
+						dp = v
+					}
+					minInt := 1
+					if v, err := strconv.Atoi(attrVal(t.Attr, "min-integer-digits")); err == nil && v >= 0 && v <= 10 {
+						minInt = v
+					}
+					grouping := attrVal(t.Attr, "grouping") == "true"
+					if grouping {
+						dsBuf.WriteString("#,##")
+					}
+					if minInt == 0 {
+						dsBuf.WriteByte('#')
+					} else {
+						dsBuf.WriteString(strings.Repeat("0", minInt))
+					}
+					if dp > 0 {
+						dsBuf.WriteByte('.')
+						dsBuf.WriteString(strings.Repeat("0", dp))
+					}
+					if curDSKind == "percentage-style" {
+						dsBuf.WriteByte('%')
+					}
+				}
+			case "year":
+				if inDataStyle {
+					if attrVal(t.Attr, "style") == "long" {
+						dsBuf.WriteString("yyyy")
+					} else {
+						dsBuf.WriteString("yy")
+					}
+				}
+			case "month":
+				if inDataStyle {
+					if attrVal(t.Attr, "textual") == "true" {
+						if attrVal(t.Attr, "style") == "long" {
+							dsBuf.WriteString("mmmm")
+						} else {
+							dsBuf.WriteString("mmm")
+						}
+					} else if attrVal(t.Attr, "style") == "long" {
+						dsBuf.WriteString("mm")
+					} else {
+						dsBuf.WriteByte('m')
+					}
+				}
+			case "day":
+				if inDataStyle {
+					if attrVal(t.Attr, "style") == "long" {
+						dsBuf.WriteString("dd")
+					} else {
+						dsBuf.WriteByte('d')
+					}
+				}
+			case "hours":
+				if inDataStyle {
+					if attrVal(t.Attr, "style") == "long" {
+						dsBuf.WriteString("hh")
+					} else {
+						dsBuf.WriteByte('h')
+					}
+				}
+			case "minutes":
+				if inDataStyle {
+					if attrVal(t.Attr, "style") == "long" {
+						dsBuf.WriteString("mm")
+					} else {
+						dsBuf.WriteByte('m')
+					}
+				}
+			case "seconds":
+				if inDataStyle {
+					if attrVal(t.Attr, "style") == "long" {
+						dsBuf.WriteString("ss")
+					} else {
+						dsBuf.WriteByte('s')
+					}
+				}
+			case "am-pm":
+				if inDataStyle {
+					dsBuf.WriteString("AM/PM")
+				}
 			case "style":
 				curName = attrVal(t.Attr, "name")
 				curParent = attrVal(t.Attr, "parent-style-name")
 				curFamily = attrVal(t.Attr, "family")
+				curDataStyle = attrVal(t.Attr, "data-style-name")
 				curStyle = Style{}
+				if dataStyles != nil && curDataStyle != "" {
+					curStyle.NumFmt = dataStyles[curDataStyle]
+				}
 				inStyle = curName != ""
 			case "table-column-properties":
 				if inStyle && curFamily == "table-column" {
@@ -853,12 +1035,32 @@ func parseODSStylesXML(data []byte, rawStyles map[string]odsStyleNode, colWidths
 					}
 				}
 			}
+		case xml.CharData:
+			if inCurrencySym || inDSText {
+				dsBuf.Write(t)
+			}
 		case xml.EndElement:
-			if t.Name.Local == "style" && inStyle {
-				if curFamily == "table-cell" {
-					rawStyles[curName] = odsStyleNode{parent: curParent, style: curStyle}
+			switch t.Name.Local {
+			case "currency-symbol":
+				inCurrencySym = false
+			case "text":
+				inDSText = false
+			case "number-style", "currency-style", "percentage-style", "date-style", "time-style":
+				if inDataStyle && dataStyles != nil && curDSName != "" {
+					nf := strings.TrimSpace(dsBuf.String())
+					if nf != "" {
+						dataStyles[curDSName] = nf
+					}
 				}
-				inStyle = false
+				inDataStyle = false
+				curDSName = ""
+			case "style":
+				if inStyle {
+					if curFamily == "table-cell" {
+						rawStyles[curName] = odsStyleNode{parent: curParent, dataStyle: curDataStyle, style: curStyle}
+					}
+					inStyle = false
+				}
 			}
 		}
 	}
@@ -921,6 +1123,9 @@ func resolveODSStyleParents(nodes map[string]odsStyleNode) map[string]Style {
 		if cur.BorderLeft != nil {
 			base.BorderLeft = cur.BorderLeft
 		}
+		if cur.NumFmt != "" {
+			base.NumFmt = cur.NumFmt
+		}
 		resolved[name] = base
 		return base
 	}
@@ -961,8 +1166,8 @@ func odsStyleKey(s Style) string {
 		}
 		return b.Style + ":" + b.Color
 	}
-	return fmt.Sprintf("%s|%.1f|%v|%v|%s|%s|%s|%s|%v|%s|%s|%s|%s",
-		s.FontName, s.FontSize, s.Bold, s.Italic, s.FontColor, s.FillColor,
+	return fmt.Sprintf("%s|%s|%.1f|%v|%v|%s|%s|%s|%s|%v|%s|%s|%s|%s",
+		s.NumFmt, s.FontName, s.FontSize, s.Bold, s.Italic, s.FontColor, s.FillColor,
 		s.HAlign, s.VAlign, s.WrapText,
 		bStr(s.BorderTop), bStr(s.BorderRight), bStr(s.BorderBottom), bStr(s.BorderLeft),
 	)

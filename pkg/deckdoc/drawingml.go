@@ -242,55 +242,278 @@ func srgbGammaDecode(s float64) uint8 {
 
 // NormalizeDrawingMLBullet maps Wingdings/Symbol/Webdings/PUA bullet characters to standard Unicode.
 func NormalizeDrawingMLBullet(charStr, fontName string) string {
-	if charStr == "" {
+	return normalizeSymbolText(charStr, fontName, true)
+}
+
+func normalizeSymbolText(s, fontName string, bulletFallback bool) string {
+	if s == "" {
 		return ""
 	}
 	lowFont := strings.ToLower(strings.TrimSpace(fontName))
-	isWingdings := strings.Contains(lowFont, "wingdings")
-	isSymbol := strings.Contains(lowFont, "symbol")
-	isWebdings := strings.Contains(lowFont, "webdings")
+	isW3 := strings.Contains(lowFont, "wingdings 3")
+	isW2 := !isW3 && strings.Contains(lowFont, "wingdings 2")
+	isW1 := !isW2 && !isW3 && strings.Contains(lowFont, "wingdings")
+	isWeb := strings.Contains(lowFont, "webdings")
+	isSort := strings.Contains(lowFont, "monotype sorts") || strings.Contains(lowFont, "zapf")
+	isSym := strings.Contains(lowFont, "symbol")
+	isAnySym := isW1 || isW2 || isW3 || isWeb || isSort || isSym
 
 	var sb strings.Builder
-	for _, r := range charStr {
-		if r >= 0xF000 && r <= 0xF0FF {
-			r = mapSymbolWingdingsCode(byte(r & 0x00FF))
-		} else if isWingdings || isWebdings {
-			if r >= 0x20 && r <= 0xFF {
-				r = mapWingdingsASCII(r)
+	for _, r := range s {
+		mapped := r
+		switch {
+		case r >= 0xF000 && r <= 0xF0FF:
+			code := byte(r & 0x00FF)
+			if isW3 {
+				if m, ok := mapWingdings3Code(code); ok {
+					mapped = m
+					break
+				}
+			} else if isW2 {
+				if m, ok := mapWingdings2Code(code); ok {
+					mapped = m
+					break
+				}
+			} else if isWeb {
+				if m, ok := mapWebdingsCode(code); ok {
+					mapped = m
+					break
+				}
+			} else if isSort {
+				if m, ok := mapMonotypeSortsCode(code); ok {
+					mapped = m
+					break
+				}
+			} else if isSym {
+				if m, ok := mapAdobeSymbolCode(code); ok {
+					mapped = m
+					break
+				}
 			}
-		} else if isSymbol {
-			if r >= 0x20 && r <= 0xFF {
-				r = mapSymbolASCII(r)
+			if m, ok := mapWingdings1OrGenericCode(code); ok {
+				mapped = m
+			} else if m, ok := mapAdobeSymbolCode(code); ok && !isW1 {
+				mapped = m
+			} else if bulletFallback {
+				mapped = '•'
+			}
+		case isAnySym && r >= 0x20 && r <= 0xFF:
+			code := byte(r)
+			switch {
+			case isW3:
+				if m, ok := mapWingdings3Code(code); ok {
+					mapped = m
+				}
+			case isW2:
+				if m, ok := mapWingdings2Code(code); ok {
+					mapped = m
+				}
+			case isWeb:
+				if m, ok := mapWebdingsCode(code); ok {
+					mapped = m
+				} else if m, ok := mapWingdings1OrGenericCode(code); ok {
+					mapped = m
+				}
+			case isSort:
+				if m, ok := mapMonotypeSortsCode(code); ok {
+					mapped = m
+				}
+			case isW1:
+				if m, ok := mapWingdings1OrGenericCode(code); ok {
+					mapped = m
+				} else {
+					mapped = mapWingdingsASCII(r)
+				}
+			case isSym:
+				if m, ok := mapAdobeSymbolCode(code); ok {
+					mapped = m
+				} else {
+					mapped = mapSymbolASCII(r)
+				}
 			}
 		}
-		sb.WriteRune(r)
+		sb.WriteRune(mapped)
 	}
 	return sb.String()
 }
 
-func mapSymbolWingdingsCode(code byte) rune {
+func mapWingdings1OrGenericCode(code byte) (rune, bool) {
 	switch code {
-	case 0xB7, 0x9F:
-		return '•'
-	case 0xA7, 0x6E, 0x71:
-		return '▪'
-	case 0x6F, 0xA1:
-		return '○'
-	case 0x6C, 0x77, 0x78:
-		return '●'
-	case 0xD8, 0xE0, 0xFE:
-		return '➢'
-	case 0xFC:
-		return '✓'
-	case 0x75, 0x76:
-		return '❖'
 	case 0x2B:
-		return '+'
+		return '+', true
 	case 0x2D:
-		return '–'
+		return '–', true
+	case 0x4A:
+		return '☺', true
+	case 0x4B:
+		return '😐', true
+	case 0x4C:
+		return '☹', true
+	case 0x6C, 0x77, 0x78:
+		return '●', true
+	case 0x6D:
+		return '❍', true
+	case 0x6E, 0x71, 0xA7:
+		return '▪', true
+	case 0x6F, 0xA1:
+		return '○', true
+	case 0x70:
+		return '□', true
+	case 0x72:
+		return '❐', true
+	case 0x73, 0x74:
+		return '◊', true
+	case 0x75, 0x76:
+		return '❖', true
+	case 0x9F, 0xB7:
+		return '•', true
+	case 0xA8:
+		return '◼', true
+	case 0xAA, 0xAB, 0xAC:
+		return '★', true
+	case 0xD8, 0xE0, 0xE8, 0xF0, 0xFE:
+		return '➢', true
+	case 0xDF:
+		return '←', true
+	case 0xE1:
+		return '↑', true
+	case 0xE2:
+		return '↓', true
+	case 0xFB:
+		return '✕', true
+	case 0xFC:
+		return '✓', true
+	case 0xFD:
+		return '☒', true
 	default:
-		return '•'
+		return 0, false
 	}
+}
+
+func mapWingdings2Code(code byte) (rune, bool) {
+	switch code {
+	case 0x50:
+		return '✓', true
+	case 0x51:
+		return '✔', true
+	case 0x52:
+		return '✕', true
+	case 0x97, 0x99:
+		return '•', true
+	case 0x98, 0x9B:
+		return '●', true
+	case 0x9A:
+		return '○', true
+	case 0xA2, 0xA6:
+		return '▪', true
+	case 0xA3, 0xA7:
+		return '□', true
+	case 0xCB, 0xCF, 0xD2:
+		return '★', true
+	default:
+		return 0, false
+	}
+}
+
+func mapWingdings3Code(code byte) (rune, bool) {
+	switch code {
+	case 0x21, 0x22, 0x3C, 0x66:
+		return '←', true
+	case 0x23, 0x24, 0x3E, 0x67, 0x70, 0x8F:
+		return '→', true
+	case 0x25, 0x26, 0x68:
+		return '↑', true
+	case 0x27, 0x28, 0x69:
+		return '↓', true
+	case 0x71:
+		return '▸', true
+	case 0x72:
+		return '▾', true
+	case 0x73:
+		return '▴', true
+	case 0x74:
+		return '◂', true
+	default:
+		return 0, false
+	}
+}
+
+func mapWebdingsCode(code byte) (rune, bool) {
+	switch code {
+	case 0x33:
+		return '◀', true
+	case 0x34:
+		return '▶', true
+	case 0x35:
+		return '▲', true
+	case 0x36:
+		return '▼', true
+	case 0x3D:
+		return '•', true
+	case 0x61:
+		return '✓', true
+	case 0x67:
+		return '■', true
+	case 0x6E:
+		return '●', true
+	case 0x72:
+		return '✕', true
+	case 0x99:
+		return '★', true
+	default:
+		return 0, false
+	}
+}
+
+func mapMonotypeSortsCode(code byte) (rune, bool) {
+	switch code {
+	case 0x33, 0x34:
+		return '✓', true
+	case 0x37, 0x38:
+		return '✕', true
+	case 0x48, 0x49, 0x4A:
+		return '★', true
+	case 0x6C, 0x6D:
+		return '●', true
+	case 0x6E, 0x6F, 0x70:
+		return '▪', true
+	case 0x76:
+		return '❖', true
+	case 0xD8, 0xDC, 0xE0:
+		return '➢', true
+	default:
+		return 0, false
+	}
+}
+
+var adobeSymbolTable = map[byte]rune{
+	0x22: '∀', 0x24: '∃', 0x27: '∋', 0x2A: '∗', 0x2D: '−',
+	0x40: '≅', 0x41: 'Α', 0x42: 'Β', 0x43: 'Χ', 0x44: 'Δ', 0x45: 'Ε', 0x46: 'Φ',
+	0x47: 'Γ', 0x48: 'Η', 0x49: 'Ι', 0x4A: 'ϑ', 0x4B: 'Κ', 0x4C: 'Λ', 0x4D: 'Μ',
+	0x4E: 'Ν', 0x4F: 'Ο', 0x50: 'Π', 0x51: 'Θ', 0x52: 'Ρ', 0x53: 'Σ', 0x54: 'Τ',
+	0x55: 'Υ', 0x56: 'ς', 0x57: 'Ω', 0x58: 'Ξ', 0x59: 'Ψ', 0x5A: 'Ζ',
+	0x5C: '∴', 0x5E: '⊥', 0x60: '‾',
+	0x61: 'α', 0x62: 'β', 0x63: 'χ', 0x64: 'δ', 0x65: 'ε', 0x66: 'φ', 0x67: 'γ',
+	0x68: 'η', 0x69: 'ι', 0x6A: 'ϕ', 0x6B: 'κ', 0x6C: 'λ', 0x6D: 'μ', 0x6E: 'ν',
+	0x6F: 'ο', 0x70: 'π', 0x71: 'θ', 0x72: 'ρ', 0x73: 'σ', 0x74: 'τ', 0x75: 'υ',
+	0x76: 'ϖ', 0x77: 'ω', 0x78: 'ξ', 0x79: 'ψ', 0x7A: 'ζ', 0x7E: '∼',
+	0xA0: '€', 0xA1: 'ϒ', 0xA2: '′', 0xA3: '≤', 0xA4: '⁄', 0xA5: '∞', 0xA6: 'ƒ',
+	0xA7: '♣', 0xA8: '♦', 0xA9: '♥', 0xAA: '♠', 0xAB: '↔', 0xAC: '←', 0xAD: '↑',
+	0xAE: '→', 0xAF: '↓', 0xB0: '°', 0xB1: '±', 0xB2: '″', 0xB3: '≥', 0xB4: '×',
+	0xB5: '∝', 0xB6: '∂', 0xB7: '•', 0xB8: '÷', 0xB9: '≠', 0xBA: '≡', 0xBB: '≈',
+	0xBC: '…', 0xBD: '│', 0xBE: '─', 0xBF: '↵',
+	0xC0: 'ℵ', 0xC1: 'ℑ', 0xC2: 'ℜ', 0xC3: '℘', 0xC4: '⊗', 0xC5: '⊕', 0xC6: '∅',
+	0xC7: '∩', 0xC8: '∪', 0xC9: '⊃', 0xCA: '⊇', 0xCB: '⊄', 0xCC: '⊂', 0xCD: '⊆',
+	0xCE: '∈', 0xCF: '∉', 0xD0: '∠', 0xD1: '∇', 0xD2: '®', 0xD3: '©', 0xD4: '™',
+	0xD5: '∏', 0xD6: '√', 0xD7: '⋅', 0xD8: '¬', 0xD9: '∧', 0xDA: '∨', 0xDB: '⇔',
+	0xDC: '⇐', 0xDD: '⇑', 0xDE: '⇒', 0xDF: '⇓', 0xE0: '◊',
+	0xE1: '⟨', 0xE2: '®', 0xE3: '©', 0xE4: '™', 0xE5: '∑',
+	0xF1: '⟩', 0xF2: '∫', 0xF3: '⌠', 0xF4: '│', 0xF5: '⌡',
+}
+
+func mapAdobeSymbolCode(code byte) (rune, bool) {
+	r, ok := adobeSymbolTable[code]
+	return r, ok
 }
 
 func mapWingdingsASCII(r rune) rune {
@@ -527,30 +750,592 @@ func composeGroupBox(pX, pY, pW, pH, chX, chY, chW, chH, eX, eY, eW, eH float64)
 	return pX + (eX-chX)*sx, pY + (eY-chY)*sy, eW * sx, eH * sy
 }
 
+// aff2D represents an SVG/2D affine matrix: x' = a*x + c*y + tx, y' = b*x + d*y + ty.
+type aff2D [6]float64
+
+func affIdentity() aff2D { return aff2D{1, 0, 0, 1, 0, 0} }
+
+func affTranslate(tx, ty float64) aff2D { return aff2D{1, 0, 0, 1, tx, ty} }
+
+func affScale(sx, sy float64) aff2D { return aff2D{sx, 0, 0, sy, 0, 0} }
+
+func affRotateDeg(deg float64) aff2D {
+	rad := deg * math.Pi / 180.0
+	c, s := math.Cos(rad), math.Sin(rad)
+	return aff2D{c, s, -s, c, 0, 0}
+}
+
+func (m aff2D) mul(n aff2D) aff2D {
+	return aff2D{
+		m[0]*n[0] + m[2]*n[1],
+		m[1]*n[0] + m[3]*n[1],
+		m[0]*n[2] + m[2]*n[3],
+		m[1]*n[2] + m[3]*n[3],
+		m[0]*n[4] + m[2]*n[5] + m[4],
+		m[1]*n[4] + m[3]*n[5] + m[5],
+	}
+}
+
+func (m aff2D) apply(x, y float64) (float64, float64) {
+	return m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5]
+}
+
+func xfrmAffine(x, y, w, h, rotDeg float64, flipH, flipV bool) aff2D {
+	sx, sy := 1.0, 1.0
+	if flipH {
+		sx = -1.0
+	}
+	if flipV {
+		sy = -1.0
+	}
+	return affTranslate(x+w/2, y+h/2).mul(affRotateDeg(rotDeg)).mul(affScale(sx, sy)).mul(affTranslate(-w/2, -h/2))
+}
+
+type pptxCamera3D struct {
+	Prst string
+	Lat  float64 // degrees
+	Lon  float64
+	Rev  float64
+	Dist float64 // relative focal distance (11.0 for perspective presets)
+}
+
+var camera3DPresets = map[string][4]float64{
+	"orthographicFront":                  {0, 0, 0, 0},
+	"isometricLeftDown":                  {35, -45, 0, 0},
+	"isometricRightUp":                   {-35, 45, 0, 0},
+	"isometricTopUp":                     {-35, -45, 60, 0},
+	"isometricTopDown":                   {35, 45, 60, 0},
+	"isometricBottomUp":                  {-35, 45, -60, 0},
+	"isometricBottomDown":                {35, -45, -60, 0},
+	"isometricOffAxis1Left":              {18, -64, 0, 0},
+	"isometricOffAxis1Right":             {18, 64, 0, 0},
+	"isometricOffAxis1Top":               {-18, -32, 32, 0},
+	"isometricOffAxis2Left":              {20, -25, 0, 0},
+	"isometricOffAxis2Right":             {20, 25, 0, 0},
+	"isometricOffAxis2Top":               {-20, -60, 48, 0},
+	"isometricOffAxis3Left":              {25, -45, 0, 0},
+	"isometricOffAxis3Right":             {25, 45, 0, 0},
+	"isometricOffAxis3Bottom":            {25, 45, -35, 0},
+	"isometricOffAxis4Left":              {40, -25, 0, 0},
+	"isometricOffAxis4Right":             {40, 25, 0, 0},
+	"isometricOffAxis4Bottom":            {40, -45, -35, 0},
+	"legacyObliqueTopLeft":               {0, 0, 0, 0},
+	"perspectiveFront":                   {0, 0, 0, 11},
+	"perspectiveLeft":                    {0, -20, 0, 11},
+	"perspectiveRight":                   {0, 20, 0, 11},
+	"perspectiveAbove":                   {20, 0, 0, 11},
+	"perspectiveBelow":                   {-20, 0, 0, 11},
+	"perspectiveContrastingLeftFacing":   {12, -45, 0, 11},
+	"perspectiveContrastingRightFacing":  {12, 45, 0, 11},
+	"perspectiveHeroicLeftFacing":        {-15, -45, 0, 11},
+	"perspectiveHeroicRightFacing":       {-15, 45, 0, 11},
+	"perspectiveHeroicExtremeLeftFacing": {-25, -55, 0, 11},
+	"perspectiveHeroicExtremeRightFacing":{-25, 55, 0, 11},
+	"perspectiveRelaxed":                 {35, 0, 0, 11},
+	"perspectiveRelaxedModerately":       {20, 0, 0, 11},
+}
+
+func cameraAffine(cam *pptxCamera3D, w, h float64) (aff2D, bool) {
+	if cam == nil || w <= 0 || h <= 0 {
+		return affIdentity(), false
+	}
+	normMod := func(d float64) float64 {
+		m := math.Mod(d, 360)
+		if m < 0 {
+			m += 360
+		}
+		return m
+	}
+	if normMod(cam.Lat) < 1e-4 && normMod(cam.Lon) < 1e-4 && normMod(cam.Rev) < 1e-4 {
+		return affIdentity(), false
+	}
+	lat := cam.Lat * math.Pi / 180.0
+	lon := cam.Lon * math.Pi / 180.0
+	rev := cam.Rev * math.Pi / 180.0
+	// Project 4 corners (±w/2, ±h/2, 0) via Rz(-rev) * Rx(lat) * Ry(lon)
+	cLat, sLat := math.Cos(lat), math.Sin(lat)
+	cLon, sLon := math.Cos(lon), math.Sin(lon)
+	cRev, sRev := math.Cos(-rev), math.Sin(-rev)
+
+	hw, hh := w/2.0, h/2.0
+	d := cam.Dist * math.Max(w, h)
+	var px, py [4]float64
+	sx := [4]float64{-hw, hw, hw, -hw}
+	sy := [4]float64{-hh, -hh, hh, hh}
+	for i := 0; i < 4; i++ {
+		// Ry(lon) on (x, 0, 0) -> (x*cLon, 0, -x*sLon)
+		x1 := sx[i] * cLon
+		y1 := sy[i]
+		z1 := -sx[i] * sLon
+		// Rx(lat)
+		x2 := x1
+		y2 := y1*cLat - z1*sLat
+		z2 := y1*sLat + z1*cLat
+		// Rz(-rev)
+		x3 := x2*cRev - y2*sRev
+		y3 := x2*sRev + y2*cRev
+		if d > 0 && d-z2 > 1e-3 {
+			persp := d / (d - z2)
+			x3 *= persp
+			y3 *= persp
+		}
+		px[i] = x3 + hw
+		py[i] = y3 + hh
+	}
+	// Least-squares fit for the symmetric centered rectangle
+	a := ((px[1] - px[0]) + (px[2] - px[3])) / (2 * w)
+	b := ((py[1] - py[0]) + (py[2] - py[3])) / (2 * w)
+	c := ((px[3] - px[0]) + (px[2] - px[1])) / (2 * h)
+	dm := ((py[3] - py[0]) + (py[2] - py[1])) / (2 * h)
+	cx := (px[0] + px[1] + px[2] + px[3]) / 4.0
+	cy := (py[0] + py[1] + py[2] + py[3]) / 4.0
+	tx := cx - a*hw - c*hh
+	ty := cy - b*hw - dm*hh
+	return aff2D{a, b, c, dm, tx, ty}, true
+}
+
 func composeGroupElement(el *Element, pX, pY, pW, pH, chX, chY, chW, chH, grpRot float64, grpFlipH, grpFlipV bool) {
-	el.X, el.Y, el.Width, el.Height = composeGroupBox(pX, pY, pW, pH, chX, chY, chW, chH, el.X, el.Y, el.Width, el.Height)
-	gx, gy := pX+pW/2, pY+pH/2
-	cx, cy := el.X+el.Width/2, el.Y+el.Height/2
-	if grpFlipH {
-		cx = gx - (cx - gx)
-		el.FlipH = !el.FlipH
-		el.RotationDeg = -el.RotationDeg
+	composeGroupElementWithCamera(el, pX, pY, pW, pH, chX, chY, chW, chH, grpRot, grpFlipH, grpFlipV, nil, nil)
+}
+
+func composeGroupElementWithCamera(el *Element, pX, pY, pW, pH, chX, chY, chW, chH, grpRot float64, grpFlipH, grpFlipV bool, grpCam *pptxCamera3D, elCam *pptxCamera3D) {
+	if el == nil {
+		return
 	}
-	if grpFlipV {
-		cy = gy - (cy - gy)
-		el.FlipV = !el.FlipV
-		el.RotationDeg = -el.RotationDeg
+	sx, sy := 1.0, 1.0
+	if chW > 0 && chH > 0 {
+		sx = pW / chW
+		sy = pH / chH
 	}
-	if grpRot != 0 {
-		rad := grpRot * math.Pi / 180.0
-		dx, dy := cx-gx, cy-gy
-		cos, sin := math.Cos(rad), math.Sin(rad)
-		cx = gx + dx*cos - dy*sin
-		cy = gy + dx*sin + dy*cos
-		el.RotationDeg += grpRot
+	grpAff := xfrmAffine(pX, pY, pW, pH, grpRot, grpFlipH, grpFlipV)
+	if cm, ok := cameraAffine(grpCam, pW, pH); ok {
+		grpAff = grpAff.mul(cm)
 	}
-	el.X = cx - el.Width/2
-	el.Y = cy - el.Height/2
+	gm := grpAff.mul(affScale(sx, sy)).mul(affTranslate(-chX, -chY))
+	applyElementAffine(el, gm.mul(xfrmAffine(el.X, el.Y, el.Width, el.Height, el.RotationDeg, el.FlipH, el.FlipV)), elCam)
+}
+
+func applyShapeCamera3D(el *Element, cam *pptxCamera3D) {
+	if el == nil || cam == nil {
+		return
+	}
+	if _, ok := cameraAffine(cam, el.Width, el.Height); !ok {
+		return
+	}
+	m := xfrmAffine(el.X, el.Y, el.Width, el.Height, el.RotationDeg, el.FlipH, el.FlipV)
+	applyElementAffine(el, m, cam)
+}
+
+func applyElementAffine(el *Element, m aff2D, elCam *pptxCamera3D) {
+	origW, origH := el.Width, el.Height
+	hasCam := false
+	if elCam != nil && origW > 0 && origH > 0 {
+		if cm, ok := cameraAffine(elCam, origW, origH); ok {
+			m = m.mul(cm)
+			hasCam = true
+		}
+	}
+	sx := math.Hypot(m[0], m[1])
+	rot := math.Atan2(m[1], m[0])
+	cosR, sinR := math.Cos(rot), math.Sin(rot)
+	c2 := cosR*m[2] + sinR*m[3]
+	d2 := -sinR*m[2] + cosR*m[3]
+	shear := 0.0
+	if math.Abs(d2) > 1e-9 {
+		shear = c2 / d2
+	}
+	if !hasCam && math.Abs(shear) <= 1e-6 && sx > 1e-9 && math.Abs(d2) > 1e-9 {
+		newW := origW * sx
+		newH := origH * math.Abs(d2)
+		cx, cy := m.apply(origW/2, origH/2)
+		el.Width = newW
+		el.Height = newH
+		el.X = cx - newW/2
+		el.Y = cy - newH/2
+		el.RotationDeg = rot * 180.0 / math.Pi
+		el.FlipH = false
+		el.FlipV = d2 < 0
+		if el.PresetGeom != "" && len(el.SVGSubPaths) == 0 && (math.Abs(sx-math.Abs(d2)) > 1e-4) {
+			el.SVGPath = PresetGeomSVGPath(el.PresetGeom, el.Width, el.Height, nil)
+			el.ViewBoxW = math.Max(1, el.Width)
+			el.ViewBoxH = math.Max(1, el.Height)
+		}
+		return
+	}
+	// Sheared or 3D-camera shape: bake the affine transform directly into SVGPath/SVGSubPaths
+	if el.SVGPath == "" && len(el.SVGSubPaths) == 0 {
+		cx, cy := m.apply(origW/2, origH/2)
+		el.Width = math.Max(1, origW*sx)
+		el.Height = math.Max(1, origH*math.Abs(d2))
+		el.X = cx - el.Width/2
+		el.Y = cy - el.Height/2
+		el.RotationDeg = rot * 180.0 / math.Pi
+		el.FlipH = false
+		el.FlipV = d2 < 0
+		return
+	}
+	vbW, vbH := el.ViewBoxW, el.ViewBoxH
+	if vbW <= 0 {
+		vbW = math.Max(1, origW)
+	}
+	if vbH <= 0 {
+		vbH = math.Max(1, origH)
+	}
+	pathM := m.mul(affScale(origW/vbW, origH/vbH))
+	minX, minY, maxX, maxY := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+	updateBounds := func(pts [][2]float64) {
+		for _, pt := range pts {
+			if pt[0] < minX {
+				minX = pt[0]
+			}
+			if pt[1] < minY {
+				minY = pt[1]
+			}
+			if pt[0] > maxX {
+				maxX = pt[0]
+			}
+			if pt[1] > maxY {
+				maxY = pt[1]
+			}
+		}
+	}
+	var allPts [][2]float64
+	if el.SVGPath != "" {
+		_, pts := transformSVGPathPoints(el.SVGPath, pathM)
+		allPts = append(allPts, pts...)
+	}
+	for i := range el.SVGSubPaths {
+		_, pts := transformSVGPathPoints(el.SVGSubPaths[i].Path, pathM)
+		allPts = append(allPts, pts...)
+	}
+	if len(allPts) == 0 {
+		return
+	}
+	updateBounds(allPts)
+	if math.IsInf(minX, 0) {
+		return
+	}
+	normM := affTranslate(-minX, -minY).mul(pathM)
+	if el.SVGPath != "" {
+		el.SVGPath, _ = transformSVGPathPoints(el.SVGPath, normM)
+	}
+	for i := range el.SVGSubPaths {
+		el.SVGSubPaths[i].Path, _ = transformSVGPathPoints(el.SVGSubPaths[i].Path, normM)
+	}
+	el.X = minX
+	el.Y = minY
+	el.Width = math.Max(1, maxX-minX)
+	el.Height = math.Max(1, maxY-minY)
+	el.ViewBoxW = el.Width
+	el.ViewBoxH = el.Height
+	el.RotationDeg = 0
+	el.FlipH = false
+	el.FlipV = false
+}
+
+func transformSVGPathPoints(d string, m aff2D) (string, [][2]float64) {
+	tokens := tokenizeSVGPath(d)
+	var out []byte
+	var pts [][2]float64
+	var cmd byte
+	curX, curY := 0.0, 0.0
+	startX, startY := 0.0, 0.0
+
+	isNum := func(idx int) bool {
+		if idx >= len(tokens) {
+			return false
+		}
+		ch := tokens[idx][0]
+		return (ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.'
+	}
+	readFloat := func(idx *int) (float64, bool) {
+		if !isNum(*idx) {
+			return 0, false
+		}
+		v, err := strconv.ParseFloat(tokens[*idx], 64)
+		*idx++
+		return v, err == nil
+	}
+	emitCmd := func(c byte) {
+		if len(out) > 0 {
+			out = append(out, ' ')
+		}
+		out = append(out, c)
+	}
+	emitTransformed := func(x, y float64) {
+		tx, ty := m.apply(x, y)
+		pts = append(pts, [2]float64{tx, ty})
+		out = append(out, ' ')
+		out = appendPt(out, tx, ty)
+	}
+
+	i := 0
+	for i < len(tokens) {
+		if !isNum(i) {
+			cmd = tokens[i][0]
+			i++
+			if cmd == 'Z' || cmd == 'z' {
+				emitCmd('Z')
+				curX, curY = startX, startY
+			}
+			continue
+		}
+		switch cmd {
+		case 'M', 'm', 'L', 'l':
+			first := true
+			for isNum(i) {
+				x, ok1 := readFloat(&i)
+				y, ok2 := readFloat(&i)
+				if !ok1 || !ok2 {
+					break
+				}
+				if cmd == 'm' || cmd == 'l' {
+					x += curX
+					y += curY
+				}
+				if (cmd == 'M' || cmd == 'm') && first {
+					emitCmd('M')
+					startX, startY = x, y
+				} else {
+					emitCmd('L')
+				}
+				first = false
+				curX, curY = x, y
+				emitTransformed(x, y)
+			}
+		case 'H', 'h':
+			for isNum(i) {
+				x, ok := readFloat(&i)
+				if !ok {
+					break
+				}
+				if cmd == 'h' {
+					x += curX
+				}
+				curX = x
+				emitCmd('L')
+				emitTransformed(curX, curY)
+			}
+		case 'V', 'v':
+			for isNum(i) {
+				y, ok := readFloat(&i)
+				if !ok {
+					break
+				}
+				if cmd == 'v' {
+					y += curY
+				}
+				curY = y
+				emitCmd('L')
+				emitTransformed(curX, curY)
+			}
+		case 'C', 'c':
+			for isNum(i) {
+				x1, o1 := readFloat(&i)
+				y1, o2 := readFloat(&i)
+				x2, o3 := readFloat(&i)
+				y2, o4 := readFloat(&i)
+				x, o5 := readFloat(&i)
+				y, o6 := readFloat(&i)
+				if !(o1 && o2 && o3 && o4 && o5 && o6) {
+					break
+				}
+				if cmd == 'c' {
+					x1 += curX
+					y1 += curY
+					x2 += curX
+					y2 += curY
+					x += curX
+					y += curY
+				}
+				emitCmd('C')
+				emitTransformed(x1, y1)
+				emitTransformed(x2, y2)
+				emitTransformed(x, y)
+				curX, curY = x, y
+			}
+		case 'Q', 'q':
+			for isNum(i) {
+				x1, o1 := readFloat(&i)
+				y1, o2 := readFloat(&i)
+				x, o3 := readFloat(&i)
+				y, o4 := readFloat(&i)
+				if !(o1 && o2 && o3 && o4) {
+					break
+				}
+				if cmd == 'q' {
+					x1 += curX
+					y1 += curY
+					x += curX
+					y += curY
+				}
+				emitCmd('Q')
+				emitTransformed(x1, y1)
+				emitTransformed(x, y)
+				curX, curY = x, y
+			}
+		case 'A', 'a':
+			for isNum(i) {
+				rx, o1 := readFloat(&i)
+				ry, o2 := readFloat(&i)
+				xRot, o3 := readFloat(&i)
+				largeArc, o4 := readFloat(&i)
+				sweep, o5 := readFloat(&i)
+				x, o6 := readFloat(&i)
+				y, o7 := readFloat(&i)
+				if !(o1 && o2 && o3 && o4 && o5 && o6 && o7) {
+					break
+				}
+				if cmd == 'a' {
+					x += curX
+					y += curY
+				}
+				cubics := arcToCubicBeziers(curX, curY, rx, ry, xRot, largeArc != 0, sweep != 0, x, y)
+				if len(cubics) == 0 {
+					emitCmd('L')
+					emitTransformed(x, y)
+				} else {
+					for _, cb := range cubics {
+						emitCmd('C')
+						emitTransformed(cb[0], cb[1])
+						emitTransformed(cb[2], cb[3])
+						emitTransformed(cb[4], cb[5])
+					}
+				}
+				curX, curY = x, y
+			}
+		default:
+			i++
+		}
+	}
+	return string(out), pts
+}
+
+func tokenizeSVGPath(d string) []string {
+	var out []string
+	n := len(d)
+	i := 0
+	for i < n {
+		c := d[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' {
+			i++
+			continue
+		}
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+			out = append(out, d[i:i+1])
+			i++
+			continue
+		}
+		start := i
+		if c == '-' || c == '+' {
+			i++
+		}
+		seenDot := false
+		for i < n {
+			ch := d[i]
+			if ch >= '0' && ch <= '9' {
+				i++
+			} else if ch == '.' && !seenDot {
+				seenDot = true
+				i++
+			} else if (ch == 'e' || ch == 'E') && i > start {
+				i++
+				if i < n && (d[i] == '+' || d[i] == '-') {
+					i++
+				}
+			} else {
+				break
+			}
+		}
+		if i > start {
+			out = append(out, d[start:i])
+		} else {
+			i++
+		}
+	}
+	return out
+}
+
+func arcToCubicBeziers(x1, y1, rx, ry, angleDeg float64, largeArc, sweep bool, x2, y2 float64) [][6]float64 {
+	if math.Abs(x1-x2) < 1e-6 && math.Abs(y1-y2) < 1e-6 {
+		return nil
+	}
+	rx, ry = math.Abs(rx), math.Abs(ry)
+	if rx < 1e-6 || ry < 1e-6 {
+		return nil
+	}
+	phi := angleDeg * math.Pi / 180.0
+	cosP, sinP := math.Cos(phi), math.Sin(phi)
+	dx2, dy2 := (x1-x2)/2.0, (y1-y2)/2.0
+	x1p := cosP*dx2 + sinP*dy2
+	y1p := -sinP*dx2 + cosP*dy2
+
+	rx2, ry2 := rx*rx, ry*ry
+	x1p2, y1p2 := x1p*x1p, y1p*y1p
+	lam := x1p2/rx2 + y1p2/ry2
+	if lam > 1.0 {
+		s := math.Sqrt(lam)
+		rx *= s
+		ry *= s
+		rx2, ry2 = rx*rx, ry*ry
+	}
+	num := math.Max(0, rx2*ry2-rx2*y1p2-ry2*x1p2)
+	den := rx2*y1p2 + ry2*x1p2
+	coef := 0.0
+	if den > 1e-12 {
+		coef = math.Sqrt(num / den)
+	}
+	if largeArc == sweep {
+		coef = -coef
+	}
+	cxp := coef * rx * y1p / ry
+	cyp := -coef * ry * x1p / rx
+	cx := cosP*cxp - sinP*cyp + (x1+x2)/2.0
+	cy := sinP*cxp + cosP*cyp + (y1+y2)/2.0
+
+	vecAng := func(ux, uy, vx, vy float64) float64 {
+		dot := ux*vx + uy*vy
+		lenP := math.Hypot(ux, uy) * math.Hypot(vx, vy)
+		if lenP < 1e-12 {
+			return 0
+		}
+		c := clampRange(dot/lenP, -1, 1)
+		ang := math.Acos(c)
+		if ux*vy-uy*vx < 0 {
+			ang = -ang
+		}
+		return ang
+	}
+	theta1 := vecAng(1, 0, (x1p-cxp)/rx, (y1p-cyp)/ry)
+	dTheta := vecAng((x1p-cxp)/rx, (y1p-cyp)/ry, (-x1p-cxp)/rx, (-y1p-cyp)/ry)
+	if !sweep && dTheta > 0 {
+		dTheta -= 2 * math.Pi
+	} else if sweep && dTheta < 0 {
+		dTheta += 2 * math.Pi
+	}
+
+	segs := int(math.Ceil(math.Abs(dTheta) / (math.Pi / 2.0)))
+	if segs < 1 {
+		segs = 1
+	}
+	step := dTheta / float64(segs)
+	alpha := (4.0 / 3.0) * math.Tan(step/4.0)
+	out := make([][6]float64, 0, segs)
+	mapPt := func(ux, uy float64) (float64, float64) {
+		px, py := rx*ux, ry*uy
+		return cosP*px - sinP*py + cx, sinP*px + cosP*py + cy
+	}
+	for s := 0; s < segs; s++ {
+		t1 := theta1 + float64(s)*step
+		t2 := t1 + step
+		c1, s1 := math.Cos(t1), math.Sin(t1)
+		c2, s2 := math.Cos(t2), math.Sin(t2)
+		cx1, cy1 := mapPt(c1-alpha*s1, s1+alpha*c1)
+		cx2, cy2 := mapPt(c2+alpha*s2, s2-alpha*c2)
+		ex, ey := mapPt(c2, s2)
+		out = append(out, [6]float64{cx1, cy1, cx2, cy2, ex, ey})
+	}
+	return out
 }
 
 func appendFloat2(b []byte, v float64) []byte {
@@ -709,8 +1494,13 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 		en := adj("adj2", 16200000.0) / 60000.0
 		return pieWedgePath(w, h, st, en, true)
 	case "teardrop":
+		r := clamp01(adj("adj", 100000.0)/200000.0) * math.Min(w, h)
+		rx, ry := w/2, h/2
+		if r <= 0 {
+			return fmt.Sprintf("M %s A %.2f %.2f 0 1 1 %s A %.2f %.2f 0 1 1 %s Z", f(rx, 0), rx, ry, f(rx, h), rx, ry, f(rx, 0))
+		}
 		return fmt.Sprintf("M %.2f 0 L %.2f 0 L %.2f %.2f A %.2f %.2f 0 1 1 %.2f 0 Z",
-			w/2, w, w, h/2, w/2, h/2, w/2)
+			w/2, w, w, math.Min(h, r), rx, ry, w/2)
 	case "frame":
 		t := math.Min(m*0.48, m*clamp01(adj("adj1", 12500.0)/100000.0))
 		return fmt.Sprintf("M 0 0 L %s L %s L %s Z M %s L %s L %s L %s Z",
@@ -747,30 +1537,117 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 		dx := w * 0.2
 		return fmt.Sprintf("M %s L %s L %s L %s Z", f(dx, 0), f(w, 0), f(w-dx, h), f(0, h))
 	case "mathMinus":
-		t := h * 0.14
-		return fmt.Sprintf("M %.2f %.2f H %.2f V %.2f H %.2f Z", w*0.12, h/2-t, w*0.88, h/2+t, w*0.12)
+		dy := h * clampRange(adj("adj1", 23520.0), 0, 100000.0) / 200000.0
+		dx := w * 0.1325
+		return fmt.Sprintf("M %.2f %.2f H %.2f V %.2f H %.2f Z", dx, h/2-dy, w-dx, h/2+dy, dx)
 	case "mathMultiply":
-		return PresetGeomSVGPath("plus", w, h, avs)
+		th := m * clampRange(adj("adj1", 23520.0), 0, 51965.0) / 100000.0
+		dx := w * 0.1325
+		dy := h * 0.1325
+		d := th * 0.7071
+		return fmt.Sprintf("M %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f Z",
+			dx, dy+d, dx+d, dy, w/2, h/2-d, w-dx-d, dy, w-dx, dy+d, w/2+d, h/2,
+			w-dx, h-dy-d, w-dx-d, h-dy, w/2, h/2+d, dx+d, h-dy, dx, h-dy-d, w/2-d, h/2)
 	case "mathDivide":
-		t := h * 0.12
-		cr := m * 0.11
+		a0 := clampRange(adj("adj1", 23520.0), 1000.0, 36745.0)
+		a2 := clampRange(adj("adj3", 11760.0), 1000.0, 20000.0)
+		dy := h * a0 / 200000.0
+		cr := h * a2 / 100000.0
+		dx := w * 0.1325
 		return fmt.Sprintf("M %.2f %.2f H %.2f V %.2f H %.2f Z M %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f Z M %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f Z",
-			w*0.12, h/2-t, w*0.88, h/2+t, w*0.12,
+			dx, h/2-dy, w-dx, h/2+dy, dx,
 			w/2+cr, h*0.24, cr, cr, w/2-cr, h*0.24, cr, cr, w/2+cr, h*0.24,
 			w/2+cr, h*0.76, cr, cr, w/2-cr, h*0.76, cr, cr, w/2+cr, h*0.76)
-	case "mathEqual", "mathNotEqual":
-		t := h * 0.11
+	case "mathEqual":
+		a0 := clampRange(adj("adj1", 23520.0), 0, 36745.0)
+		g := clampRange(adj("adj2", 11760.0), 0, 100000.0-2*a0)
+		dy1, dy2 := h*a0/100000.0, h*g/200000.0
+		dx := w * 0.1325
 		return fmt.Sprintf("M %.2f %.2f H %.2f V %.2f H %.2f Z M %.2f %.2f H %.2f V %.2f H %.2f Z",
-			w*0.12, h*0.33-t, w*0.88, h*0.33+t, w*0.12,
-			w*0.12, h*0.67-t, w*0.88, h*0.67+t, w*0.12)
+			dx, h/2-dy2-dy1, w-dx, h/2-dy2, dx,
+			dx, h/2+dy2, w-dx, h/2+dy2+dy1, dx)
+	case "mathNotEqual":
+		a0 := clampRange(adj("adj1", 23520.0), 0, 50000.0)
+		g := clampRange(adj("adj3", 11760.0), 0, 100000.0-2*a0)
+		dy1, dy2 := h*a0/100000.0, h*g/200000.0
+		dx := w * 0.1325
+		sw := w * 0.08
+		return fmt.Sprintf("M %.2f %.2f H %.2f V %.2f H %.2f Z M %.2f %.2f H %.2f V %.2f H %.2f Z M %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f Z",
+			dx, h/2-dy2-dy1, w-dx, h/2-dy2, dx,
+			dx, h/2+dy2, w-dx, h/2+dy2+dy1, dx,
+			w*0.62, h*0.14, w*0.62+sw, h*0.14, w*0.38+sw, h*0.86, w*0.38, h*0.86)
 	case "smileyFace":
 		return fmt.Sprintf("M %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f %.2f Z M %.2f %.2f C %.2f %.2f %.2f %.2f %.2f %.2f",
 			w, h/2, w/2, h/2, 0.0, h/2, w/2, h/2, w, h/2,
 			w*0.28, h*0.62, w*0.38, h*0.78, w*0.62, h*0.78, w*0.72, h*0.62)
 	case "gear6":
-		return starPolyPath(6, w, h, 0.72)
-	case "leftRightArrowCallout", "upDownArrowCallout", "quadArrowCallout":
-		return fmt.Sprintf("M %.2f %.2f H %.2f V %.2f H %.2f Z", w*0.15, h*0.15, w*0.85, h*0.85, w*0.15)
+		return gearPolyPath(6, w, h, adj("adj1", 15000.0), adj("adj2", 3526.0))
+	case "leftRightArrowCallout", "upDownArrowCallout":
+		vertical := prst == "upDownArrowCallout"
+		l, t := w, h
+		if vertical {
+			l, t = h, w
+		}
+		ss := math.Min(l, t)
+		head := math.Min(ss*math.Max(adj("adj2", 25000.0), 0)/100000.0, t/2)
+		shaft := math.Min(ss*math.Max(adj("adj1", 25000.0), 0)/100000.0, head*2)
+		hl := math.Min(ss*math.Max(adj("adj3", 25000.0), 0)/100000.0, l/2)
+		boxl := math.Min(l*math.Max(adj("adj4", 48123.0), 0)/100000.0, l-2*hl)
+		c := t / 2
+		b0, b1 := (l-boxl)/2, (l+boxl)/2
+		s2 := shaft / 2
+		pts := [18][2]float64{
+			{0, c}, {hl, c - head}, {hl, c - s2}, {b0, c - s2}, {b0, 0}, {b1, 0},
+			{b1, c - s2}, {l - hl, c - s2}, {l - hl, c - head}, {l, c},
+			{l - hl, c + head}, {l - hl, c + s2}, {b1, c + s2}, {b1, t}, {b0, t},
+			{b0, c + s2}, {hl, c + s2}, {hl, c + head},
+		}
+		var sb strings.Builder
+		for i, pt := range pts {
+			px, py := pt[0], pt[1]
+			if vertical {
+				px, py = pt[1], pt[0]
+			}
+			if i == 0 {
+				fmt.Fprintf(&sb, "M %s", f(px, py))
+			} else {
+				fmt.Fprintf(&sb, " L %s", f(px, py))
+			}
+		}
+		sb.WriteString(" Z")
+		return sb.String()
+	case "quadArrowCallout":
+		ss := math.Min(w, h)
+		head := math.Min(ss*math.Max(adj("adj2", 18515.0), 0)/100000.0, ss/2)
+		shaft := math.Min(ss*math.Max(adj("adj1", 18515.0), 0)/100000.0, head*2)
+		hl := math.Min(ss*math.Max(adj("adj3", 18515.0), 0)/100000.0, ss/2)
+		k := clamp01(adj("adj4", 48123.0) / 100000.0)
+		bw := math.Max(math.Min(w*k, w-2*hl), shaft)
+		bh := math.Max(math.Min(h*k, h-2*hl), shaft)
+		cx, cy := w/2, h/2
+		bx0, bx1 := cx-bw/2, cx+bw/2
+		by0, by1 := cy-bh/2, cy+bh/2
+		s2 := shaft / 2
+		pts := [32][2]float64{
+			{0, cy}, {hl, cy - head}, {hl, cy - s2}, {bx0, cy - s2},
+			{bx0, by0}, {cx - s2, by0}, {cx - s2, hl}, {cx - head, hl},
+			{cx, 0}, {cx + head, hl}, {cx + s2, hl}, {cx + s2, by0},
+			{bx1, by0}, {bx1, cy - s2}, {w - hl, cy - s2}, {w - hl, cy - head},
+			{w, cy}, {w - hl, cy + head}, {w - hl, cy + s2}, {bx1, cy + s2},
+			{bx1, by1}, {cx + s2, by1}, {cx + s2, h - hl}, {cx + head, h - hl},
+			{cx, h}, {cx - head, h - hl}, {cx - s2, h - hl}, {cx - s2, by1},
+			{bx0, by1}, {bx0, cy + s2}, {hl, cy + s2}, {hl, cy + head},
+		}
+		var sb strings.Builder
+		for i, pt := range pts {
+			if i == 0 {
+				fmt.Fprintf(&sb, "M %s", f(pt[0], pt[1]))
+			} else {
+				fmt.Fprintf(&sb, " L %s", f(pt[0], pt[1]))
+			}
+		}
+		sb.WriteString(" Z")
+		return sb.String()
 	case "pentagon":
 		return regularPolyPath(5, w, h, -math.Pi/2)
 	case "hexagon":
@@ -854,24 +1731,39 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 			w*0.28, w*0.45, w*0.52, h*0.18, w*0.6, w*0.8, w*0.82, h*0.32,
 			w, h*0.35, w, h*0.55, w*0.85, h*0.8, w*0.7, h*0.82, w*0.35, h*0.82, w*0.2, h*0.8)
 	case "wedgeRectCallout":
+		tipX := w/2 + w*adj("adj1", -20833.0)/100000.0
+		tipY := h/2 + h*adj("adj2", 62500.0)/100000.0
 		return fmt.Sprintf("M 0 0 L %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
-			w, w, h*0.78, w*0.4, h*0.78, w*0.22, h, w*0.25, h*0.78, h*0.78)
+			w, w, h*0.78, w*0.42, h*0.78, tipX, tipY, w*0.24, h*0.78, h*0.78)
 	case "wedgeRoundRectCallout":
-		r := m * 0.08
+		tipX := w/2 + w*adj("adj1", -20833.0)/100000.0
+		tipY := h/2 + h*adj("adj2", 62500.0)/100000.0
+		r := math.Min(m*0.45, m*clamp01(adj("adj3", 16667.0)/100000.0))
 		b := h * 0.78
 		return fmt.Sprintf("M %.2f 0 L %.2f 0 Q %.2f 0 %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f Q 0 %.2f 0 %.2f L 0 %.2f Q 0 0 %.2f 0 Z",
-			r, w-r, w, w, r, w, b-r, w, b, w-r, b, w*0.4, b, w*0.22, h, w*0.25, b, r, b, b, b-r, r, r)
+			r, w-r, w, w, r, w, b-r, w, b, w-r, b, w*0.42, b, tipX, tipY, w*0.24, b, r, b, b, b-r, r, r)
 	case "wedgeEllipseCallout":
+		tipX := w/2 + w*adj("adj1", -20833.0)/100000.0
+		tipY := h/2 + h*adj("adj2", 62500.0)/100000.0
 		rx, ry := w/2, h*0.4
 		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f L %.2f %.2f L %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z",
-			rx, rx, ry, w*0.25, h*0.72, w*0.15, h, w*0.36, h*0.78, rx, ry, rx)
+			rx, rx, ry, w*0.25, h*0.72, tipX, tipY, w*0.36, h*0.78, rx, ry, rx)
 	case "line", "straightConnector1":
 		return fmt.Sprintf("M 0 0 L %s", f(w, h))
 	case "bentConnector2":
 		return fmt.Sprintf("M 0 0 L %s L %s", f(w, 0), f(w, h))
-	case "bentConnector3", "bentConnector4", "bentConnector5":
+	case "bentConnector3":
 		midX := w * clamp01(adj("adj1", 50000.0)/100000.0)
 		return fmt.Sprintf("M 0 0 L %s L %s L %s", f(midX, 0), f(midX, h), f(w, h))
+	case "bentConnector4":
+		x1 := w * clamp01(adj("adj1", 50000.0)/100000.0)
+		y2 := h * clamp01(adj("adj2", 50000.0)/100000.0)
+		return fmt.Sprintf("M 0 0 L %s L %s L %s L %s", f(x1, 0), f(x1, y2), f(w, y2), f(w, h))
+	case "bentConnector5":
+		x1 := w * clamp01(adj("adj1", 50000.0)/100000.0)
+		y2 := h * clamp01(adj("adj2", 50000.0)/100000.0)
+		x3 := w * clamp01(adj("adj3", 50000.0)/100000.0)
+		return fmt.Sprintf("M 0 0 L %s L %s L %s L %s L %s", f(x1, 0), f(x1, y2), f(x3, y2), f(x3, h), f(w, h))
 	case "rightArrowCallout":
 		headW := math.Min(w*0.5, m*clamp01(adj("adj2", 25000.0)/100000.0))
 		headH := h * clamp01(adj("adj3", 25000.0)/100000.0)
@@ -909,13 +1801,16 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 		return fmt.Sprintf("M 0 0 L %s L %s L %s L %s L %s L %s L %s L %s L %s L %s Z",
 			f(w, 0), f(w, boxBot), f(xSR, boxBot), f(xSR, h-headH), f(xHR, h-headH), f(w/2, h), f(xHL, h-headH), f(xSL, h-headH), f(xSL, boxBot), f(0, boxBot))
 	case "curvedConnector2", "curvedConnector3", "curvedConnector4", "curvedConnector5":
-		return fmt.Sprintf("M 0 0 C %.2f 0 %.2f %.2f %.2f %.2f", w*0.5, w*0.5, h, w, h)
+		cx := w * clampRange(adj("adj1", 50000.0), 5000.0, 95000.0) / 100000.0
+		return fmt.Sprintf("M 0 0 C %.2f 0 %.2f %.2f %.2f %.2f", cx, cx, h, w, h)
 	case "bracePair":
+		bw := w * clamp01(adj("adj", 8333.0)/50000.0)
 		return fmt.Sprintf("M %.2f 0 Q 0 0 0 %.2f L 0 %.2f Q 0 %.2f %.2f %.2f M %.2f 0 Q %.2f 0 %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f",
-			w*0.15, h*0.12, h*0.88, h, w*0.15, h, w*0.85, w, w, h*0.12, w, h*0.88, w, h, w*0.85, h)
+			bw, h*0.12, h*0.88, h, bw, h, w-bw, w, w, h*0.12, w, h*0.88, w, h, w-bw, h)
 	case "bracketPair":
+		bw := w * clamp01(adj("adj", 16667.0)/100000.0)
 		return fmt.Sprintf("M %.2f 0 L 0 0 L 0 %.2f L %.2f %.2f M %.2f 0 L %.2f 0 L %.2f %.2f L %.2f %.2f",
-			w*0.15, h, w*0.15, h, w*0.85, w, w, h, w*0.85, h)
+			bw, h, bw, h, w-bw, w, w, h, w-bw, h)
 	case "flowChartDecision":
 		return fmt.Sprintf("M %s L %s L %s L %s Z", f(w/2, 0), f(w, h/2), f(w/2, h), f(0, h/2))
 	case "flowChartTerminator":
@@ -934,38 +1829,45 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 	case "flowChartProcess":
 		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
 	case "star16":
-		return starPolyPath(16, w, h, 0.35)
+		return starPolyPath(16, w, h, clamp01(adj("adj", 37500.0)/50000.0))
 	case "star24":
-		return starPolyPath(24, w, h, 0.38)
+		return starPolyPath(24, w, h, clamp01(adj("adj", 37500.0)/50000.0))
 	case "star32":
-		return starPolyPath(32, w, h, 0.4)
+		return starPolyPath(32, w, h, clamp01(adj("adj", 37500.0)/50000.0))
 	case "noSmoking":
-		return regularPolyPath(24, w, h, 0)
+		t := m * clampRange(adj("adj", 18750.0), 0, 45000.0) / 100000.0
+		rx, ry := w/2, h/2
+		irx, iry := math.Max(1, rx-t), math.Max(1, ry-t)
+		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z M %.2f %.2f A %.2f %.2f 0 1 1 %.2f %.2f A %.2f %.2f 0 1 1 %.2f %.2f Z M %.2f %.2f L %.2f %.2f",
+			rx, rx, ry, rx, h, rx, ry, rx,
+			rx, ry-iry, irx, iry, rx, ry+iry, irx, iry, rx, ry-iry,
+			w*0.2, h*0.2, w*0.8, h*0.8)
 	case "plaque":
-		c := m * 0.16
+		c := m * clamp01(adj("adj", 16667.0)/100000.0)
 		return fmt.Sprintf("M %.2f 0 L %.2f 0 A %.2f %.2f 0 0 0 %.2f %.2f L %.2f %.2f A %.2f %.2f 0 0 0 %.2f %.2f L %.2f %.2f A %.2f %.2f 0 0 0 0 %.2f L 0 %.2f A %.2f %.2f 0 0 0 %.2f 0 Z",
 			c, w-c, c, c, w, c, w, h-c, c, c, w-c, h, c, h, c, c, h-c, c, c, c, c)
 	case "bevel":
-		b := m * 0.125
+		b := m * clamp01(adj("adj", 12500.0)/100000.0)
 		return fmt.Sprintf("M 0 0 L %s L %s L %s Z M %s L %s L %s L %s Z",
 			f(w, 0), f(w, h), f(0, h), f(b, b), f(w-b, b), f(w-b, h-b), f(b, h-b))
 	case "foldedCorner":
-		fSz := m * 0.16
+		fSz := m * clamp01(adj("adj", 16667.0)/100000.0)
 		return fmt.Sprintf("M 0 0 L %.2f 0 L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
 			w, w, h-fSz, w-fSz, h, h)
 	case "can":
-		ry := h * 0.12
+		ry := math.Min(h*0.4, h*clamp01(adj("adj", 25000.0)/100000.0)*0.5)
 		return fmt.Sprintf("M 0 %.2f A %.2f %.2f 0 0 1 %.2f %.2f L %.2f %.2f A %.2f %.2f 0 0 1 0 %.2f Z",
 			ry, w/2, ry, w, ry, w, h-ry, w/2, ry, h-ry)
 	case "cube":
-		d := m * 0.25
+		d := m * clamp01(adj("adj", 25000.0)/100000.0)
 		return fmt.Sprintf("M 0 %.2f L %.2f 0 L %.2f 0 L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
 			d, d, w, w, h-d, w-d, h, h)
 	case "sun":
-		return starPolyPath(8, w, h, 0.72)
+		return starPolyPath(8, w, h, clamp01(1.0-adj("adj", 25000.0)/100000.0))
 	case "moon":
+		r := clamp01(adj("adj", 50000.0)/100000.0) * 0.7
 		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 1 %.2f 0 Z",
-			w*0.65, w*0.5, h*0.5, w*0.65, h, w*0.35, h*0.5, w*0.65)
+			w*0.65, w*0.5, h*0.5, w*0.65, h, math.Max(1, w*r), h*0.5, w*0.65)
 	case "arc":
 		st := adj("adj1", 16200000.0) / 60000.0
 		en := adj("adj2", 0.0) / 60000.0
@@ -990,20 +1892,42 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 	case "lightningBolt":
 		return fmt.Sprintf("M %.2f 0 L %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f Z",
 			w*0.42, w*0.78, w*0.5, h*0.42, w*0.85, h*0.42, w*0.2, h, h*0.56)
-	case "wave", "doubleWave":
-		return fmt.Sprintf("M 0 %.2f Q %.2f 0 %.2f %.2f T %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f T 0 %.2f Z",
-			h*0.18, w*0.25, w*0.5, h*0.18, w, h*0.18, w, h*0.82, w*0.75, h, w*0.5, h*0.82, h*0.82)
+	case "wave":
+		amp := h * clampRange(adj("adj1", 12500.0), 0, 20000.0) / 100000.0
+		return fmt.Sprintf("M 0 %.2f Q %.2f %.2f %.2f %.2f T %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f T 0 %.2f Z",
+			amp, w*0.25, -amp*0.5, w*0.5, amp, w, amp, w, h-amp, w*0.75, h+amp*0.5, w*0.5, h-amp, h-amp)
+	case "doubleWave":
+		amp := h * clampRange(adj("adj1", 6250.0), 0, 15000.0) / 100000.0
+		return fmt.Sprintf("M 0 %.2f Q %.2f 0 %.2f %.2f T %.2f %.2f T %.2f %.2f T %.2f %.2f L %.2f %.2f Q %.2f %.2f %.2f %.2f T %.2f %.2f T %.2f %.2f T 0 %.2f Z",
+			amp*2, w*0.125, w*0.25, amp*2, w*0.5, amp*2, w*0.75, amp*2, w, amp*2,
+			w, h-amp*2, w*0.875, h, w*0.75, h-amp*2, w*0.5, h-amp*2, w*0.25, h-amp*2, h-amp*2)
 	case "irregularSeal1":
 		return starPolyPath(10, w, h, 0.6)
 	case "irregularSeal2":
 		return starPolyPath(14, w, h, 0.58)
 	case "quadArrow":
-		ah := m * 0.2
-		return fmt.Sprintf("M %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f L 0 %.2f L %.2f %.2f Z",
-			w/2, w/2+ah, ah, w/2+ah*0.5, ah, w-ah, h/2-ah*0.5, w-ah, h/2-ah, w, h/2, w-ah, h/2+ah, w-ah, h/2+ah*0.5, w/2+ah*0.5, h-ah, h/2, ah, h/2-ah)
+		shaft := m * clamp01(adj("adj1", 22500.0)/100000.0)
+		head := m * clamp01(adj("adj2", 22500.0)/100000.0)
+		ah := m * clamp01(adj("adj3", 22500.0)/100000.0)
+		s2, h2 := shaft/2, head
+		cx, cy := w/2, h/2
+		return svgPolyPts(
+			[2]float64{cx, 0}, [2]float64{cx + h2, ah}, [2]float64{cx + s2, ah}, [2]float64{cx + s2, cy - s2},
+			[2]float64{w - ah, cy - s2}, [2]float64{w - ah, cy - h2}, [2]float64{w, cy}, [2]float64{w - ah, cy + h2}, [2]float64{w - ah, cy + s2}, [2]float64{cx + s2, cy + s2},
+			[2]float64{cx + s2, h - ah}, [2]float64{cx + h2, h - ah}, [2]float64{cx, h}, [2]float64{cx - h2, h - ah}, [2]float64{cx - s2, h - ah}, [2]float64{cx - s2, cy + s2},
+			[2]float64{ah, cy + s2}, [2]float64{ah, cy + h2}, [2]float64{0, cy}, [2]float64{ah, cy - h2}, [2]float64{ah, cy - s2}, [2]float64{cx - s2, cy - s2}, [2]float64{cx - s2, ah}, [2]float64{cx - h2, ah},
+		)
 	case "leftRightUpArrow":
-		return fmt.Sprintf("M %.2f 0 L %.2f %.2f L %.2f %.2f L %.2f %.2f L %s L %.2f %.2f L 0 %.2f L %.2f %.2f L %.2f %.2f L %.2f %.2f Z",
-			w/2, w*0.65, h*0.25, w*0.56, h*0.25, w*0.56, h*0.6, f(w, h*0.75), w*0.75, h, h*0.75, w*0.25, h*0.55, w*0.44, h*0.6, w*0.44, h*0.25)
+		shaft := m * clamp01(adj("adj1", 25000.0)/100000.0)
+		head := m * clamp01(adj("adj2", 25000.0)/100000.0)
+		ah := m * clamp01(adj("adj3", 25000.0)/100000.0)
+		s2 := shaft / 2
+		cx, cy := w/2, h-math.Max(head, s2)
+		return svgPolyPts(
+			[2]float64{cx, 0}, [2]float64{cx + head, ah}, [2]float64{cx + s2, ah}, [2]float64{cx + s2, cy - s2},
+			[2]float64{w - ah, cy - s2}, [2]float64{w - ah, cy - head}, [2]float64{w, cy}, [2]float64{w - ah, h}, [2]float64{w - ah, cy + s2},
+			[2]float64{ah, cy + s2}, [2]float64{ah, h}, [2]float64{0, cy}, [2]float64{ah, cy - head}, [2]float64{ah, cy - s2}, [2]float64{cx - s2, cy - s2}, [2]float64{cx - s2, ah}, [2]float64{cx - head, ah},
+		)
 	case "leftBracket":
 		return fmt.Sprintf("M %.2f 0 L 0 0 L 0 %.2f L %.2f %.2f", w*0.5, h, w*0.5, h)
 	case "rightBracket":
@@ -1012,12 +1936,30 @@ func PresetGeomSVGPath(prst string, w, h float64, avs map[string]float64) string
 		return fmt.Sprintf("M %.2f 0 Q 0 0 0 %.2f L 0 %.2f Q 0 %.2f %.2f %.2f", w, h*0.18, h*0.82, h, w, h)
 	case "rightBrace":
 		return fmt.Sprintf("M 0 0 Q %.2f 0 %.2f %.2f L %.2f %.2f Q %.2f %.2f 0 %.2f", w, w, h*0.18, w, h*0.82, w, h, h)
-	case "flowChartConnector", "flowChartSummingJunction", "flowChartOr":
+	case "flowChartConnector":
 		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z",
 			w/2, w/2, h/2, w/2, h, w/2, h/2, w/2)
-	case "flowChartPredefinedProcess", "flowChartInternalStorage", "flowChartDelay":
-		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
+	case "flowChartSummingJunction":
+		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z M %.2f %.2f L %.2f %.2f M %.2f %.2f L %.2f %.2f",
+			w/2, w/2, h/2, w/2, h, w/2, h/2, w/2,
+			w*0.15, h*0.15, w*0.85, h*0.85, w*0.85, h*0.15, w*0.15, h*0.85)
+	case "flowChartOr":
+		return fmt.Sprintf("M %.2f 0 A %.2f %.2f 0 1 0 %.2f %.2f A %.2f %.2f 0 1 0 %.2f 0 Z M %.2f 0 L %.2f %.2f M 0 %.2f L %.2f %.2f",
+			w/2, w/2, h/2, w/2, h, w/2, h/2, w/2,
+			w/2, w/2, h, h/2, w, h/2)
+	case "flowChartPredefinedProcess":
+		return fmt.Sprintf("M 0 0 L %s L %s L %s Z M %s L %s M %s L %s",
+			f(w, 0), f(w, h), f(0, h), f(w/8, 0), f(w/8, h), f(w*7/8, 0), f(w*7/8, h))
+	case "flowChartInternalStorage":
+		return fmt.Sprintf("M 0 0 L %s L %s L %s Z M %s L %s M %s L %s",
+			f(w, 0), f(w, h), f(0, h), f(w/8, 0), f(w/8, h), f(0, h/8), f(w, h/8))
+	case "flowChartDelay":
+		return fmt.Sprintf("M 0 0 L %s A %.2f %.2f 0 0 1 %s L %s Z",
+			f(w/2, 0), w/2, h/2, f(w/2, h), f(0, h))
 	default:
+		if extra, ok := extraPresetGeomSVGPath(prst, w, h, adj); ok {
+			return extra
+		}
 		// Any unrecognized preset still renders cleanly as its bounding rectangle.
 		return fmt.Sprintf("M 0 0 L %s L %s L %s Z", f(w, 0), f(w, h), f(0, h))
 	}

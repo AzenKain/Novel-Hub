@@ -64,6 +64,18 @@ func (d *Deck) ToRenderDTO(assetURLPrefix string, fileID string) *RenderDeckDTO 
 		if cp.AssetPath != "" {
 			cp.AssetURL = resolveURL(cp.AssetPath)
 		}
+		if el.Text != nil && len(el.Text.Paragraphs) > 0 {
+			tbCopy := *el.Text
+			tbCopy.Paragraphs = make([]TextParagraph, len(el.Text.Paragraphs))
+			for pi, p := range el.Text.Paragraphs {
+				pc := p
+				if pc.BulletAssetPath != "" {
+					pc.BulletAssetURL = resolveURL(pc.BulletAssetPath)
+				}
+				tbCopy.Paragraphs[pi] = pc
+			}
+			cp.Text = &tbCopy
+		}
 		if el.Table != nil {
 			tbl := *el.Table
 			tbl.ColWidthsPt = append([]float64(nil), el.Table.ColWidthsPt...)
@@ -250,15 +262,26 @@ func renderElementHTML(out *strings.Builder, el Element, opts RenderOptions) {
 				}
 
 				if inList {
-					out.WriteString("<li>")
+					if p.RTL {
+						out.WriteString(`<li dir="rtl">`)
+					} else {
+						out.WriteString("<li>")
+					}
 					renderRunsHTML(out, p.Runs)
 					out.WriteString("</li>")
 				} else if isTitle {
-					out.WriteString("<h2>")
+					if p.RTL {
+						out.WriteString(`<h2 dir="rtl">`)
+					} else {
+						out.WriteString("<h2>")
+					}
 					renderRunsHTML(out, p.Runs)
 					out.WriteString("</h2>")
 				} else {
 					out.WriteString("<p")
+					if p.RTL {
+						out.WriteString(` dir="rtl"`)
+					}
 					if p.Align == "center" || p.Align == "right" || p.Align == "justify" {
 						out.WriteString(` align="`)
 						out.WriteString(p.Align)

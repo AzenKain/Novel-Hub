@@ -9,6 +9,8 @@ import (
 	"io"
 	"strings"
 	"sync"
+
+	"novelhub/pkg/jbig2"
 )
 
 var (
@@ -46,6 +48,14 @@ func putZlibReader(zr io.ReadCloser) {
 const maxFilterChainDepth = 8
 
 func decodeFilters(raw []byte, dict Dict, budget *budgetTracker) ([]byte, error) {
+	return decodeFiltersWithRows(raw, dict, budget, 0)
+}
+
+func decodeFiltersWithRows(raw []byte, dict Dict, budget *budgetTracker, rows int64) ([]byte, error) {
+	return decodeFiltersWithOptions(raw, dict, budget, rows, nil)
+}
+
+func decodeFiltersWithOptions(raw []byte, dict Dict, budget *budgetTracker, rows int64, resolve func(Object) Object) ([]byte, error) {
 	filters, parms := extractFilterPipeline(dict)
 	if len(filters) == 0 {
 		return raw, nil
@@ -63,7 +73,7 @@ func decodeFilters(raw []byte, dict Dict, budget *budgetTracker) ([]byte, error)
 		var err error
 		switch strings.TrimPrefix(name, "/") {
 		case "FlateDecode", "Fl":
-			cur, err = decodeFlate(cur, p, budget)
+			cur, err = decodeFlateWithRows(cur, p, budget, rows)
 		case "ASCIIHexDecode", "AHx":
 			cur, err = decodeASCIIHex(cur, budget)
 		case "ASCII85Decode", "A85":
@@ -71,9 +81,11 @@ func decodeFilters(raw []byte, dict Dict, budget *budgetTracker) ([]byte, error)
 		case "RunLengthDecode", "RL":
 			cur, err = decodeRunLength(cur, budget)
 		case "LZWDecode", "LZW":
-			cur, err = decodeLZW(cur, p, budget)
+			cur, err = decodeLZWWithRows(cur, p, budget, rows)
 		case "CCITTFaxDecode", "CCF":
 			cur, err = decodeCCITTFax(cur, p, budget)
+		case "JBIG2Decode":
+			cur, err = decodeJBIG2(cur, p, budget, resolve)
 		case "Crypt":
 			// Crypt filter decryption is handled at securityHandler / object load time.
 		case "DCTDecode", "DCT", "JPXDecode":
@@ -88,6 +100,72 @@ func decodeFilters(raw []byte, dict Dict, budget *budgetTracker) ([]byte, error)
 		}
 	}
 	return cur, nil
+}
+
+func decodeJBIG2(raw []byte, params Dict, budget *budgetTracker, resolve func(Object) Object) ([]byte, error) {
+	var globalsBytes []byte
+	if params != nil {
+		gObj := params.Get("JBIG2Globals")
+		if gObj != nil && resolve != nil {
+			gObj = resolve(gObj)
+		}
+		if gStm, ok := AsStream(gObj); ok && gStm != nil && gStm.Dict != nil {
+			gDict := gStm.Dict
+			if resolve != nil {
+				if fObj := gDict.Get("Filter"); fObj != nil {
+					if rf := resolve(fObj); rf != nil {
+						gDict = gDict.Clone()
+						gDict["Filter"] = rf
+					}
+				}
+			}
+			gFilters, _ := extractFilterPipeline(gDict)
+			safeGlobals := true
+			for _, gf := range gFilters {
+				switch strings.TrimPrefix(gf, "/") {
+				case "JBIG2Decode", "DCTDecode", "DCT", "JPXDecode", "CCITTFaxDecode", "CCF":
+					safeGlobals = false
+				}
+			}
+			if safeGlobals {
+				if decGlobals, err := decodeFiltersWithOptions(gStm.Raw, gDict, budget, 0, nil); err == nil {
+					globalsBytes = decGlobals
+				}
+			}
+		}
+	}
+	lims := jbig2.DefaultLimits()
+	if budget != nil && budget.limits.MaxImagePixels > 0 {
+		lims.MaxImagePixels = budget.limits.MaxImagePixels
+	}
+	dec, err := jbig2.NewDecoderEmbeddedWithOptions(bytes.NewReader(raw), globalsBytes, lims)
+	if err != nil {
+		return nil, err
+	}
+	pp, err := dec.DecodePacked()
+	if err != nil {
+		return nil, err
+	}
+	if budget != nil {
+		if err := budget.checkImagePixels(int64(pp.Width), int64(pp.Height)); err != nil {
+			return nil, err
+		}
+	}
+	maxOut := maxStreamBytesFor(budget)
+	if err := checkStreamOutLimit(budget, int64(len(pp.Data)), maxOut, "JBIG2Decode"); err != nil {
+		return nil, err
+	}
+	if budget != nil {
+		if err := budget.reserveStreamBytes(int64(len(pp.Data))); err != nil {
+			return nil, err
+		}
+	}
+	// Invert bit polarity: JBIG2 PackedPage uses ink=1/paper=0; PDF 1-bpc samples use 0=black/1=white.
+	out := make([]byte, len(pp.Data))
+	for i, b := range pp.Data {
+		out[i] = b ^ 0xFF
+	}
+	return out, nil
 }
 
 func extractFilterPipeline(dict Dict) ([]string, []Dict) {
@@ -177,6 +255,10 @@ func readLimitedTolerant(r io.Reader, budget *budgetTracker) ([]byte, error) {
 }
 
 func decodeFlate(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
+	return decodeFlateWithRows(raw, parms, budget, 0)
+}
+
+func decodeFlateWithRows(raw []byte, parms Dict, budget *budgetTracker, rows int64) ([]byte, error) {
 	zr, err := openZlibReader(raw)
 	var out []byte
 	if err == nil {
@@ -228,10 +310,14 @@ func decodeFlate(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) 
 	if err != nil && errors.Is(err, ErrDecodeBudget) {
 		return nil, err
 	}
-	return applyPredictor(out, parms, budget)
+	return applyPredictorWithRows(out, parms, budget, rows)
 }
 
 func applyPredictor(data []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
+	return applyPredictorWithRows(data, parms, budget, 0)
+}
+
+func applyPredictorWithRows(data []byte, parms Dict, budget *budgetTracker, rows int64) ([]byte, error) {
 	if parms == nil {
 		return data, nil
 	}
@@ -288,7 +374,7 @@ func applyPredictor(data []byte, parms Dict, budget *budgetTracker) ([]byte, err
 		return applyTIFFPredictor2(data, int(cols), int(colors), int(bpc)), nil
 	}
 	if pred >= 10 && pred <= 15 {
-		return applyPNGPredictor(data, int(cols), int(colors), int(bpc), budget)
+		return applyPNGPredictorWithRows(data, int(cols), int(colors), int(bpc), budget, rows)
 	}
 	return data, nil
 }
@@ -369,8 +455,16 @@ func applyTIFFPredictor2(data []byte, cols, colors, bpc int) []byte {
 }
 
 func applyPNGPredictor(data []byte, cols, colors, bpc int, budget *budgetTracker) ([]byte, error) {
+	return applyPNGPredictorWithRows(data, cols, colors, bpc, budget, 0)
+}
+
+func applyPNGPredictorWithRows(data []byte, cols, colors, bpc int, budget *budgetTracker, rows int64) ([]byte, error) {
 	rowBytes64 := (int64(cols)*int64(colors)*int64(bpc) + 7) / 8
 	if rowBytes64 <= 0 {
+		return data, nil
+	}
+	if rows > 0 && int64(len(data)) == rows*rowBytes64 {
+		// Producer declared PNG predictor in /DecodeParms without emitting per-row filter tags.
 		return data, nil
 	}
 	maxOut := DefaultLimits().MaxStreamDecodeBytes
@@ -387,6 +481,13 @@ func applyPNGPredictor(data []byte, cols, colors, bpc int, budget *budgetTracker
 	}
 
 	stride := rowBytes + 1
+	if rows <= 0 && rowBytes > 0 && len(data)%rowBytes == 0 && len(data)%stride != 0 {
+		for off := 0; off < len(data); off += stride {
+			if data[off] > 4 {
+				return data, nil
+			}
+		}
+	}
 	numRows := (len(data) + stride - 1) / stride
 	estOut := int64(numRows) * int64(rowBytes)
 	if estOut > maxOut {
@@ -664,6 +765,10 @@ func decodeRunLength(raw []byte, budget *budgetTracker) ([]byte, error) {
 }
 
 func decodeLZW(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
+	return decodeLZWWithRows(raw, parms, budget, 0)
+}
+
+func decodeLZWWithRows(raw []byte, parms Dict, budget *budgetTracker, rows int64) ([]byte, error) {
 	earlyChange := 1
 	if parms != nil {
 		if ec, ok := parms.GetInt("EarlyChange"); ok {
@@ -769,5 +874,5 @@ func decodeLZW(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return applyPredictor(out, parms, budget)
+	return applyPredictorWithRows(out, parms, budget, rows)
 }

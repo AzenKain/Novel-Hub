@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func resolveChartReferences(wb *Workbook) {
@@ -253,6 +254,13 @@ func applyConditionalFormatting(wb *Workbook) {
 		}
 
 		stopped := make(map[*Cell]bool)
+		cfOverlays := make(map[*Cell]*dxfStyle)
+		var cfOverlayCells []*Cell
+		var cfCtx *formulaEvalCtx
+		type cfCellCoord struct {
+			row, col int
+			cell     *Cell
+		}
 		parseCFNum := func(fml string) (float64, bool) {
 			s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(fml), "="))
 			return parseFiniteFloat(s)
@@ -277,9 +285,17 @@ func applyConditionalFormatting(wb *Workbook) {
 			}
 
 			var allCells []*Cell
+			var allCoords []cfCellCoord
 			var targetCells []*Cell
 			var sortedVals []float64
+			firstRow, firstCol := ranges[0].StartRow, ranges[0].StartCol
 			for _, rng := range ranges {
+				if rng.StartRow < firstRow {
+					firstRow = rng.StartRow
+				}
+				if rng.StartCol < firstCol {
+					firstCol = rng.StartCol
+				}
 				if rowsSorted {
 					riStart := sort.Search(len(sh.Rows), func(i int) bool {
 						return sh.Rows[i].Index >= rng.StartRow
@@ -292,6 +308,7 @@ func applyConditionalFormatting(wb *Workbook) {
 								continue
 							}
 							allCells = append(allCells, c)
+							allCoords = append(allCoords, cfCellCoord{row: r.Index, col: c.Col, cell: c})
 							if (c.Type != CellNumber && c.Type != CellDate) || !isFiniteFloat(c.Num) {
 								continue
 							}
@@ -307,6 +324,7 @@ func applyConditionalFormatting(wb *Workbook) {
 								continue
 							}
 							allCells = append(allCells, c)
+							allCoords = append(allCoords, cfCellCoord{row: rr, col: cc, cell: c})
 							if (c.Type != CellNumber && c.Type != CellDate) || !isFiniteFloat(c.Num) {
 								continue
 							}
@@ -331,6 +349,15 @@ func applyConditionalFormatting(wb *Workbook) {
 				}
 				if dxf.FontColor != "" && c.DisplayColor == "" {
 					c.DisplayColor = dxf.FontColor
+				}
+				if dxfHasNonColorFields(dxf) {
+					ov, exists := cfOverlays[c]
+					if !exists {
+						ov = &dxfStyle{}
+						cfOverlays[c] = ov
+						cfOverlayCells = append(cfOverlayCells, c)
+					}
+					mergeDxfOverlay(ov, dxf)
 				}
 				if rule.StopIfTrue {
 					stopped[c] = true
@@ -377,6 +404,7 @@ func applyConditionalFormatting(wb *Workbook) {
 						Ratio:     math.Round(ratio*10000) / 10000,
 						Color:     color,
 						ShowValue: rule.ShowValue,
+						Gradient:  rule.Gradient,
 					}
 				}
 
@@ -572,20 +600,350 @@ func applyConditionalFormatting(wb *Workbook) {
 				for _, v := range sortedVals {
 					sum += v
 				}
-				avg := sum / float64(len(sortedVals))
+				nVals := float64(len(sortedVals))
+				avg := sum / nVals
 				above := true
 				if rule.AboveAvg != nil {
 					above = *rule.AboveAvg
+				}
+				threshold := avg
+				if rule.StdDev > 0 {
+					if len(sortedVals) < 2 {
+						continue
+					}
+					sqDiff := 0.0
+					for _, v := range sortedVals {
+						d := v - avg
+						sqDiff += d * d
+					}
+					sd := math.Sqrt(sqDiff / (nVals - 1))
+					if above {
+						threshold = avg + float64(rule.StdDev)*sd
+					} else {
+						threshold = avg - float64(rule.StdDev)*sd
+					}
 				}
 				for _, c := range targetCells {
 					if stopped[c] {
 						continue
 					}
-					matched := (above && c.Num > avg) || (!above && c.Num < avg)
+					var matched bool
+					if above {
+						if rule.EqualAvg && rule.StdDev == 0 {
+							matched = c.Num >= threshold
+						} else {
+							matched = c.Num > threshold
+						}
+					} else {
+						if rule.EqualAvg && rule.StdDev == 0 {
+							matched = c.Num <= threshold
+						} else {
+							matched = c.Num < threshold
+						}
+					}
 					if matched {
 						applyDxfToCell(c)
 					}
 				}
+
+			case "expression":
+				if len(rule.Formulas) == 0 || strings.TrimSpace(rule.Formulas[0]) == "" {
+					continue
+				}
+				if cfCtx == nil {
+					cfCtx = newFormulaEvalCtx(wb)
+				}
+				baseFml := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rule.Formulas[0]), "="))
+				for _, entry := range allCoords {
+					if stopped[entry.cell] {
+						continue
+					}
+					expr := shiftFormulaA1(baseFml, entry.row-firstRow, entry.col-firstCol)
+					v, ok := cfCtx.evalExprAt(expr, si, entry.row, entry.col, 0)
+					if !ok {
+						continue
+					}
+					matched := (v.kind == evalNum && v.num != 0) ||
+						(v.kind == evalStr && strings.EqualFold(strings.TrimSpace(v.str), "TRUE"))
+					if matched {
+						applyDxfToCell(entry.cell)
+					}
+				}
+
+			case "timePeriod":
+				if len(targetCells) == 0 {
+					continue
+				}
+				nowUTC := time.Now().UTC()
+				todayDate := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+				today := math.Floor(TimeToSerial(todayDate, wb.Date1904))
+				weekStart := today - float64(todayDate.Weekday())
+				tp := rule.TimePeriod
+				if tp == "" {
+					tp = "today"
+				}
+				lastMonDate := todayDate.AddDate(0, -1, 0)
+				nextMonDate := todayDate.AddDate(0, 1, 0)
+				for _, c := range targetCells {
+					if stopped[c] {
+						continue
+					}
+					day := math.Floor(c.Num)
+					matched := false
+					switch tp {
+					case "yesterday":
+						matched = day == today-1
+					case "today":
+						matched = day == today
+					case "tomorrow":
+						matched = day == today+1
+					case "last7Days":
+						matched = day > today-7 && day <= today
+					case "lastWeek":
+						matched = day >= weekStart-7 && day < weekStart
+					case "thisWeek":
+						matched = day >= weekStart && day < weekStart+7
+					case "nextWeek":
+						matched = day >= weekStart+7 && day < weekStart+14
+					case "lastMonth":
+						if ct, okT := SerialToTime(day, wb.Date1904); okT {
+							matched = ct.Year() == lastMonDate.Year() && ct.Month() == lastMonDate.Month()
+						}
+					case "thisMonth":
+						if ct, okT := SerialToTime(day, wb.Date1904); okT {
+							matched = ct.Year() == todayDate.Year() && ct.Month() == todayDate.Month()
+						}
+					case "nextMonth":
+						if ct, okT := SerialToTime(day, wb.Date1904); okT {
+							matched = ct.Year() == nextMonDate.Year() && ct.Month() == nextMonDate.Month()
+						}
+					}
+					if matched {
+						applyDxfToCell(c)
+					}
+				}
+
+			case "iconSet":
+				if len(sortedVals) == 0 {
+					continue
+				}
+				set := rule.IconSet
+				if set == "" {
+					set = "3TrafficLights1"
+				}
+				k := 3
+				if len(set) > 0 && set[0] >= '3' && set[0] <= '5' {
+					k = int(set[0] - '0')
+				}
+				type iconCut struct {
+					val float64
+					gte bool
+				}
+				var cuts []iconCut
+				switch {
+				case len(rule.CFVOs) == k:
+					for _, cfvo := range rule.CFVOs[1:] {
+						v := resolveCFVOThreshold(cfvo, sortedVals, sortedVals[0])
+						gte := cfvo.Gte == nil || *cfvo.Gte
+						cuts = append(cuts, iconCut{val: v, gte: gte})
+					}
+				case len(rule.CFVOs) == k-1:
+					for _, cfvo := range rule.CFVOs {
+						v := resolveCFVOThreshold(cfvo, sortedVals, sortedVals[0])
+						gte := cfvo.Gte == nil || *cfvo.Gte
+						cuts = append(cuts, iconCut{val: v, gte: gte})
+					}
+				default:
+					for i := 1; i < k; i++ {
+						pct := math.Round(float64(i) * 100.0 / float64(k))
+						v := resolveCFVOThreshold(xlsxCFVO{Type: "percent", Val: strconv.FormatFloat(pct, 'f', -1, 64)}, sortedVals, sortedVals[0])
+						cuts = append(cuts, iconCut{val: v, gte: true})
+					}
+				}
+				for _, c := range targetCells {
+					if c.Icon != nil {
+						continue
+					}
+					idx := 0
+					for _, cut := range cuts {
+						if (cut.gte && c.Num >= cut.val) || (!cut.gte && c.Num > cut.val) {
+							idx++
+						}
+					}
+					if idx >= k {
+						idx = k - 1
+					}
+					if rule.Reverse {
+						idx = k - 1 - idx
+					}
+					c.Icon = &CellIcon{
+						Set:       set,
+						Index:     idx,
+						ShowValue: rule.ShowValue,
+					}
+				}
+			}
+		}
+		if len(cfOverlayCells) > 0 {
+			applyDxfStyleOverlays(wb, cfOverlayCells, cfOverlays)
+		}
+	}
+}
+
+func dxfHasNonColorFields(dxf dxfStyle) bool {
+	return dxf.FontName != "" || dxf.FontSize != nil || dxf.Bold != nil || dxf.Italic != nil ||
+		dxf.Underline != nil || dxf.Strike != nil || dxf.NumFmt != "" || dxf.HAlign != "" ||
+		dxf.VAlign != "" || dxf.WrapText != nil || dxf.Indent != nil || dxf.Rotation != nil ||
+		dxf.BorderTop != nil || dxf.BorderRight != nil || dxf.BorderBottom != nil || dxf.BorderLeft != nil
+}
+
+func mergeDxfOverlay(dst *dxfStyle, src dxfStyle) {
+	if dst.FontName == "" {
+		dst.FontName = src.FontName
+	}
+	if dst.FontSize == nil {
+		dst.FontSize = src.FontSize
+	}
+	if dst.Bold == nil {
+		dst.Bold = src.Bold
+	}
+	if dst.Italic == nil {
+		dst.Italic = src.Italic
+	}
+	if dst.Underline == nil {
+		dst.Underline = src.Underline
+	}
+	if dst.Strike == nil {
+		dst.Strike = src.Strike
+	}
+	if dst.NumFmt == "" {
+		dst.NumFmt = src.NumFmt
+	}
+	if dst.HAlign == "" {
+		dst.HAlign = src.HAlign
+	}
+	if dst.VAlign == "" {
+		dst.VAlign = src.VAlign
+	}
+	if dst.WrapText == nil {
+		dst.WrapText = src.WrapText
+	}
+	if dst.Indent == nil {
+		dst.Indent = src.Indent
+	}
+	if dst.Rotation == nil {
+		dst.Rotation = src.Rotation
+	}
+	if dst.BorderTop == nil {
+		dst.BorderTop = src.BorderTop
+	}
+	if dst.BorderRight == nil {
+		dst.BorderRight = src.BorderRight
+	}
+	if dst.BorderBottom == nil {
+		dst.BorderBottom = src.BorderBottom
+	}
+	if dst.BorderLeft == nil {
+		dst.BorderLeft = src.BorderLeft
+	}
+}
+
+func applyDxfStyleOverlays(wb *Workbook, cells []*Cell, overlays map[*Cell]*dxfStyle) {
+	styleKey := func(s Style) string {
+		bKey := func(b *BorderSide) string {
+			if b == nil {
+				return ""
+			}
+			return b.Style + ":" + b.Color
+		}
+		return fmt.Sprintf("%s|%s|%.2f|%t|%t|%t|%t|%s|%s|%s|%s|%t|%d|%d|%s|%s|%s|%s",
+			s.NumFmt, s.FontName, s.FontSize, s.Bold, s.Italic, s.Underline, s.Strike,
+			s.FontColor, s.FillColor, s.HAlign, s.VAlign, s.WrapText, s.Indent, s.Rotation,
+			bKey(s.BorderTop), bKey(s.BorderRight), bKey(s.BorderBottom), bKey(s.BorderLeft))
+	}
+	intern := make(map[string]int, len(wb.Styles))
+	for i, s := range wb.Styles {
+		intern[styleKey(s)] = i
+	}
+	for _, c := range cells {
+		ov := overlays[c]
+		if ov == nil {
+			continue
+		}
+		var base Style
+		if c.StyleIdx >= 0 && c.StyleIdx < len(wb.Styles) {
+			base = wb.Styles[c.StyleIdx]
+		} else {
+			base = Style{FontSize: 11}
+		}
+		if ov.FontName != "" {
+			base.FontName = ov.FontName
+		}
+		if ov.FontSize != nil {
+			base.FontSize = *ov.FontSize
+		}
+		if ov.Bold != nil {
+			base.Bold = *ov.Bold
+		}
+		if ov.Italic != nil {
+			base.Italic = *ov.Italic
+		}
+		if ov.Underline != nil {
+			base.Underline = *ov.Underline
+		}
+		if ov.Strike != nil {
+			base.Strike = *ov.Strike
+		}
+		if ov.NumFmt != "" {
+			base.NumFmt = ov.NumFmt
+		}
+		if ov.HAlign != "" {
+			base.HAlign = ov.HAlign
+		}
+		if ov.VAlign != "" {
+			base.VAlign = ov.VAlign
+		}
+		if ov.WrapText != nil {
+			base.WrapText = *ov.WrapText
+		}
+		if ov.Indent != nil {
+			base.Indent = *ov.Indent
+		}
+		if ov.Rotation != nil {
+			base.Rotation = *ov.Rotation
+		}
+		if ov.BorderTop != nil {
+			b := *ov.BorderTop
+			base.BorderTop = &b
+		}
+		if ov.BorderRight != nil {
+			b := *ov.BorderRight
+			base.BorderRight = &b
+		}
+		if ov.BorderBottom != nil {
+			b := *ov.BorderBottom
+			base.BorderBottom = &b
+		}
+		if ov.BorderLeft != nil {
+			b := *ov.BorderLeft
+			base.BorderLeft = &b
+		}
+		k := styleKey(base)
+		idx, ok := intern[k]
+		if !ok {
+			idx = len(wb.Styles)
+			wb.Styles = append(wb.Styles, base)
+			intern[k] = idx
+		}
+		c.StyleIdx = idx
+		if ov.NumFmt != "" && (c.Type == CellNumber || c.Type == CellDate) {
+			if IsDateFormat(ov.NumFmt) {
+				c.Type = CellDate
+			}
+			disp, dCol := FormatCellValue(c, ov.NumFmt, wb.Date1904)
+			c.Display = disp
+			if c.DisplayColor == "" && dCol != "" {
+				c.DisplayColor = dCol
 			}
 		}
 	}

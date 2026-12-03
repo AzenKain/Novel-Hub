@@ -336,6 +336,13 @@ func parseODFAngleToDrawingMLDeg(raw string, version string) float64 {
 	return dml
 }
 
+func cleanODFBorder(s *Stroke) *Stroke {
+	if s == nil || s.Color == "" || s.Color == "none" || s.WidthPt <= 0 || s.Opacity <= 0 {
+		return nil
+	}
+	return s
+}
+
 func parseODFBorder(raw string) *Stroke {
 	s := strings.TrimSpace(strings.ToLower(raw))
 	if s == "" {
@@ -1403,6 +1410,8 @@ func parseODPCustomShape(dec *xml.Decoder, start xml.StartElement, ctx *odpConte
 	}
 
 	var paras []TextParagraph
+	var enhViewBox, enhPath, enhModifiers string
+	var enhEqs []odpEquationDef
 	depth := 1
 	for depth > 0 {
 		tok, err := dec.Token()
@@ -1416,7 +1425,35 @@ func parseODPCustomShape(dec *xml.Decoder, start xml.StartElement, ctx *odpConte
 				if dt := xAttr(t.Attr, "type"); dt != "" {
 					el.PresetGeom = mapODPGeomType(dt)
 				}
-				skipXMLElement(dec)
+				if vb := xAttr(t.Attr, "viewBox"); vb != "" {
+					enhViewBox = vb
+				}
+				if ep := xAttr(t.Attr, "enhanced-path"); ep != "" {
+					enhPath = ep
+				}
+				if md := xAttr(t.Attr, "modifiers"); md != "" {
+					enhModifiers = md
+				}
+				gDepth := 1
+				for gDepth > 0 {
+					gt, gErr := dec.Token()
+					if gErr != nil {
+						break
+					}
+					switch ge := gt.(type) {
+					case xml.StartElement:
+						if ge.Name.Local == "equation" {
+							nm := xAttr(ge.Attr, "name")
+							fm := xAttr(ge.Attr, "formula")
+							if nm != "" {
+								enhEqs = append(enhEqs, odpEquationDef{name: nm, formula: fm})
+							}
+						}
+						gDepth++
+					case xml.EndElement:
+						gDepth--
+					}
+				}
 			case "p", "h":
 				paras = append(paras, parseODPParagraph(dec, t, ctx, st, textStName, "", 0))
 			case "list":
@@ -1432,7 +1469,11 @@ func parseODPCustomShape(dec *xml.Decoder, start xml.StartElement, ctx *odpConte
 	if len(paras) > 0 {
 		el.Text = buildODPTextBody(paras, st)
 	}
-	el.SVGPath = PresetGeomSVGPath(el.PresetGeom, w, h, nil)
+	if customSVG := evalODPEnhancedGeometry(enhViewBox, enhPath, enhModifiers, enhEqs, w, h); customSVG != "" {
+		el.SVGPath = customSVG
+	} else {
+		el.SVGPath = PresetGeomSVGPath(el.PresetGeom, w, h, nil)
+	}
 	el.ViewBoxW, el.ViewBoxH = math.Max(1, w), math.Max(1, h)
 	return el, (w > 0 || h > 0) && (el.Text != nil || el.Fill != nil || el.Stroke != nil)
 }
@@ -1931,10 +1972,10 @@ func parseODPTableRow(dec *xml.Decoder, start xml.StartElement, ctx *odpContext)
 				}
 				st := ctx.resolveStyleFamily("table-cell", xAttr(t.Attr, "style-name"))
 				cell.Fill = ctx.buildFill(st)
-				cell.BorderTop = st.BorderTop
-				cell.BorderRight = st.BorderRight
-				cell.BorderBottom = st.BorderBot
-				cell.BorderLeft = st.BorderLeft
+				cell.BorderTop = cleanODFBorder(st.BorderTop)
+				cell.BorderRight = cleanODFBorder(st.BorderRight)
+				cell.BorderBottom = cleanODFBorder(st.BorderBot)
+				cell.BorderLeft = cleanODFBorder(st.BorderLeft)
 				if st.VertAlign == "top" || st.VertAlign == "bottom" || st.VertAlign == "middle" {
 					cell.VertAlign = st.VertAlign
 				}

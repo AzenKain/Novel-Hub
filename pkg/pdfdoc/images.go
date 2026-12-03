@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"math"
 	"strings"
@@ -127,6 +128,57 @@ func (d *Document) decodeImageStream(stm *Stream, ref Ref, pageRes Dict, idx int
 		return ExtractedImage{}, false
 	}
 
+	isImageMask := false
+	if b, ok := AsBool(d.Resolve(stm.Dict.Get("ImageMask"))); ok && b {
+		isImageMask = true
+	}
+	inverted := d.isDecodeInverted(stm.Dict.Get("Decode"))
+
+	var (
+		alpha     []byte
+		hasSMask  bool
+		matteVals []byte
+		colorKey  [][2]uint32
+	)
+	if !isImageMask {
+		if smaskObj := stm.Dict.Get("SMask"); smaskObj != nil {
+			if smaskStm, ok := AsStream(d.Resolve(smaskObj)); ok && smaskStm != nil {
+				if a := d.decodeGrayMask(smaskStm, int(w), int(h)); a != nil {
+					alpha = a
+					hasSMask = true
+					matteVals = d.parseMatteArray(smaskStm.Dict.Get("Matte"))
+				}
+			}
+		}
+		if alpha == nil {
+			if maskObj := stm.Dict.Get("Mask"); maskObj != nil {
+				resolvedMask := d.Resolve(maskObj)
+				if maskStm, ok := AsStream(resolvedMask); ok && maskStm != nil {
+					// Stencil /Mask 1-samples hide the image and 0-samples paint (ISO 32000-2 §8.9.6.3).
+					if a := d.decodeGrayMask(maskStm, int(w), int(h)); a != nil {
+						for i := range a {
+							a[i] = 255 - a[i]
+						}
+						alpha = a
+					}
+				} else if maskArr, ok := AsArray(resolvedMask); ok {
+					colorKey = d.parseColorKeyMask(maskArr)
+				}
+			}
+		}
+	}
+
+	var csKind colorSpaceKind
+	var palette [][3]byte
+	var dnComps int
+	if isImageMask {
+		csKind = csGray
+	} else {
+		csKind, palette, dnComps = d.resolveColorSpace(stm.Dict.Get("ColorSpace"), pageRes, 0)
+	}
+	comps := colorSpaceComponents(csKind, dnComps)
+	validColorKey := !isImageMask && alpha == nil && len(colorKey) == comps && comps > 0
+
 	filters := d.resolveStreamFilters(stm.Dict)
 	if len(filters) > 0 {
 		switch filters[len(filters)-1] {
@@ -136,12 +188,44 @@ func (d *Document) decodeImageStream(stm *Stream, ref Ref, pageRes Dict, idx int
 			if err != nil || len(jpegBytes) == 0 {
 				return ExtractedImage{}, false
 			}
+			asIsNegative := !inverted && csKind == csCMYK && !isImageMask
+			if alpha == nil && !validColorKey && !asIsNegative && !isImageMask {
+				return ExtractedImage{
+					Filename: fmt.Sprintf("images/pdf-img-%04d.jpg", idx),
+					MIMEType: "image/jpeg",
+					Width:    int(w),
+					Height:   int(h),
+					Data:     jpegBytes,
+					Ref:      ref,
+				}, true
+			}
+			rgba := decodeJPEGToNRGBA(jpegBytes, int(w), int(h), csKind, inverted, isImageMask, alpha, colorKey, validColorKey)
+			if rgba == nil {
+				if !asIsNegative && !isImageMask {
+					return ExtractedImage{
+						Filename: fmt.Sprintf("images/pdf-img-%04d.jpg", idx),
+						MIMEType: "image/jpeg",
+						Width:    int(w),
+						Height:   int(h),
+						Data:     jpegBytes,
+						Ref:      ref,
+					}, true
+				}
+				return ExtractedImage{}, false
+			}
+			if hasSMask && len(matteVals) > 0 {
+				applyMatteUnpremultiply(rgba, matteVals, csKind, alpha)
+			}
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, rgba); err != nil {
+				return ExtractedImage{}, false
+			}
 			return ExtractedImage{
-				Filename: fmt.Sprintf("images/pdf-img-%04d.jpg", idx),
-				MIMEType: "image/jpeg",
+				Filename: fmt.Sprintf("images/pdf-img-%04d.png", idx),
+				MIMEType: "image/png",
 				Width:    int(w),
 				Height:   int(h),
-				Data:     jpegBytes,
+				Data:     buf.Bytes(),
 				Ref:      ref,
 			}, true
 		case "JPXDecode":
@@ -166,6 +250,9 @@ func (d *Document) decodeImageStream(stm *Stream, ref Ref, pageRes Dict, idx int
 	}
 
 	bpc := 8
+	if isImageMask || (len(filters) > 0 && strings.TrimPrefix(filters[len(filters)-1], "/") == "JBIG2Decode") {
+		bpc = 1
+	}
 	if v, ok := AsInt(d.Resolve(stm.Dict.Get("BitsPerComponent"))); ok && v > 0 {
 		bpc = int(v)
 	}
@@ -173,21 +260,26 @@ func (d *Document) decodeImageStream(stm *Stream, ref Ref, pageRes Dict, idx int
 		return ExtractedImage{}, false
 	}
 
-	csKind, palette, dnComps := d.resolveColorSpace(stm.Dict.Get("ColorSpace"), pageRes, 0)
-	comps := colorSpaceComponents(csKind, dnComps)
-	decodeArr := d.parseDecodeArray(stm.Dict.Get("Decode"), comps, bpc, csKind)
-	alpha := d.decodeSMask(stm.Dict.Get("SMask"), int(w), int(h))
-	if alpha == nil {
-		if maskObj := stm.Dict.Get("Mask"); maskObj != nil {
-			if _, ok := AsStream(d.Resolve(maskObj)); ok {
-				alpha = d.decodeSMask(maskObj, int(w), int(h))
-			}
+	var decodeArr [][2]float64
+	if isImageMask {
+		if inverted {
+			decodeArr = [][2]float64{{0, 1}}
+		} else {
+			decodeArr = [][2]float64{{1, 0}}
 		}
+	} else {
+		decodeArr = d.parseDecodeArray(stm.Dict.Get("Decode"), comps, bpc, csKind)
+	}
+	if alpha == nil && validColorKey {
+		alpha = buildColorKeyAlpha(decoded, int(w), int(h), bpc, comps, colorKey)
 	}
 
 	rgba := pixelsToNRGBA(decoded, int(w), int(h), bpc, csKind, dnComps, palette, decodeArr, alpha)
 	if rgba == nil {
 		return ExtractedImage{}, false
+	}
+	if hasSMask && len(matteVals) > 0 {
+		applyMatteUnpremultiply(rgba, matteVals, csKind, alpha)
 	}
 
 	var buf bytes.Buffer
@@ -359,12 +451,284 @@ func (d *Document) parseDecodeArray(obj Object, comps, bpc int, cs colorSpaceKin
 	return out
 }
 
-func (d *Document) decodeSMask(smaskObj Object, targetW, targetH int) []byte {
-	if smaskObj == nil {
+func (d *Document) isDecodeInverted(obj Object) bool {
+	if obj == nil {
+		return false
+	}
+	arr, ok := AsArray(d.Resolve(obj))
+	if !ok || len(arr) < 2 {
+		return false
+	}
+	d0, ok0 := AsFloat(d.Resolve(arr[0]))
+	d1, ok1 := AsFloat(d.Resolve(arr[1]))
+	return ok0 && ok1 && !math.IsNaN(d0) && !math.IsInf(d0, 0) && !math.IsNaN(d1) && !math.IsInf(d1, 0) && d0 > d1
+}
+
+func (d *Document) parseColorKeyMask(arr Array) [][2]uint32 {
+	if len(arr) == 0 || len(arr)%2 != 0 {
 		return nil
 	}
-	stm, ok := AsStream(d.Resolve(smaskObj))
-	if !ok || stm == nil {
+	out := make([][2]uint32, len(arr)/2)
+	for i := 0; i < len(out); i++ {
+		loF, ok0 := AsFloat(d.Resolve(arr[2*i]))
+		hiF, ok1 := AsFloat(d.Resolve(arr[2*i+1]))
+		if !ok0 || !ok1 || math.IsNaN(loF) || math.IsInf(loF, 0) || math.IsNaN(hiF) || math.IsInf(hiF, 0) {
+			return nil
+		}
+		if loF < 0 {
+			loF = 0
+		} else if loF > 65535 {
+			loF = 65535
+		}
+		if hiF < 0 {
+			hiF = 0
+		} else if hiF > 65535 {
+			hiF = 65535
+		}
+		out[i] = [2]uint32{uint32(loF), uint32(hiF)}
+	}
+	return out
+}
+
+func buildColorKeyAlpha(data []byte, w, h, bpc, comps int, colorKey [][2]uint32) []byte {
+	if comps <= 0 || len(colorKey) != comps {
+		return nil
+	}
+	rowBytes := (w*comps*bpc + 7) / 8
+	if len(data) < rowBytes*h {
+		return nil
+	}
+	alpha := make([]byte, w*h)
+	for y := 0; y < h; y++ {
+		row := data[y*rowBytes:]
+		bitPos := 0
+		base := y * w
+		for x := 0; x < w; x++ {
+			masked := true
+			for k := 0; k < comps; k++ {
+				s := uint32(readSampleBits(row, bitPos, bpc))
+				bitPos += bpc
+				if s < colorKey[k][0] || s > colorKey[k][1] {
+					masked = false
+				}
+			}
+			if masked {
+				alpha[base+x] = 0
+			} else {
+				alpha[base+x] = 255
+			}
+		}
+	}
+	return alpha
+}
+
+func (d *Document) parseMatteArray(obj Object) []byte {
+	if obj == nil {
+		return nil
+	}
+	arr, ok := AsArray(d.Resolve(obj))
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]byte, len(arr))
+	for i, item := range arr {
+		f, ok := AsFloat(d.Resolve(item))
+		if !ok || math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil
+		}
+		out[i] = clampByte(f * 255.0)
+	}
+	return out
+}
+
+func applyMatteUnpremultiply(img *image.NRGBA, matte []byte, cs colorSpaceKind, alpha []byte) {
+	if img == nil || len(alpha) == 0 {
+		return
+	}
+	var m [3]byte
+	switch cs {
+	case csGray:
+		if len(matte) != 1 {
+			return
+		}
+		m = [3]byte{matte[0], matte[0], matte[0]}
+	case csRGB:
+		if len(matte) != 3 {
+			return
+		}
+		m = [3]byte{matte[0], matte[1], matte[2]}
+	default:
+		return
+	}
+	pix := img.Pix
+	for i := 0; i+3 < len(pix); i += 4 {
+		a := int(pix[i+3])
+		if a == 0 || a == 255 {
+			continue
+		}
+		for c := 0; c < 3; c++ {
+			mc := int(m[c])
+			v := mc + (int(pix[i+c])-mc)*255/a
+			if v < 0 {
+				v = 0
+			} else if v > 255 {
+				v = 255
+			}
+			pix[i+c] = byte(v)
+		}
+	}
+}
+
+func ensureAdobeAPP14CMYK(jpegBytes []byte) []byte {
+	if len(jpegBytes) < 4 || jpegBytes[0] != 0xFF || jpegBytes[1] != 0xD8 {
+		return jpegBytes
+	}
+	pos := 2
+	for pos+1 < len(jpegBytes) {
+		if jpegBytes[pos] != 0xFF {
+			pos++
+			continue
+		}
+		for pos < len(jpegBytes) && jpegBytes[pos] == 0xFF {
+			pos++
+		}
+		if pos >= len(jpegBytes) {
+			break
+		}
+		marker := jpegBytes[pos]
+		pos++
+		if marker == 0x00 || (marker >= 0xD0 && marker <= 0xD7) || marker == 0xD8 {
+			continue
+		}
+		if marker == 0xDA || marker == 0xD9 || pos+2 > len(jpegBytes) {
+			break
+		}
+		segLen := int(jpegBytes[pos])<<8 | int(jpegBytes[pos+1])
+		if segLen < 2 || pos+segLen > len(jpegBytes) {
+			break
+		}
+		if marker == 0xEE && segLen >= 14 && string(jpegBytes[pos+2:pos+8]) == "Adobe\x00" {
+			return jpegBytes
+		}
+		pos += segLen
+	}
+	// Inject minimal Adobe APP14 marker (transform=0) so Go's image/jpeg accepts 4-component CMYK JPEGs.
+	out := make([]byte, 0, len(jpegBytes)+16)
+	out = append(out, 0xFF, 0xD8)
+	out = append(out, 0xFF, 0xEE, 0x00, 0x0E, 'A', 'd', 'o', 'b', 'e', 0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00)
+	out = append(out, jpegBytes[2:]...)
+	return out
+}
+
+func decodeJPEGToNRGBA(jpegBytes []byte, w, h int, cs colorSpaceKind, inverted, isImageMask bool, alpha []byte, colorKey [][2]uint32, validColorKey bool) *image.NRGBA {
+	srcBytes := jpegBytes
+	if cs == csCMYK && !isImageMask {
+		srcBytes = ensureAdobeAPP14CMYK(jpegBytes)
+	}
+	decodedImg, err := jpeg.Decode(bytes.NewReader(srcBytes))
+	if err != nil {
+		return nil
+	}
+	b := decodedImg.Bounds()
+	if b.Dx() != w || b.Dy() != h {
+		return nil
+	}
+	out := image.NewNRGBA(image.Rect(0, 0, w, h))
+	invertChans := inverted != isImageMask
+
+	if cmykImg, ok := decodedImg.(*image.CMYK); ok {
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				off := cmykImg.PixOffset(b.Min.X+x, b.Min.Y+y)
+				c, m, yy, k := cmykImg.Pix[off], cmykImg.Pix[off+1], cmykImg.Pix[off+2], cmykImg.Pix[off+3]
+				// Go's image/jpeg already applies Adobe inversion on CMYK/YCCK output; invert when /Decode is default [0 1].
+				if !inverted {
+					c, m, yy, k = 255-c, 255-m, 255-yy, 255-k
+				}
+				a := alphaAt(alpha, y*w+x)
+				if validColorKey {
+					if uint32(c) >= colorKey[0][0] && uint32(c) <= colorKey[0][1] &&
+						uint32(m) >= colorKey[1][0] && uint32(m) <= colorKey[1][1] &&
+						uint32(yy) >= colorKey[2][0] && uint32(yy) <= colorKey[2][1] &&
+						uint32(k) >= colorKey[3][0] && uint32(k) <= colorKey[3][1] {
+						a = 0
+					} else {
+						a = 255
+					}
+				}
+				rgb := cmykToRGB(float64(c)/255.0, float64(m)/255.0, float64(yy)/255.0, float64(k)/255.0)
+				dOff := y*out.Stride + x*4
+				out.Pix[dOff] = clampByte(rgb[0] * 255.0)
+				out.Pix[dOff+1] = clampByte(rgb[1] * 255.0)
+				out.Pix[dOff+2] = clampByte(rgb[2] * 255.0)
+				out.Pix[dOff+3] = a
+			}
+		}
+		return out
+	}
+
+	if grayImg, ok := decodedImg.(*image.Gray); ok {
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				v := grayImg.GrayAt(b.Min.X+x, b.Min.Y+y).Y
+				a := alphaAt(alpha, y*w+x)
+				if validColorKey && len(colorKey) == 1 {
+					if uint32(v) >= colorKey[0][0] && uint32(v) <= colorKey[0][1] {
+						a = 0
+					} else {
+						a = 255
+					}
+				}
+				if invertChans {
+					v = 255 - v
+				}
+				dOff := y*out.Stride + x*4
+				out.Pix[dOff] = v
+				out.Pix[dOff+1] = v
+				out.Pix[dOff+2] = v
+				out.Pix[dOff+3] = a
+			}
+		}
+		return out
+	}
+
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			cr, cg, cb, _ := decodedImg.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			r, g, bl := byte(cr>>8), byte(cg>>8), byte(cb>>8)
+			a := alphaAt(alpha, y*w+x)
+			if validColorKey {
+				if len(colorKey) == 1 {
+					if uint32(r) >= colorKey[0][0] && uint32(r) <= colorKey[0][1] {
+						a = 0
+					} else {
+						a = 255
+					}
+				} else if len(colorKey) >= 3 {
+					if uint32(r) >= colorKey[0][0] && uint32(r) <= colorKey[0][1] &&
+						uint32(g) >= colorKey[1][0] && uint32(g) <= colorKey[1][1] &&
+						uint32(bl) >= colorKey[2][0] && uint32(bl) <= colorKey[2][1] {
+						a = 0
+					} else {
+						a = 255
+					}
+				}
+			}
+			if invertChans {
+				r, g, bl = 255-r, 255-g, 255-bl
+			}
+			dOff := y*out.Stride + x*4
+			out.Pix[dOff] = r
+			out.Pix[dOff+1] = g
+			out.Pix[dOff+2] = bl
+			out.Pix[dOff+3] = a
+		}
+	}
+	return out
+}
+
+func (d *Document) decodeGrayMask(stm *Stream, targetW, targetH int) []byte {
+	if stm == nil || stm.Dict == nil {
 		return nil
 	}
 	sw64, ok1 := AsInt(d.Resolve(stm.Dict.Get("Width")))
@@ -376,26 +740,86 @@ func (d *Document) decodeSMask(smaskObj Object, targetW, targetH int) []byte {
 		return nil
 	}
 	sw, sh := int(sw64), int(sh64)
-	raw, err := d.DecodeStream(stm)
-	if err != nil || len(raw) == 0 {
+	filters := d.resolveStreamFilters(stm.Dict)
+	lastFilter := ""
+	if len(filters) > 0 {
+		lastFilter = filters[len(filters)-1]
+	}
+	if lastFilter == "JPXDecode" {
 		return nil
 	}
-	bpc := 8
-	if v, ok := AsInt(d.Resolve(stm.Dict.Get("BitsPerComponent"))); ok && v > 0 {
-		bpc = int(v)
+
+	var samples []byte
+	if lastFilter == "DCTDecode" || lastFilter == "DCT" {
+		jpegBytes, err := d.DecodeStream(stm)
+		if err != nil || len(jpegBytes) == 0 {
+			return nil
+		}
+		img, err := jpeg.Decode(bytes.NewReader(jpegBytes))
+		if err != nil {
+			return nil
+		}
+		b := img.Bounds()
+		if b.Dx() != sw || b.Dy() != sh {
+			return nil
+		}
+		decodeArr := d.parseDecodeArray(stm.Dict.Get("Decode"), 1, 8, csGray)
+		lo, hi := decodeArr[0][0], decodeArr[0][1]
+		hasCustomDecode := lo != 0 || hi != 1
+		samples = make([]byte, sw*sh)
+		if gImg, ok := img.(*image.Gray); ok {
+			for y := 0; y < sh; y++ {
+				for x := 0; x < sw; x++ {
+					v := gImg.GrayAt(b.Min.X+x, b.Min.Y+y).Y
+					if hasCustomDecode {
+						t := float64(v) / 255.0
+						v = clampByte(((1.0-t)*lo + t*hi) * 255.0)
+					}
+					samples[y*sw+x] = v
+				}
+			}
+		} else {
+			for y := 0; y < sh; y++ {
+				for x := 0; x < sw; x++ {
+					cr, cg, cb, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+					r, g, bl := int(cr>>8), int(cg>>8), int(cb>>8)
+					v := byte((2126*r + 7152*g + 722*bl + 5000) / 10000)
+					if hasCustomDecode {
+						t := float64(v) / 255.0
+						v = clampByte(((1.0-t)*lo + t*hi) * 255.0)
+					}
+					samples[y*sw+x] = v
+				}
+			}
+		}
+	} else {
+		raw, err := d.DecodeStream(stm)
+		if err != nil || len(raw) == 0 {
+			return nil
+		}
+		bpc := 8
+		if lastFilter == "JBIG2Decode" {
+			bpc = 1
+		} else if isMask, ok := AsBool(d.Resolve(stm.Dict.Get("ImageMask"))); ok && isMask {
+			bpc = 1
+		}
+		if v, ok := AsInt(d.Resolve(stm.Dict.Get("BitsPerComponent"))); ok && v > 0 {
+			bpc = int(v)
+		}
+		if bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16 {
+			return nil
+		}
+		decodeArr := d.parseDecodeArray(stm.Dict.Get("Decode"), 1, bpc, csGray)
+		samples = unpackGrayRowSamples(raw, sw, sh, bpc, decodeArr[0])
+		if samples == nil {
+			return nil
+		}
 	}
-	if bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16 {
-		return nil
-	}
-	decodeArr := d.parseDecodeArray(stm.Dict.Get("Decode"), 1, bpc, csGray)
-	samples := unpackGrayRowSamples(raw, sw, sh, bpc, decodeArr[0])
-	if samples == nil {
-		return nil
-	}
+
 	if sw == targetW && sh == targetH {
 		return samples
 	}
-	// Nearest-neighbor resample when /SMask dimensions differ from parent image.
+	// Nearest-neighbor resample when mask dimensions differ from parent image.
 	resampled := make([]byte, targetW*targetH)
 	for y := 0; y < targetH; y++ {
 		sy := (y * sh) / targetH

@@ -115,8 +115,8 @@ func BenchmarkGriddocEvalAndFormat(b *testing.B) {
 	rows = append(rows, queryRow)
 
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	
+	for b.Loop() {
 		wb := &Workbook{
 			Format: "xlsx",
 			Styles: []Style{{NumFmt: "yyyy-mm-dd"}, {NumFmt: "#,##0.00"}},

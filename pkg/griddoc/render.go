@@ -100,8 +100,34 @@ func (wb *Workbook) ToRenderDTO(assetURLPrefix, fileID string, sheetIdx int, row
 	if endIdx > totalRows {
 		endIdx = totalRows
 	}
+	resolveRowImages := func(rows []Row) {
+		for ri := range rows {
+			hasImg := false
+			for ci := range rows[ri].Cells {
+				if rows[ri].Cells[ci].Image != nil {
+					hasImg = true
+					break
+				}
+			}
+			if !hasImg {
+				continue
+			}
+			cells := make([]Cell, len(rows[ri].Cells))
+			copy(cells, rows[ri].Cells)
+			for ci := range cells {
+				if cells[ci].Image != nil {
+					imgCopy := *cells[ci].Image
+					imgCopy.AssetURL = resolveURL(imgCopy.AssetPath)
+					cells[ci].Image = &imgCopy
+				}
+			}
+			rows[ri].Cells = cells
+		}
+	}
+
 	windowRows := make([]Row, endIdx-startIdx)
 	copy(windowRows, src.Rows[startIdx:endIdx])
+	resolveRowImages(windowRows)
 
 	var frozenRows []Row
 	var carryRows []Row
@@ -128,6 +154,8 @@ func (wb *Workbook) ToRenderDTO(assetURLPrefix, fileID string, sheetIdx int, row
 					carryRows = append(carryRows, r)
 				}
 			}
+			resolveRowImages(frozenRows)
+			resolveRowImages(carryRows)
 		}
 	}
 
@@ -155,6 +183,10 @@ func (wb *Workbook) ToRenderDTO(assetURLPrefix, fileID string, sheetIdx int, row
 		HasMore:            endIdx < totalRows,
 		DefaultColWidthPx:  src.DefaultColWidthPx,
 		DefaultRowHeightPx: src.DefaultRowHeightPx,
+		OutlineLevelRow:    src.OutlineLevelRow,
+		OutlineLevelCol:    src.OutlineLevelCol,
+		SummaryBelow:       src.SummaryBelow,
+		SummaryRight:       src.SummaryRight,
 		ShowGridLines:      showGrid,
 		Cols:               src.Cols,
 		FrozenRows:         frozenRows,
@@ -163,6 +195,8 @@ func (wb *Workbook) ToRenderDTO(assetURLPrefix, fileID string, sheetIdx int, row
 		Merges:             src.Merges,
 		Freeze:             src.Freeze,
 		AutoFilter:         src.AutoFilter,
+		AutoFilterCols:     src.AutoFilterCols,
+		DataValidations:    src.DataValidations,
 		Tables:             src.Tables,
 		Charts:             src.Charts,
 		Images:             imgs,

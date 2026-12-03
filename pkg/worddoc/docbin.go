@@ -8,20 +8,22 @@ import (
 	"strings"
 )
 
-type docImageIndex struct {
-	picOffsetToPath map[int32]string
-	wordOffsetToImg map[uint32]string
-	tableImages     []EmbeddedImage
-}
-
 type docAnchorMaps struct {
-	fnAtCP  map[uint32]string
-	enAtCP  map[uint32]string
+	fnAtCP map[uint32]string
+	enAtCP map[uint32]string
+	cmAtCP map[uint32]string
+	tbAtCP map[uint32]string
 	imgAtCP map[uint32]string
 }
 
 // OpenDOC opens and parses a binary MS-DOC (.doc) file.
 func OpenDOC(filePath string) (*Document, error) {
+	return OpenDOCWithPassword(filePath, "")
+}
+
+// OpenDOCWithPassword opens and parses a binary MS-DOC (.doc) file,
+// decrypting XOR-obfuscated or RC4/CryptoAPI encrypted streams using password.
+func OpenDOCWithPassword(filePath string, password string) (*Document, error) {
 	info, err := os.Stat(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("open doc %s: %w", filePath, err)
@@ -39,11 +41,16 @@ func OpenDOC(filePath string) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParseDOCStreams(streams)
+	return ParseDOCStreamsWithPassword(streams, password)
 }
 
 // ParseDOCStreams parses an already-loaded OLE stream bundle.
 func ParseDOCStreams(streams *docOLEStreams) (*Document, error) {
+	return ParseDOCStreamsWithPassword(streams, "")
+}
+
+// ParseDOCStreamsWithPassword parses an already-loaded OLE stream bundle using password when encrypted.
+func ParseDOCStreamsWithPassword(streams *docOLEStreams, password string) (*Document, error) {
 	if streams == nil || len(streams.word) == 0 {
 		return nil, fmt.Errorf("empty WordDocument stream")
 	}
@@ -53,9 +60,19 @@ func ParseDOCStreams(streams *docOLEStreams) (*Document, error) {
 		parseSummaryInformation(&doc.Metadata, streams.summaryInfo)
 	}
 
-	fib, err := parseFib(streams.word)
+	fib, err := parseFibMode(streams.word, false)
 	if err != nil {
 		return nil, err
+	}
+	if fib.encrypted {
+		streams, err = decryptDocStreams(streams, fib, password)
+		if err != nil {
+			return nil, err
+		}
+		fib, err = parseFibMode(streams.word, true)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	table := streams.table0
@@ -67,11 +84,10 @@ func ParseDOCStreams(streams *docOLEStreams) (*Document, error) {
 		table = streams.table1
 	}
 
-	// Extract all embedded raster images from Data, WordDocument, and Table streams.
-	imgIdx := extractDocImages(doc, streams)
-
 	if fib.isWord6 {
-		parseWord6DOC(doc, fib, streams.word)
+		if err := parseWord6DOC(doc, fib, streams.word); err != nil {
+			return nil, err
+		}
 		return doc, nil
 	}
 
@@ -105,30 +121,44 @@ func ParseDOCStreams(streams *docOLEStreams) (*Document, error) {
 		chpxRuns = parseChpxBinTable(streams.word, table, fc, lcb)
 	}
 
-	// Parse footnotes, endnotes, and OfficeArt floating image anchors.
+	// Structured OfficeArt store & media resolver (separating main vs header/deleted shapes).
+	var oa oaContent
+	if fcDgg, lcbDgg, okDgg := fib.pair(fibPairDggInfo); okDgg && uint64(fcDgg)+uint64(lcbDgg) <= uint64(len(table)) {
+		oa = parseOAContent(table[fcDgg : fcDgg+lcbDgg])
+	}
+	media := newDocMediaStore(doc, streams, oa.bstore)
+
+	// Parse footnotes, endnotes, comments, headers/footers, textboxes, and OfficeArt floating anchors.
 	anchors := docAnchorMaps{
 		fnAtCP:  make(map[uint32]string),
 		enAtCP:  make(map[uint32]string),
+		cmAtCP:  make(map[uint32]string),
+		tbAtCP:  make(map[uint32]string),
 		imgAtCP: make(map[uint32]string),
 	}
-	parseDocNotes(doc, fib, streams, table, pt, papxRuns, chpxRuns, fonts, imgIdx, &anchors)
-	parseDocFloatingAnchors(fib, streams.word, table, imgIdx, doc.Images, &anchors)
+	parseDocNotes(doc, fib, streams, table, pt, papxRuns, chpxRuns, fonts, media, &anchors)
+	parseDocComments(doc, fib, streams, table, pt, papxRuns, chpxRuns, fonts, media, &anchors)
+	parseDocHeadersFooters(doc, fib, streams, table, pt, papxRuns, chpxRuns, fonts, media)
+	spidToTB := parseDocTextBoxes(doc, fib, streams, table, pt, papxRuns, chpxRuns, fonts, media)
+	parseDocFloatingAnchors(fib, table, media, oa, spidToTB, &anchors)
 
 	// Walk main document body CP [0 .. ccpText).
 	ccpText := fib.subdocs.ccpText
 	if ccpText == 0 || ccpText > pt.totalCP {
 		ccpText = pt.totalCP
 	}
-	doc.Blocks = buildDocBlocks(doc, streams.word, pt, 0, ccpText, papxRuns, chpxRuns, fonts, imgIdx.picOffsetToPath, &anchors, true)
+	doc.Blocks = buildDocBlocks(doc, streams.word, pt, 0, ccpText, papxRuns, chpxRuns, fonts, media, &anchors)
 	return doc, nil
 }
 
 type docCachedChpx struct {
-	props   CharProps
-	istd    uint16
-	picLoc  int32
-	isSpec  bool
-	decoded bool
+	props     CharProps
+	istd      uint16
+	picLoc    int32
+	isSpec    bool
+	isDeleted bool
+	symRune   rune
+	decoded   bool
 }
 
 var istdStringLUT = func() [128]string {
@@ -197,9 +227,8 @@ func buildDocBlocks(
 	papxRuns []docPapxRun,
 	chpxRuns []docChpxRun,
 	fonts []string,
-	picOffsetToPath map[int32]string,
+	media *docMediaStore,
 	anchors *docAnchorMaps,
-	appendTrailingUnref bool,
 ) []Block {
 	runes, fcs, prms := pt.decodeCPRange(word, cpFrom, cpTo)
 	if len(runes) == 0 {
@@ -211,7 +240,6 @@ func buildDocBlocks(
 	var curRowCells []TableCell
 	pendingNewCell := false
 	var fieldStack []*docFieldFrame
-	referencedPics := make(map[string]bool)
 	chpxCache := make([]docCachedChpx, len(chpxRuns))
 	chpHint := 0
 
@@ -233,13 +261,13 @@ func buildDocBlocks(
 		pendingNewCell = false
 	}
 
-	currentFieldState := func() (inInstr bool, hyperlink string, inTOC bool) {
+	currentFieldState := func() (instrTarget *docFieldFrame, hyperlink string, inTOC bool) {
 		for _, f := range fieldStack {
 			if f.isTOC {
 				inTOC = true
 			}
 			if f.inInstr && !f.inResult {
-				inInstr = true
+				instrTarget = f
 			}
 			if f.inResult && f.hyperlink != "" {
 				hyperlink = f.hyperlink
@@ -282,6 +310,7 @@ func buildDocBlocks(
 		if markIdx < len(prms) && prms[markIdx] != 0 {
 			if pieceSprms := docPieceGrpprl(pt, prms[markIdx]); len(pieceSprms) > 0 {
 				applyParaSprms(pieceSprms, &paraProps)
+				mergeDocRowMetaFromGrpprl(&rowMeta, pieceSprms)
 			}
 		}
 
@@ -292,9 +321,24 @@ func buildDocBlocks(
 			if activeTable == nil {
 				activeTable = &Table{}
 			}
+			if rowMeta.align != AlignUnset && activeTable.Align == AlignUnset {
+				activeTable.Align = rowMeta.align
+			}
+			if rowMeta.indentPt != nil && activeTable.IndentPt == 0 {
+				activeTable.IndentPt = *rowMeta.indentPt
+			}
+			if rowMeta.borders != nil && activeTable.Borders == nil {
+				activeTable.Borders = rowMeta.borders
+			}
+			if len(rowMeta.colWidths) > len(activeTable.ColWidthsPt) {
+				activeTable.ColWidthsPt = rowMeta.colWidths
+			}
 			row := TableRow{
-				IsHeader: rowMeta.isHeader,
-				Cells:    curRowCells,
+				IsHeader:   rowMeta.isHeader,
+				CantSplit:  rowMeta.cantSplit,
+				HeightPt:   rowMeta.heightPt,
+				HeightRule: rowMeta.heightRule,
+				Cells:      curRowCells,
 			}
 			applyRowMetaToCells(&row, rowMeta)
 			if len(row.Cells) > 0 {
@@ -358,13 +402,17 @@ func buildDocBlocks(
 				continue
 			}
 
-			inInstr, fLink, fTOC := currentFieldState()
+			instrTarget, fLink, fTOC := currentFieldState()
 			if fTOC {
 				p.InTOC = true
 			}
-			if inInstr {
-				if len(fieldStack) > 0 {
-					fieldStack[len(fieldStack)-1].instr.WriteRune(rCh)
+			if instrTarget != nil {
+				// Only record instruction runes into the currently active instruction frame
+				// (so nested inner results don't overwrite the inner frame's already-closed instr).
+				if len(fieldStack) > 0 && fieldStack[len(fieldStack)-1] == instrTarget {
+					instrTarget.instr.WriteRune(rCh)
+				} else {
+					instrTarget.instr.WriteRune(rCh)
 				}
 				continue
 			}
@@ -374,23 +422,30 @@ func buildDocBlocks(
 			var istdChar uint16 = 0xFFFF
 			var picLoc int32 = -1
 			var isSpec bool
+			var isDeleted bool
+			var symRune rune
 			if chpIdx := lookupChpxIdxHint(chpxRuns, fcs[j], &chpHint); chpIdx >= 0 {
 				cached := &chpxCache[chpIdx]
 				if !cached.decoded {
 					cached.istd = 0xFFFF
 					cached.picLoc = -1
-					applyCharSprms(chpxRuns[chpIdx].grpprl, &cached.props, fonts, &cached.istd, &cached.picLoc, &cached.isSpec)
+					applyCharSprmsWithDeleted(chpxRuns[chpIdx].grpprl, &cached.props, fonts, &cached.istd, &cached.picLoc, &cached.isSpec, &cached.isDeleted, &cached.symRune)
 					cached.decoded = true
 				}
 				runProps = cached.props
 				istdChar = cached.istd
 				picLoc = cached.picLoc
 				isSpec = cached.isSpec
+				isDeleted = cached.isDeleted
+				symRune = cached.symRune
 			}
 			if j < len(prms) && prms[j] != 0 {
 				if pieceSprms := docPieceGrpprl(pt, prms[j]); len(pieceSprms) > 0 {
-					applyCharSprms(pieceSprms, &runProps, fonts, &istdChar, &picLoc, &isSpec)
+					applyCharSprmsWithDeleted(pieceSprms, &runProps, fonts, &istdChar, &picLoc, &isSpec, &isDeleted, &symRune)
 				}
+			}
+			if isDeleted {
+				continue
 			}
 			if istdChar != 0xFFFF && istdChar != 10 && istdChar != 0x0FFF {
 				runProps.StyleID = istdString(istdChar)
@@ -405,10 +460,9 @@ func buildDocBlocks(
 
 			switch rCh {
 			case '\x01': // Inline picture / embedded object
-				if isSpec && picLoc >= 0 {
-					if imgPath, ok := picOffsetToPath[picLoc]; ok {
+				if isSpec && picLoc >= 0 && media != nil {
+					if imgPath := media.ResolveInline(uint32(picLoc)); imgPath != "" {
 						flushRunText()
-						referencedPics[imgPath] = true
 						p.Runs = append(p.Runs, Run{Props: runProps, ImagePath: imgPath, Hyperlink: fLink})
 					}
 				}
@@ -424,11 +478,21 @@ func buildDocBlocks(
 					}
 				}
 				continue
+			case '\x05': // Comment annotation reference mark
+				if anchors != nil {
+					if cmID, ok := anchors.cmAtCP[curCP]; ok {
+						flushRunText()
+						p.Runs = append(p.Runs, Run{Props: runProps, CommentID: cmID})
+					}
+				}
+				continue
 			case '\x08': // Floating drawn object anchor
 				if anchors != nil {
-					if imgPath, ok := anchors.imgAtCP[curCP]; ok {
+					if tbID, ok := anchors.tbAtCP[curCP]; ok {
 						flushRunText()
-						referencedPics[imgPath] = true
+						p.Runs = append(p.Runs, Run{Props: runProps, TextBoxID: tbID})
+					} else if imgPath, ok := anchors.imgAtCP[curCP]; ok {
+						flushRunText()
 						p.Runs = append(p.Runs, Run{Props: runProps, ImagePath: imgPath, Hyperlink: fLink})
 					}
 				}
@@ -450,6 +514,9 @@ func buildDocBlocks(
 			if rCh < 0x20 {
 				continue
 			}
+			if rCh == '(' && symRune != 0 {
+				rCh = symRune
+			}
 			rCh = BulletRune(rCh)
 
 			if hasRunProps && (!charPropsEqual(curCharProps, runProps) || curHyperlink != fLink) {
@@ -467,7 +534,7 @@ func buildDocBlocks(
 			p.InTOC = true
 		}
 
-		if inTable || isCellMark {
+		if inTable || (isCellMark && rowMeta.depth <= 1) {
 			if activeTable == nil {
 				activeTable = &Table{}
 			}
@@ -489,31 +556,66 @@ func buildDocBlocks(
 	}
 
 	flushActiveTable()
-
-	// Append unreferenced embedded images at end of document so diagrams remain accessible.
-	if appendTrailingUnref && len(doc.Images) > 0 && len(referencedPics) < len(doc.Images) {
-		for _, img := range doc.Images {
-			if referencedPics[img.Path] {
-				continue
-			}
-			blocks = append(blocks, NewParaBlock(&Paragraph{
-				Props: ParaProps{Align: AlignCenter},
-				Runs:  []Run{{ImagePath: img.Path}},
-			}))
-		}
-	}
 	return blocks
 }
 
 type docRowMeta struct {
-	inTable  bool
-	ttp      bool
-	isHeader bool
-	depth    int
-	merges   [][2]uint8
-	vmerge   map[uint8]string
-	shading  map[uint8]string
-	valign   map[uint8]string
+	inTable    bool
+	ttp        bool
+	isHeader   bool
+	cantSplit  bool
+	depth      int
+	align      Align
+	indentPt   *float64
+	heightPt   float64
+	heightRule string
+	borders    *BorderBox
+	colWidths  []float64
+	merges     [][2]uint8
+	vmerge     map[uint8]string
+	shading    map[uint8]string
+	valign     map[uint8]string
+	widths     map[uint8]float64
+	widthPcts  map[uint8]float64
+}
+
+func mergeDocRowMetaFromGrpprl(rm *docRowMeta, grpprl []byte) {
+	if rm == nil || len(grpprl) == 0 {
+		return
+	}
+	part := decodeDocRowMeta(grpprl)
+	if part.inTable {
+		rm.inTable = true
+	}
+	if part.ttp {
+		rm.ttp = true
+	}
+	if part.depth > 0 {
+		rm.depth = part.depth
+	}
+	if part.isHeader {
+		rm.isHeader = true
+	}
+	if part.cantSplit {
+		rm.cantSplit = true
+	}
+	if part.align != AlignUnset {
+		rm.align = part.align
+	}
+	if part.indentPt != nil {
+		v := *part.indentPt
+		rm.indentPt = &v
+	}
+	if part.heightPt > 0 {
+		rm.heightPt = part.heightPt
+		rm.heightRule = part.heightRule
+	}
+	if part.borders != nil {
+		rm.borders = part.borders
+	}
+	if len(part.colWidths) > 0 {
+		rm.colWidths = part.colWidths
+	}
 }
 
 func decodeDocRowMeta(grpprl []byte) docRowMeta {
@@ -521,6 +623,8 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 	if len(grpprl) == 0 {
 		return rm
 	}
+	var dxaLeft *int16
+	var gapHalf int16
 	walkSprms(grpprl, func(op uint16, operand []byte) {
 		switch op {
 		case sprmPFInTable:
@@ -539,12 +643,95 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 			if len(operand) >= 1 && operand[0] != 0 {
 				rm.isHeader = true
 			}
+		case sprmTCantSplit, sprmTCantSplit90:
+			if len(operand) >= 1 && operand[0] != 0 {
+				rm.cantSplit = true
+			}
+		case sprmTJc, sprmTJc90:
+			if len(operand) >= 2 {
+				switch binary.LittleEndian.Uint16(operand[:2]) {
+				case 1:
+					rm.align = AlignCenter
+				case 2:
+					rm.align = AlignRight
+				default:
+					rm.align = AlignLeft
+				}
+			}
+		case sprmTDxaLeft:
+			if len(operand) >= 2 {
+				v := int16(binary.LittleEndian.Uint16(operand[:2]))
+				dxaLeft = &v
+			}
+		case sprmTDxaGapHalf:
+			if len(operand) >= 2 {
+				gapHalf = int16(binary.LittleEndian.Uint16(operand[:2]))
+			}
+		case sprmTRowHeight:
+			if len(operand) >= 2 {
+				v := int16(binary.LittleEndian.Uint16(operand[:2]))
+				if v < 0 {
+					rm.heightRule = "exact"
+					rm.heightPt = float64(-int32(v)) / 20.0
+				} else if v > 0 {
+					rm.heightRule = "atLeast"
+					rm.heightPt = float64(v) / 20.0
+				}
+				if rm.heightPt > 1584 {
+					rm.heightPt = 1584
+				}
+			}
+		case sprmTTableBorders80:
+			if len(operand) >= 16 {
+				var bb BorderBox
+				bb.Top = decodeDocBrc80(operand[0:4])
+				bb.Left = decodeDocBrc80(operand[4:8])
+				bb.Bottom = decodeDocBrc80(operand[8:12])
+				bb.Right = decodeDocBrc80(operand[12:16])
+				if len(operand) >= 20 {
+					bb.InsideH = decodeDocBrc80(operand[16:20])
+				}
+				if len(operand) >= 24 {
+					bb.InsideV = decodeDocBrc80(operand[20:24])
+				}
+				rm.borders = &bb
+			}
+		case sprmTTableBorders:
+			if len(operand) >= 32 {
+				var bb BorderBox
+				bb.Top = decodeDocBrc(operand[0:8])
+				bb.Left = decodeDocBrc(operand[8:16])
+				bb.Bottom = decodeDocBrc(operand[16:24])
+				bb.Right = decodeDocBrc(operand[24:32])
+				if len(operand) >= 40 {
+					bb.InsideH = decodeDocBrc(operand[32:40])
+				}
+				if len(operand) >= 48 {
+					bb.InsideV = decodeDocBrc(operand[40:48])
+				}
+				rm.borders = &bb
+			}
 		case sprmTDefTbl:
 			// [MS-DOC] TDefTableOperand: cb(2B), itcMac(1B), rgdxaCenter((itcMac+1)*2B), rgtc(itcMac*20B)
 			if len(operand) >= 3 {
 				itcMac := int(operand[2])
 				if itcMac > 0 && itcMac <= MaxTableCols {
-					rgtcOff := 3 + (itcMac+1)*2
+					dxaEnd := 3 + (itcMac+1)*2
+					if dxaEnd <= len(operand) {
+						cols := make([]float64, 0, itcMac)
+						prev := int16(binary.LittleEndian.Uint16(operand[3:5]))
+						for c := 0; c < itcMac; c++ {
+							cur := int16(binary.LittleEndian.Uint16(operand[3+(c+1)*2 : 3+(c+2)*2]))
+							wPt := float64(cur-prev) / 20.0
+							if wPt < 0 {
+								wPt = 0
+							}
+							cols = append(cols, wPt)
+							prev = cur
+						}
+						rm.colWidths = cols
+					}
+					rgtcOff := dxaEnd
 					inMerge := false
 					mergeStart := uint8(0)
 					for c := 0; c < itcMac && rgtcOff+c*20+20 <= len(operand); c++ {
@@ -603,6 +790,43 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 					}
 				}
 			}
+		case sprmTCellWidth:
+			// [MS-DOC] §2.9.290: itcFirst(1B), itcLim(1B), ftsWidth(1B), wWidth(2B)
+			if len(operand) >= 5 {
+				a, b, fts := operand[0], operand[1], operand[2]
+				wRaw := binary.LittleEndian.Uint16(operand[3:5])
+				if b > MaxTableCols {
+					b = MaxTableCols
+				}
+				switch fts {
+				case 3: // twips
+					wPt := float64(int16(wRaw)) / 20.0
+					if wPt > 0 {
+						if wPt > 1584 {
+							wPt = 1584
+						}
+						if rm.widths == nil {
+							rm.widths = make(map[uint8]float64, 4)
+						}
+						for c := a; c < b; c++ {
+							rm.widths[c] = wPt
+						}
+					}
+				case 2: // 50ths of a percent
+					pct := float64(wRaw) / 50.0
+					if pct > 0 {
+						if pct > 100 {
+							pct = 100
+						}
+						if rm.widthPcts == nil {
+							rm.widthPcts = make(map[uint8]float64, 4)
+						}
+						for c := a; c < b; c++ {
+							rm.widthPcts[c] = pct
+						}
+					}
+				}
+			}
 		case sprmTMerge:
 			if len(operand) >= 2 {
 				rm.merges = append(rm.merges, [2]uint8{operand[0], operand[1]})
@@ -623,7 +847,20 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 				}
 			}
 		case sprmTVertAlign:
-			if len(operand) >= 2 {
+			if len(operand) >= 3 {
+				if rm.valign == nil {
+					rm.valign = make(map[uint8]string, 4)
+				}
+				va := "top"
+				if operand[2] == 1 {
+					va = "center"
+				} else if operand[2] == 2 {
+					va = "bottom"
+				}
+				for c := operand[0]; c < operand[1]; c++ {
+					rm.valign[c] = va
+				}
+			} else if len(operand) >= 2 {
 				if rm.valign == nil {
 					rm.valign = make(map[uint8]string, 4)
 				}
@@ -676,6 +913,15 @@ func decodeDocRowMeta(grpprl []byte) docRowMeta {
 			}
 		}
 	})
+	if dxaLeft != nil {
+		ind := (float64(*dxaLeft) - float64(gapHalf)) / 20.0
+		if ind < -1584 {
+			ind = -1584
+		} else if ind > 1584 {
+			ind = 1584
+		}
+		rm.indentPt = &ind
+	}
 	return rm
 }
 
@@ -711,6 +957,12 @@ func applyRowMetaToCells(row *TableRow, rm docRowMeta) {
 		if sh, ok := rm.shading[idx]; ok {
 			row.Cells[i].ShadingHex = sh
 		}
+		if w, ok := rm.widths[idx]; ok {
+			row.Cells[i].WidthPt = w
+		}
+		if wp, ok := rm.widthPcts[idx]; ok {
+			row.Cells[i].WidthPct = wp
+		}
 	}
 	if len(rm.merges) == 0 {
 		return
@@ -745,7 +997,7 @@ func parseDocNotes(
 	papxRuns []docPapxRun,
 	chpxRuns []docChpxRun,
 	fonts []string,
-	imgIdx docImageIndex,
+	media *docMediaStore,
 	anchors *docAnchorMaps,
 ) {
 	if fib.subdocs.ccpFtn > 0 {
@@ -759,7 +1011,7 @@ func parseDocNotes(
 				e := binary.LittleEndian.Uint32(table[int(fcTxt)+(i+1)*4 : int(fcTxt)+(i+1)*4+4])
 				if e > s {
 					id := fmt.Sprintf("%d", i+1)
-					blks := buildDocBlocks(doc, streams.word, pt, baseCP+s, baseCP+e, papxRuns, chpxRuns, fonts, imgIdx.picOffsetToPath, nil, false)
+					blks := buildDocBlocks(doc, streams.word, pt, baseCP+s, baseCP+e, papxRuns, chpxRuns, fonts, media, nil)
 					if len(blks) > 0 {
 						doc.Footnotes[id] = blks
 						if okRef && int(fcRef)+(i+1)*4 <= int(fcRef+lcbRef) && int(fcRef+lcbRef) <= len(table) {
@@ -782,7 +1034,7 @@ func parseDocNotes(
 				e := binary.LittleEndian.Uint32(table[int(fcTxt)+(i+1)*4 : int(fcTxt)+(i+1)*4+4])
 				if e > s {
 					id := fmt.Sprintf("%d", i+1)
-					blks := buildDocBlocks(doc, streams.word, pt, baseCP+s, baseCP+e, papxRuns, chpxRuns, fonts, imgIdx.picOffsetToPath, nil, false)
+					blks := buildDocBlocks(doc, streams.word, pt, baseCP+s, baseCP+e, papxRuns, chpxRuns, fonts, media, nil)
 					if len(blks) > 0 {
 						doc.Endnotes[id] = blks
 						if okRef && int(fcRef)+(i+1)*4 <= int(fcRef+lcbRef) && int(fcRef+lcbRef) <= len(table) {
@@ -796,10 +1048,10 @@ func parseDocNotes(
 	}
 }
 
-// parseDocFloatingAnchors parses OfficeArt DggInfo (BStore + SpContainer pib) and PlcSpaMom (26-byte SPA)
-// to bind floating image anchors (\x08) to their exact embedded raster images.
-func parseDocFloatingAnchors(fib *docFib, word []byte, table []byte, imgIdx docImageIndex, images []EmbeddedImage, anchors *docAnchorMaps) {
-	if fib == nil || anchors == nil || len(images) == 0 {
+// parseDocFloatingAnchors binds PlcSpaMom (26-byte SPA) floating anchors (\x08) to non-deleted main shapes
+// (dgglbl == 0) from OfficeArtContent, without leaking header/deleted/orphan images into the body.
+func parseDocFloatingAnchors(fib *docFib, table []byte, media *docMediaStore, oa oaContent, spidToTB map[uint32]string, anchors *docAnchorMaps) {
+	if fib == nil || anchors == nil || media == nil {
 		return
 	}
 	fcSpa, lcbSpa, okSpa := fib.pair(fibPairPlcSpaMom)
@@ -813,120 +1065,23 @@ func parseDocFloatingAnchors(fib *docFib, word []byte, table []byte, imgIdx docI
 		return
 	}
 
-	// Build bstore 1-based list and spid -> pib map from DggInfo.
-	var bstoreImgs []string
-	spidToPib := make(map[uint32]uint32)
-	if fcDgg, lcbDgg, okDgg := fib.pair(fibPairDggInfo); okDgg && int(fcDgg+lcbDgg) <= len(table) {
-		walkOfficeArt(table[fcDgg:fcDgg+lcbDgg], word, imgIdx, &bstoreImgs, spidToPib)
-	}
-
 	dataAt := (nSpa + 1) * 4
 	for i := 0; i < nSpa; i++ {
 		cp := binary.LittleEndian.Uint32(spaBlob[i*4 : i*4+4])
 		spa := spaBlob[dataAt+i*cbSpa : dataAt+(i+1)*cbSpa]
 		spid := binary.LittleEndian.Uint32(spa[0:4])
-		if pib, ok := spidToPib[spid]; ok && pib >= 1 && int(pib) <= len(bstoreImgs) {
-			if p := bstoreImgs[pib-1]; p != "" {
-				anchors.imgAtCP[cp] = p
+		if tbID := spidToTB[spid]; tbID != "" {
+			if sp, exists := oa.main[spid]; !exists || !sp.deleted() {
+				anchors.tbAtCP[cp] = tbID
+				continue
 			}
-		} else if len(bstoreImgs) == 1 && bstoreImgs[0] != "" {
-			anchors.imgAtCP[cp] = bstoreImgs[0]
-		} else if nSpa == 1 && len(images) == 1 {
-			anchors.imgAtCP[cp] = images[0].Path
 		}
-	}
-}
-
-func walkOfficeArt(data []byte, word []byte, imgIdx docImageIndex, bstore *[]string, spidToPib map[uint32]uint32) {
-	off := 0
-	var curSpid uint32
-	for off+8 <= len(data) {
-		verInst := binary.LittleEndian.Uint16(data[off : off+2])
-		recVer := verInst & 0x000F
-		recInst := verInst >> 4
-		recType := binary.LittleEndian.Uint16(data[off+2 : off+4])
-		recLen := int(binary.LittleEndian.Uint32(data[off+4 : off+8]))
-		off += 8
-		if recLen < 0 || off+recLen > len(data) {
-			break
-		}
-		payload := data[off : off+recLen]
-		off += recLen
-
-		if recType == 0xF007 && len(payload) >= 36 {
-			// OfficeArtFBSE: foDelay at offset 28..32; if 0xFFFFFFFF or outside WordDocument, check inline BLIP in payload[36:].
-			foDelay := binary.LittleEndian.Uint32(payload[28:32])
-			matched := ""
-			if foDelay != 0xFFFFFFFF {
-				for wordOff, path := range imgIdx.wordOffsetToImg {
-					// BStore delay record wraps 8+17/33-byte MSOFBH/BLIP header before raw PNG/JPEG bytes.
-					if wordOff >= foDelay && wordOff <= foDelay+128 {
-						matched = path
-						break
-					}
-				}
-			}
-			if matched == "" && len(payload) > 48 {
-				for wordOff, path := range imgIdx.wordOffsetToImg {
-					_ = wordOff
-					_ = path
-				}
-				// Inline BLIP inside FBSE payload[36:]: find corresponding raster header
-				for scanOff := 36; scanOff < len(payload)-12 && scanOff < 160; scanOff++ {
-					if ext, sz := detectRasterImageAt(payload[scanOff:]); ext != "" && sz > 32 {
-						matched = pathForPrefixMatch(imgIdx.tableImages, payload[scanOff:scanOff+sz])
-						break
-					}
-				}
-			}
-			*bstore = append(*bstore, matched)
+		sp, ok := oa.main[spid]
+		if !ok || !sp.props.hasPib || sp.deleted() {
 			continue
 		}
-		if recType == 0xF00A && len(payload) >= 4 {
-			curSpid = binary.LittleEndian.Uint32(payload[0:4])
-			continue
-		}
-		if recType == 0xF00B && curSpid != 0 {
-			nProp := int(recInst)
-			for k := 0; k < nProp && k*6+6 <= len(payload); k++ {
-				pid := binary.LittleEndian.Uint16(payload[k*6:k*6+2]) & 0x3FFF
-				if pid == 0x0104 { // pib (1-based BStore index)
-					spidToPib[curSpid] = binary.LittleEndian.Uint32(payload[k*6+2 : k*6+6])
-				}
-			}
-			continue
-		}
-		if recVer == 0x0F {
-			walkOfficeArt(payload, word, imgIdx, bstore, spidToPib)
-		}
-	}
-}
-
-func parseWord6DOC(doc *Document, fib *docFib, word []byte) {
-	if len(word) < 0x100 {
-		return
-	}
-	fcMin := binary.LittleEndian.Uint32(word[0x18:0x1C])
-	fcMac := binary.LittleEndian.Uint32(word[0x1C:0x20])
-	if int(fcMin) >= len(word) || fcMac <= fcMin {
-		return
-	}
-	if int(fcMac) > len(word) {
-		fcMac = uint32(len(word))
-	}
-	raw := word[fcMin:fcMac]
-	var txt string
-	if fib.extChar {
-		txt = decodeUTF16Fixed(raw)
-	} else {
-		txt = decodeSingleByteCodepage(raw, 1252)
-	}
-	for _, line := range strings.Split(CleanOfficeArtifacts(txt), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			doc.Blocks = append(doc.Blocks, NewParaBlock(&Paragraph{
-				Runs: []Run{{Text: trimmed}},
-			}))
+		if imgPath := media.ResolveBStore(sp.props.pib); imgPath != "" {
+			anchors.imgAtCP[cp] = imgPath
 		}
 	}
 }
@@ -946,70 +1101,6 @@ func charPropsEqual(a, b CharProps) bool {
 		return false
 	}
 	return true
-}
-
-func extractDocImages(doc *Document, streams *docOLEStreams) docImageIndex {
-	idx := docImageIndex{
-		picOffsetToPath: make(map[int32]string),
-		wordOffsetToImg: make(map[uint32]string),
-	}
-	counter := 0
-
-	scanStream := func(buf []byte, isData bool, isWord bool) {
-		if len(buf) < 12 {
-			return
-		}
-		limit := len(buf) - 12
-		for i := 0; i <= limit; i++ {
-			b := buf[i]
-			if b != 0x89 && b != 0xFF && b != 'G' {
-				continue
-			}
-			ext, size := detectRasterImageAt(buf[i:])
-			if ext == "" || size <= 32 {
-				continue
-			}
-			imgBytes := append([]byte(nil), buf[i:i+size]...)
-			counter++
-			imgPath := fmt.Sprintf("images/image-%03d.%s", counter, ext)
-			doc.AddImage(EmbeddedImage{
-				Path:      imgPath,
-				MediaType: MediaTypeForExt(imgPath),
-				Data:      imgBytes,
-			})
-			if isData {
-				for back := 2; back <= 256 && i-back >= 6; back++ {
-					cand := i - back
-					cbHeader := binary.LittleEndian.Uint16(buf[cand+4 : cand+6])
-					if cbHeader == 0x0044 {
-						idx.picOffsetToPath[int32(cand)] = imgPath
-						break
-					}
-				}
-			}
-			if isWord {
-				idx.wordOffsetToImg[uint32(i)] = imgPath
-			} else if !isData {
-				idx.tableImages = append(idx.tableImages, EmbeddedImage{Path: imgPath, Data: imgBytes})
-			}
-			i += size - 1
-		}
-	}
-
-	scanStream(streams.data, true, false)
-	scanStream(streams.word, false, true)
-	scanStream(streams.table1, false, false)
-	scanStream(streams.table0, false, false)
-	return idx
-}
-
-func pathForPrefixMatch(imgs []EmbeddedImage, raw []byte) string {
-	for _, im := range imgs {
-		if len(im.Data) == len(raw) && bytes.Equal(im.Data, raw) {
-			return im.Path
-		}
-	}
-	return ""
 }
 
 func detectRasterImageAt(b []byte) (ext string, size int) {

@@ -191,6 +191,10 @@ func parsePDFNumericBytes(s []byte) ([]byte, bool, bool) {
 			if i+1 >= len(s) || s[i+1] < '0' || s[i+1] > '9' {
 				return nil, false, false
 			}
+		} else if digits > 0 && ((c == '.' && dots > 0) || c == '-' || c == '+') {
+			// Tolerate damaged real prefixes such as "1.2.3" (-> "1.2") or "5-" (-> "5").
+			s = s[:i]
+			break
 		} else {
 			return nil, false, false
 		}

@@ -76,39 +76,62 @@ type CellDataBar struct {
 	Ratio     float64 `json:"p"`
 	Color     string  `json:"c"`
 	ShowValue *bool   `json:"v,omitempty"`
+	Gradient  *bool   `json:"g,omitempty"`
+}
+
+// CellIcon stores resolved conditional-formatting icon-set metadata for a cell.
+type CellIcon struct {
+	Set       string `json:"s"`
+	Index     int    `json:"i"`
+	ShowValue *bool  `json:"v,omitempty"`
+}
+
+// CellImage stores embedded rich-value cell image metadata (Excel "Place in Cell" / XLRICHVALUE).
+type CellImage struct {
+	AssetPath string `json:"asset_path"`
+	AssetURL  string `json:"asset_url,omitempty"`
+	Alt       string `json:"alt,omitempty"`
 }
 
 // Cell represents a single populated or styled cell inside a sparse Row.
 type Cell struct {
-	Col          int          `json:"c"`
-	Type         CellType     `json:"t"`
-	Raw          string       `json:"r,omitempty"`
-	Num          float64      `json:"n,omitempty"`
-	Bool         bool         `json:"b,omitempty"`
-	Display      string       `json:"d"`
-	DisplayColor string       `json:"dc,omitempty"`
-	CondBg       string       `json:"bg,omitempty"`
-	DataBar      *CellDataBar `json:"db,omitempty"`
-	Formula      string       `json:"f,omitempty"`
-	StyleIdx     int          `json:"s,omitempty"`
-	Comment      *Comment     `json:"cm,omitempty"`
-	Hyperlink    string       `json:"hl,omitempty"`
+	Col           int          `json:"c"`
+	Type          CellType     `json:"t"`
+	Raw           string       `json:"r,omitempty"`
+	Num           float64      `json:"n,omitempty"`
+	Bool          bool         `json:"b,omitempty"`
+	Display       string       `json:"d"`
+	DisplayColor  string       `json:"dc,omitempty"`
+	CondBg        string       `json:"bg,omitempty"`
+	DataBar       *CellDataBar `json:"db,omitempty"`
+	Icon          *CellIcon    `json:"ic,omitempty"`
+	Image         *CellImage   `json:"img,omitempty"`
+	Formula       string       `json:"f,omitempty"`
+	StyleIdx      int          `json:"s,omitempty"`
+	Comment       *Comment     `json:"cm,omitempty"`
+	Hyperlink     string       `json:"hl,omitempty"`
+	arraySpillRef string
 }
 
 // Row represents a sparse row containing only non-empty or styled cells.
 type Row struct {
-	Index    int     `json:"r"`
-	HeightPx float64 `json:"h,omitempty"`
-	Hidden   bool    `json:"hidden,omitempty"`
-	Cells    []Cell  `json:"cells"`
+	Index        int     `json:"r"`
+	HeightPx     float64 `json:"h,omitempty"`
+	Hidden       bool    `json:"hidden,omitempty"`
+	OutlineLevel int     `json:"outline_level,omitempty"`
+	Collapsed    bool    `json:"collapsed,omitempty"`
+	Cells        []Cell  `json:"cells"`
 }
 
-// ColDef stores column width/visibility overrides across a column span [Start..End] (0-based).
+// ColDef stores column width/visibility/default-style overrides across a column span [Start..End] (0-based).
 type ColDef struct {
-	Start   int     `json:"start"`
-	End     int     `json:"end"`
-	WidthPx float64 `json:"width_px"`
-	Hidden  bool    `json:"hidden,omitempty"`
+	Start        int     `json:"start"`
+	End          int     `json:"end"`
+	WidthPx      float64 `json:"width_px"`
+	Hidden       bool    `json:"hidden,omitempty"`
+	StyleIdx     int     `json:"style_idx,omitempty"`
+	OutlineLevel int     `json:"outline_level,omitempty"`
+	Collapsed    bool    `json:"collapsed,omitempty"`
 }
 
 // MergeRange represents a rectangular merged region (0-based inclusive bounds).
@@ -183,8 +206,24 @@ type EmbeddedImage struct {
 }
 
 type dxfStyle struct {
-	FillColor string
-	FontColor string
+	FillColor    string
+	FontColor    string
+	FontName     string
+	FontSize     *float64
+	Bold         *bool
+	Italic       *bool
+	Underline    *bool
+	Strike       *bool
+	NumFmt       string
+	HAlign       string
+	VAlign       string
+	WrapText     *bool
+	Indent       *int
+	Rotation     *int
+	BorderTop    *BorderSide
+	BorderRight  *BorderSide
+	BorderBottom *BorderSide
+	BorderLeft   *BorderSide
 }
 
 // DefinedName stores workbook named ranges/formulas.
@@ -195,27 +234,75 @@ type DefinedName struct {
 	Hidden  bool   `json:"hidden,omitempty"`
 }
 
+// AutoFilterCustomCond describes one custom filter predicate inside <customFilter>.
+type AutoFilterCustomCond struct {
+	Op  string `json:"op"`
+	Val string `json:"val"`
+}
+
+// AutoFilterColumn describes filter criteria on one column inside an AutoFilter range.
+type AutoFilterColumn struct {
+	ColID        int                    `json:"col_id"`
+	Kind         string                 `json:"kind"` // values, custom, top10, aboveAverage, fillColor, fontColor, icon
+	Values       []string               `json:"values,omitempty"`
+	Blanks       bool                   `json:"blanks,omitempty"`
+	And          bool                   `json:"and,omitempty"`
+	Custom       []AutoFilterCustomCond `json:"custom,omitempty"`
+	Bottom       bool                   `json:"bottom,omitempty"`
+	Percent      bool                   `json:"percent,omitempty"`
+	Count        float64                `json:"count,omitempty"`
+	AboveAverage *bool                  `json:"above_average,omitempty"`
+	Color        string                 `json:"color,omitempty"`
+	IconSet      string                 `json:"icon_set,omitempty"`
+	IconID       *int                   `json:"icon_id,omitempty"`
+}
+
+// DataValidation stores worksheet cell validation constraints and prompts.
+type DataValidation struct {
+	Sqref          string `json:"sqref"`
+	Type           string `json:"type"` // none, whole, decimal, list, date, time, textLength, custom
+	Operator       string `json:"operator,omitempty"`
+	Formula1       string `json:"formula1,omitempty"`
+	Formula2       string `json:"formula2,omitempty"`
+	AllowBlank     bool   `json:"allow_blank,omitempty"`
+	InCellDropdown bool   `json:"in_cell_dropdown,omitempty"`
+	ShowInput      bool   `json:"show_input,omitempty"`
+	InputTitle     string `json:"input_title,omitempty"`
+	InputMessage   string `json:"input_message,omitempty"`
+	ShowError      bool   `json:"show_error,omitempty"`
+	ErrorStyle     string `json:"error_style,omitempty"` // stop, warning, information
+	ErrorTitle     string `json:"error_title,omitempty"`
+	ErrorMessage   string `json:"error_message,omitempty"`
+}
+
 type xlsxCFVO struct {
 	Type string
 	Val  string
+	Gte  *bool
 }
 
 type xlsxCFRule struct {
+	ID         string
 	Sqref      string
 	RuleType   string
 	Priority   int
 	StopIfTrue bool
 	DxfID      *int
 	Operator   string
+	TimePeriod string
 	Formulas   []string
 	Text       string
 	Rank       int
 	Bottom     bool
 	Percent    bool
 	AboveAvg   *bool
+	EqualAvg   bool
 	StdDev     int
 	ShowValue  *bool
+	Gradient   *bool
 	Color      string
+	IconSet    string
+	Reverse    bool
 	CFVOs      []xlsxCFVO
 	Colors     []string
 }
@@ -228,6 +315,10 @@ type Sheet struct {
 	MaxCol             int
 	DefaultColWidthPx  float64
 	DefaultRowHeightPx float64
+	OutlineLevelRow    int
+	OutlineLevelCol    int
+	SummaryBelow       *bool
+	SummaryRight       *bool
 	Cols               []ColDef
 	RowHeights         map[int]float64
 	HiddenRows         map[int]bool
@@ -235,11 +326,21 @@ type Sheet struct {
 	Merges             []MergeRange
 	Freeze             *FreezePane
 	AutoFilter         string
+	AutoFilterCols     []AutoFilterColumn
+	DataValidations    []DataValidation
 	Tables             []TableDef
 	Charts             []Chart
 	Images             []EmbeddedImage
 	ShowGridLines      *bool
+	TopLeftCell        string
+	ActiveCell         string
+	ZoomScale          int
+	ShowFormulas       bool
+	ShowZeros          *bool
+	RightToLeft        bool
+	TabColor           string
 	cfRules            []xlsxCFRule
+	hasArrayAnchors    bool
 }
 
 // Workbook is the normalized multi-format spreadsheet document model.
@@ -251,6 +352,7 @@ type Workbook struct {
 	Format         string
 	Date1904       bool
 	ActiveSheet    int
+	RefMode        string
 	Styles         []Style
 	Sheets         []Sheet
 	DefinedNames   []DefinedName
@@ -280,17 +382,23 @@ type RenderSheetDTO struct {
 	RowCount           int             `json:"row_count"`
 	TotalRows          int             `json:"total_rows"`
 	HasMore            bool            `json:"has_more"`
-	DefaultColWidthPx  float64         `json:"default_col_width_px"`
-	DefaultRowHeightPx float64         `json:"default_row_height_px"`
-	ShowGridLines      bool            `json:"show_grid_lines"`
-	Cols               []ColDef        `json:"cols,omitempty"`
-	FrozenRows         []Row           `json:"frozen_rows,omitempty"`
-	CarryRows          []Row           `json:"carry_rows,omitempty"`
-	Rows               []Row           `json:"rows"`
-	Merges             []MergeRange    `json:"merges,omitempty"`
-	Freeze             *FreezePane     `json:"freeze,omitempty"`
-	AutoFilter         string          `json:"auto_filter,omitempty"`
-	Tables             []TableDef      `json:"tables,omitempty"`
+	DefaultColWidthPx  float64            `json:"default_col_width_px"`
+	DefaultRowHeightPx float64            `json:"default_row_height_px"`
+	OutlineLevelRow    int                `json:"outline_level_row,omitempty"`
+	OutlineLevelCol    int                `json:"outline_level_col,omitempty"`
+	SummaryBelow       *bool              `json:"summary_below,omitempty"`
+	SummaryRight       *bool              `json:"summary_right,omitempty"`
+	ShowGridLines      bool               `json:"show_grid_lines"`
+	Cols               []ColDef           `json:"cols,omitempty"`
+	FrozenRows         []Row              `json:"frozen_rows,omitempty"`
+	CarryRows          []Row              `json:"carry_rows,omitempty"`
+	Rows               []Row              `json:"rows"`
+	Merges             []MergeRange       `json:"merges,omitempty"`
+	Freeze             *FreezePane        `json:"freeze,omitempty"`
+	AutoFilter         string             `json:"auto_filter,omitempty"`
+	AutoFilterCols     []AutoFilterColumn `json:"auto_filter_cols,omitempty"`
+	DataValidations    []DataValidation   `json:"data_validations,omitempty"`
+	Tables             []TableDef         `json:"tables,omitempty"`
 	Charts             []Chart         `json:"charts,omitempty"`
 	Images             []EmbeddedImage `json:"images,omitempty"`
 }

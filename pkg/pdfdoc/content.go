@@ -48,12 +48,13 @@ type PlacedImage struct {
 	Rect      [4]float64
 }
 
-// PageContent holds raw extracted runs and image placements for one page.
+// PageContent holds raw extracted runs, image placements, and ruled lines for one page.
 type PageContent struct {
 	Width  float64
 	Height float64
 	Runs   []TextRun
 	Images []PlacedImage
+	Rules  [][4]float64
 }
 
 type graphicsState struct {
@@ -82,7 +83,35 @@ type markedContentFrame struct {
 	isArtifact    bool
 	hasActualText bool
 	actualText    string
-	actualRunIdx  int
+	originals     []TextRun
+	hasPaint      bool
+	paintRect     [4]float64
+}
+
+func (f *markedContentFrame) addPaintRect(r [4]float64, pageW, pageH float64) {
+	if r[2] <= r[0] || r[3] <= r[1] {
+		return
+	}
+	// Ignore geometry wholly outside visible page bounds or NaN/Inf.
+	if math.IsNaN(r[0]) || math.IsNaN(r[1]) || math.IsNaN(r[2]) || math.IsNaN(r[3]) {
+		return
+	}
+	x0 := math.Max(r[0], 0)
+	y0 := math.Max(r[1], 0)
+	x1 := math.Min(r[2], pageW)
+	y1 := math.Min(r[3], pageH)
+	if x1 <= x0 || y1 <= y0 {
+		return
+	}
+	if !f.hasPaint {
+		f.paintRect = [4]float64{x0, y0, x1, y1}
+		f.hasPaint = true
+		return
+	}
+	f.paintRect[0] = math.Min(f.paintRect[0], x0)
+	f.paintRect[1] = math.Min(f.paintRect[1], y0)
+	f.paintRect[2] = math.Max(f.paintRect[2], x1)
+	f.paintRect[3] = math.Max(f.paintRect[3], y1)
 }
 
 func pageNormMatrix(box [4]float64, rotate int) (matrix, float64, float64) {
@@ -141,8 +170,14 @@ func (p *Page) ExtractContent() (*PageContent, error) {
 			out:             pc,
 		}
 		interp.runStream(raw, p.Resources, gs, 0)
+		// Flush unclosed /ActualText frames before page annotations (never merge annotations into open content replacement).
+		interp.flushAllActualText()
 		pc.Runs = dedupeRedrawnRuns(pc.Runs)
 	}
+	if len(pc.Runs) == 0 && len(raw) > 0 {
+		// Still ensure annotations run cleanly even when content stream had zero text.
+	}
+	p.extractAnnotationRuns(pc, normMat)
 
 	if p.doc != nil && p.doc.pageContents != nil {
 		p.doc.pageContents[p.Index] = pc
@@ -169,6 +204,47 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 	var stack []graphicsState
 	ts := textState{tm: identityMatrix(), tlm: identityMatrix()}
 	inText := false
+	var pathBox [4]float64
+	var pathSegs [][4]float64
+	var curPX, curPY, subStartX, subStartY float64
+	var hasCurPt bool
+	hasPath := false
+	addPathPt := func(x, y float64) {
+		if math.IsNaN(x) || math.IsNaN(y) || math.IsInf(x, 0) || math.IsInf(y, 0) {
+			return
+		}
+		if !hasPath {
+			pathBox = [4]float64{x, y, x, y}
+			hasPath = true
+			return
+		}
+		pathBox[0] = math.Min(pathBox[0], x)
+		pathBox[1] = math.Min(pathBox[1], y)
+		pathBox[2] = math.Max(pathBox[2], x)
+		pathBox[3] = math.Max(pathBox[3], y)
+	}
+	addRuleSeg := func(x0, y0, x1, y1 float64) {
+		if len(pathSegs) < 64 {
+			pathSegs = append(pathSegs, [4]float64{x0, y0, x1, y1})
+		}
+	}
+	flushPaintedRules := func(op string) {
+		if ci.out == nil || len(ci.out.Rules) >= 4096 {
+			return
+		}
+		for _, seg := range pathSegs {
+			tx0, ty0 := gs.ctm.transform(seg[0], seg[1])
+			tx1, ty1 := gs.ctm.transform(seg[2], seg[3])
+			r := [4]float64{math.Min(tx0, tx1), math.Min(ty0, ty1), math.Max(tx0, tx1), math.Max(ty0, ty1)}
+			rw, rh := r[2]-r[0], r[3]-r[1]
+			if (rw >= 6.0 && rh <= 3.0) || (rh >= 6.0 && rw <= 3.0) {
+				if len(ci.out.Rules) < 4096 {
+					ci.out.Rules = append(ci.out.Rules, r)
+				}
+			}
+		}
+		_ = op
+	}
 
 	fontMap := ci.subDict(res, "Font")
 	xobjMap := ci.subDict(res, "XObject")
@@ -216,6 +292,10 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 			}
 			if op == "null" {
 				operands = append(operands, Null{})
+				continue
+			}
+			if op == "-" || op == "--" || op == "-+" || op == "+-" {
+				operands = append(operands, Int(0))
 				continue
 			}
 			if op == "BI" {
@@ -283,7 +363,7 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 				if len(operands) >= 1 {
 					tag, _ = AsName(operands[len(operands)-1])
 				}
-				frame := markedContentFrame{tag: tag, isArtifact: tag == "Artifact", actualRunIdx: -1}
+				frame := markedContentFrame{tag: tag, isArtifact: tag == "Artifact"}
 				if frame.isArtifact {
 					ci.artifactDepth++
 				}
@@ -302,7 +382,7 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 						}
 					}
 				}
-				frame := markedContentFrame{tag: tag, isArtifact: tag == "Artifact", actualRunIdx: -1}
+				frame := markedContentFrame{tag: tag, isArtifact: tag == "Artifact"}
 				if props != nil {
 					if atBytes, ok := AsString(ci.doc.Resolve(props.Get("ActualText"))); ok {
 						frame.hasActualText = true
@@ -320,6 +400,7 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 					if top.isArtifact && ci.artifactDepth > 0 {
 						ci.artifactDepth--
 					}
+					ci.flushActualTextFrame(&top)
 				}
 			case "BT":
 				inText = true
@@ -475,6 +556,89 @@ func (ci *contentInterpreter) runStream(raw []byte, res Dict, gs graphicsState, 
 						ci.emitTJArray(arr, curFont, &gs, &ts)
 					}
 				}
+			case "m":
+				if len(operands) >= 2 {
+					x, _ := AsFloat(operands[len(operands)-2])
+					y, _ := AsFloat(operands[len(operands)-1])
+					addPathPt(x, y)
+					curPX, curPY = x, y
+					subStartX, subStartY = x, y
+					hasCurPt = true
+				}
+			case "l":
+				if len(operands) >= 2 {
+					x, _ := AsFloat(operands[len(operands)-2])
+					y, _ := AsFloat(operands[len(operands)-1])
+					addPathPt(x, y)
+					if hasCurPt {
+						addRuleSeg(curPX, curPY, x, y)
+					}
+					curPX, curPY = x, y
+					hasCurPt = true
+				}
+			case "h":
+				if hasCurPt {
+					addRuleSeg(curPX, curPY, subStartX, subStartY)
+					curPX, curPY = subStartX, subStartY
+				}
+			case "c":
+				if len(operands) >= 6 {
+					for pi := len(operands) - 6; pi < len(operands); pi += 2 {
+						x, _ := AsFloat(operands[pi])
+						y, _ := AsFloat(operands[pi+1])
+						addPathPt(x, y)
+						curPX, curPY = x, y
+					}
+					hasCurPt = true
+				}
+			case "v", "y":
+				if len(operands) >= 4 {
+					for pi := len(operands) - 4; pi < len(operands); pi += 2 {
+						x, _ := AsFloat(operands[pi])
+						y, _ := AsFloat(operands[pi+1])
+						addPathPt(x, y)
+						curPX, curPY = x, y
+					}
+					hasCurPt = true
+				}
+			case "re":
+				if len(operands) >= 4 {
+					x, _ := AsFloat(operands[len(operands)-4])
+					y, _ := AsFloat(operands[len(operands)-3])
+					w, _ := AsFloat(operands[len(operands)-2])
+					h, _ := AsFloat(operands[len(operands)-1])
+					addPathPt(x, y)
+					addPathPt(x+w, y+h)
+					rx0, ry0 := math.Min(x, x+w), math.Min(y, y+h)
+					rx1, ry1 := math.Max(x, x+w), math.Max(y, y+h)
+					rw, rh := rx1-rx0, ry1-ry0
+					if (rw >= 6 && rh <= 3) || (rh >= 6 && rw <= 3) {
+						addRuleSeg(rx0, ry0, rx1, ry1)
+					} else if rw >= 6 && rh >= 6 {
+						addRuleSeg(rx0, ry0, rx1, ry0)
+						addRuleSeg(rx0, ry1, rx1, ry1)
+						addRuleSeg(rx0, ry0, rx0, ry1)
+						addRuleSeg(rx1, ry0, rx1, ry1)
+					}
+					curPX, curPY = x, y
+					subStartX, subStartY = x, y
+					hasCurPt = true
+				}
+			case "S", "s", "f", "F", "f*", "B", "B*", "b", "b*":
+				if hasPath {
+					flushPaintedRules(op)
+					if af := ci.outerActualFrame(); af != nil {
+						tr := transformRectBox(gs.ctm, pathBox)
+						af.addPaintRect(tr, ci.out.Width, ci.out.Height)
+					}
+					hasPath = false
+					pathSegs = pathSegs[:0]
+					hasCurPt = false
+				}
+			case "n":
+				hasPath = false
+				pathSegs = pathSegs[:0]
+				hasCurPt = false
 			case "Do":
 				if len(operands) >= 1 {
 					if xname, ok := AsName(operands[len(operands)-1]); ok {
@@ -600,30 +764,138 @@ func (ci *contentInterpreter) skipInlineImage(lex *lexer) {
 	lex.pos = len(data)
 }
 
+func (ci *contentInterpreter) outerActualFrame() *markedContentFrame {
+	for i := 0; i < len(ci.mcStack); i++ {
+		if ci.mcStack[i].hasActualText {
+			return &ci.mcStack[i]
+		}
+	}
+	return nil
+}
+
+func (ci *contentInterpreter) flushAllActualText() {
+	for i := len(ci.mcStack) - 1; i >= 0; i-- {
+		frame := ci.mcStack[i]
+		if frame.isArtifact && ci.artifactDepth > 0 {
+			ci.artifactDepth--
+		}
+		ci.flushActualTextFrame(&frame)
+	}
+	ci.mcStack = nil
+}
+
+func canMergeActualRuns(runs []TextRun) bool {
+	if len(runs) <= 1 {
+		return true
+	}
+	base := runs[0]
+	rad := base.Rotation * math.Pi / 180.0
+	u0x, u0y := math.Cos(rad), math.Sin(rad)
+	nx, ny := -u0y, u0x
+	cx0 := (base.Rect[0] + base.Rect[2]) * 0.5
+	cy0 := (base.Rect[1] + base.Rect[3]) * 0.5
+	firstH := math.Max(math.Abs(base.Rect[3]-base.Rect[1]), math.Max(base.FontSize, 6.0))
+	tMin := cx0*nx + cy0*ny
+	tMax := tMin
+	for _, r := range runs[1:] {
+		rRad := r.Rotation * math.Pi / 180.0
+		ux, uy := math.Cos(rRad), math.Sin(rRad)
+		dot := u0x*ux + u0y*uy
+		cross := math.Abs(u0x*uy - u0y*ux)
+		if dot <= 0 || cross > 0.15 {
+			return false
+		}
+		cx := (r.Rect[0] + r.Rect[2]) * 0.5
+		cy := (r.Rect[1] + r.Rect[3]) * 0.5
+		t := cx*nx + cy*ny
+		if t < tMin {
+			tMin = t
+		}
+		if t > tMax {
+			tMax = t
+		}
+		if tMax-tMin > 2.0*firstH {
+			return false
+		}
+	}
+	return true
+}
+
+func (ci *contentInterpreter) flushActualTextFrame(frame *markedContentFrame) {
+	if frame == nil || !frame.hasActualText {
+		return
+	}
+	// If nested inside an outer /ActualText frame, only the outermost /ActualText controls emissions.
+	if outer := ci.outerActualFrame(); outer != nil {
+		outer.originals = append(outer.originals, frame.originals...)
+		if frame.hasPaint {
+			outer.addPaintRect(frame.paintRect, ci.out.Width, ci.out.Height)
+		}
+		return
+	}
+	if frame.actualText == "" {
+		// Empty /ActualText () suppresses enclosed visual text.
+		return
+	}
+	if len(frame.originals) > 0 {
+		if !canMergeActualRuns(frame.originals) {
+			ci.out.Runs = append(ci.out.Runs, frame.originals...)
+			return
+		}
+		merged := frame.originals[0]
+		merged.Text = frame.actualText
+		for _, r := range frame.originals[1:] {
+			merged.Rect[0] = math.Min(merged.Rect[0], r.Rect[0])
+			merged.Rect[1] = math.Min(merged.Rect[1], r.Rect[1])
+			merged.Rect[2] = math.Max(merged.Rect[2], r.Rect[2])
+			merged.Rect[3] = math.Max(merged.Rect[3], r.Rect[3])
+		}
+		if frame.isArtifact {
+			merged.IsArtifact = true
+		}
+		ci.out.Runs = append(ci.out.Runs, merged)
+		return
+	}
+	// Fallback for /ActualText wrapping vector paths or images without Unicode glyphs.
+	if frame.hasPaint {
+		w := frame.paintRect[2] - frame.paintRect[0]
+		h := frame.paintRect[3] - frame.paintRect[1]
+		if w > 0 && h > 0 && w <= 512 && h <= 512 {
+			fs := h
+			if fs < 6 {
+				fs = 6
+			} else if fs > 72 {
+				fs = 72
+			}
+			ci.out.Runs = append(ci.out.Runs, TextRun{
+				Text:       frame.actualText,
+				Rect:       frame.paintRect,
+				FontSize:   fs,
+				IsArtifact: frame.isArtifact,
+			})
+		}
+	}
+}
+
+func transformRectBox(m matrix, b [4]float64) [4]float64 {
+	x0, y0 := m.transform(b[0], b[1])
+	x1, y1 := m.transform(b[2], b[1])
+	x2, y2 := m.transform(b[0], b[3])
+	x3, y3 := m.transform(b[2], b[3])
+	return [4]float64{
+		math.Min(math.Min(x0, x1), math.Min(x2, x3)),
+		math.Min(math.Min(y0, y1), math.Min(y2, y3)),
+		math.Max(math.Max(x0, x1), math.Max(x2, x3)),
+		math.Max(math.Max(y0, y1), math.Max(y2, y3)),
+	}
+}
+
 func (ci *contentInterpreter) appendRunWithActualText(run TextRun) {
 	if ci.artifactDepth > 0 {
 		run.IsArtifact = true
 	}
-	for i := len(ci.mcStack) - 1; i >= 0; i-- {
-		frame := &ci.mcStack[i]
-		if !frame.hasActualText {
-			continue
-		}
-		if frame.actualText == "" {
-			// Empty /ActualText () explicitly suppresses enclosed visual text.
-			return
-		}
-		if frame.actualRunIdx >= 0 && frame.actualRunIdx < len(ci.out.Runs) {
-			prev := &ci.out.Runs[frame.actualRunIdx]
-			prev.Rect[0] = math.Min(prev.Rect[0], run.Rect[0])
-			prev.Rect[1] = math.Min(prev.Rect[1], run.Rect[1])
-			prev.Rect[2] = math.Max(prev.Rect[2], run.Rect[2])
-			prev.Rect[3] = math.Max(prev.Rect[3], run.Rect[3])
-			return
-		}
-		run.Text = frame.actualText
-		frame.actualRunIdx = len(ci.out.Runs)
-		ci.out.Runs = append(ci.out.Runs, run)
+	if af := ci.outerActualFrame(); af != nil {
+		af.originals = append(af.originals, run)
 		return
 	}
 	ci.out.Runs = append(ci.out.Runs, run)
@@ -665,8 +937,12 @@ func (ci *contentInterpreter) emitTextBytes(raw []byte, fd *fontDecoder, gs *gra
 		ts.tm[4] += -advance * ts.tm[2]
 		ts.tm[5] += -advance * ts.tm[3]
 	} else {
-		x0, y0 = trm.transform(0, gs.rise)
-		x1, y1 = trm.transform(advance, gs.rise+gs.fontSize)
+		yLo, yHi := 0.0, 1.0
+		if fd.type3HasExtent {
+			yLo, yHi = fd.type3YLo, fd.type3YHi
+		}
+		x0, y0 = trm.transform(0, gs.rise+gs.fontSize*yLo)
+		x1, y1 = trm.transform(advance, gs.rise+gs.fontSize*yHi)
 		ts.tm[4] += advance * ts.tm[0]
 		ts.tm[5] += advance * ts.tm[1]
 	}
@@ -681,6 +957,9 @@ func (ci *contentInterpreter) emitTextBytes(raw []byte, fd *fontDecoder, gs *gra
 		y0, y1 = y1, y0
 	}
 	effSize, rot := computeRunMetrics(trm, gs.fontSize)
+	if fd.type3HasExtent {
+		effSize *= (fd.type3YHi - fd.type3YLo)
+	}
 	ci.appendRunWithActualText(TextRun{
 		Text:     txt,
 		Rect:     [4]float64{x0, y0, x1, y1},
@@ -719,6 +998,9 @@ func (ci *contentInterpreter) emitTJArray(arr Array, fd *fontDecoder, gs *graphi
 			y0, y1 = y1, y0
 		}
 		effSize, rot := computeRunMetrics(trmStart, gs.fontSize)
+		if fd.type3HasExtent {
+			effSize *= (fd.type3YHi - fd.type3YLo)
+		}
 		ci.appendRunWithActualText(TextRun{
 			Text:     chunk.String(),
 			Rect:     [4]float64{x0, y0, x1, y1},
@@ -858,12 +1140,16 @@ func (ci *contentInterpreter) handleDo(name string, xobjMap, pageRes Dict, gs gr
 		maxX := math.Max(math.Max(x0, x1), math.Max(x2, x3))
 		minY := math.Min(math.Min(y0, y1), math.Min(y2, y3))
 		maxY := math.Max(math.Max(y0, y1), math.Max(y2, y3))
+		rect := [4]float64{minX, minY, maxX, maxY}
+		if af := ci.outerActualFrame(); af != nil {
+			af.addPaintRect(rect, ci.out.Width, ci.out.Height)
+		}
 		ci.out.Images = append(ci.out.Images, PlacedImage{
 			Name:      name,
 			Ref:       ref,
 			Obj:       stm,
 			Resources: pageRes,
-			Rect:      [4]float64{minX, minY, maxX, maxY},
+			Rect:      rect,
 		})
 	case "Form":
 		ci.formCount++

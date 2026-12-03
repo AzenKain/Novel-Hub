@@ -123,54 +123,185 @@ type GradientStop struct {
 	Opacity  float64 `json:"opacity"`  // 0..1
 }
 
+// TileSpec holds DrawingML <a:tile> tiling parameters for picture fills.
+type TileSpec struct {
+	TxPt  float64 `json:"tx_pt,omitempty"`
+	TyPt  float64 `json:"ty_pt,omitempty"`
+	Sx    float64 `json:"sx,omitempty"`
+	Sy    float64 `json:"sy,omitempty"`
+	Flip  string  `json:"flip,omitempty"`  // "" | "none" | "x" | "y" | "xy"
+	Align string  `json:"align,omitempty"` // "tl" | "t" | "tr" | "l" | "ctr" | "r" | "bl" | "b" | "br"
+}
+
+// BlipEffects holds DrawingML <a:blip> recoloring & alpha adjustment metadata.
+type BlipEffects struct {
+	AlphaModFix        *float64 `json:"alpha_mod_fix,omitempty"`
+	AlphaInv           bool     `json:"alpha_inv,omitempty"`
+	Grayscale          bool     `json:"grayscale,omitempty"`
+	BiLevelThreshold   *float64 `json:"bilevel_threshold,omitempty"`
+	LumBright          float64  `json:"lum_bright,omitempty"`
+	LumContrast        float64  `json:"lum_contrast,omitempty"`
+	ClrChangeFrom      string   `json:"clr_change_from,omitempty"`
+	ClrChangeTo        string   `json:"clr_change_to,omitempty"`
+	ClrChangeToOpacity float64  `json:"clr_change_to_opacity,omitempty"`
+	DuotoneColor1      string   `json:"duotone_color1,omitempty"`
+	DuotoneColor2      string   `json:"duotone_color2,omitempty"`
+}
+
 // Fill describes background, shape, or table cell fill styling.
 type Fill struct {
-	Kind           string         `json:"kind"` // "none" | "solid" | "linear" | "radial" | "picture"
+	Kind           string         `json:"kind"` // "none" | "solid" | "linear" | "radial" | "picture" | "pattern"
 	Color          string         `json:"color,omitempty"`
 	PatternPreset  string         `json:"pattern_preset,omitempty"`
 	PatternBgColor string         `json:"pattern_bg_color,omitempty"`
 	Opacity        float64        `json:"opacity"`
 	AngleDeg       float64        `json:"angle_deg,omitempty"`
+	GradPath       string         `json:"grad_path,omitempty"`    // "" | "circle" | "rect" | "shape"
+	FillToRect     *[4]float64    `json:"fill_to_rect,omitempty"` // l, t, r, b (0..1)
+	TileRect       *[4]float64    `json:"tile_rect,omitempty"`    // l, t, r, b (-10..10)
+	GradFlip       string         `json:"grad_flip,omitempty"`    // "none" | "x" | "y" | "xy"
+	LinScaled      *bool          `json:"lin_scaled,omitempty"`
+	RotWithShape   *bool          `json:"rot_with_shape,omitempty"`
 	Stops          []GradientStop `json:"stops,omitempty"`
 	AssetPath      string         `json:"asset_path,omitempty"`
 	AssetURL       string         `json:"asset_url,omitempty"`
 	Tile           bool           `json:"tile,omitempty"`
+	TileSpec       *TileSpec      `json:"tile_spec,omitempty"`
+	StretchRect    *[4]float64    `json:"stretch_rect,omitempty"`
+	SrcRect        *[4]float64    `json:"src_rect,omitempty"`
+	BlipEffects    *BlipEffects   `json:"blip_effects,omitempty"`
 }
 
 // Stroke describes outline / border / connector stroke styling.
 type Stroke struct {
-	Color     string  `json:"color"`
-	Opacity   float64 `json:"opacity"`
-	WidthPt   float64 `json:"width_pt"`
-	Dash      string  `json:"dash,omitempty"`       // "solid" | "dash" | "dot" | "dashDot" | "lgDash"
-	HeadArrow string  `json:"head_arrow,omitempty"` // "" | "triangle" | "stealth" | "diamond" | "oval" | "open"
-	TailArrow string  `json:"tail_arrow,omitempty"`
+	Color        string    `json:"color"`
+	Opacity      float64   `json:"opacity"`
+	WidthPt      float64   `json:"width_pt"`
+	Dash         string    `json:"dash,omitempty"` // "solid" | "dash" | "dot" | "dashDot" | "lgDash"
+	Gradient     *Fill     `json:"gradient,omitempty"`
+	Compound     string    `json:"compound,omitempty"` // "" | "sng" | "dbl" | "thickThin" | "thinThick" | "tri"
+	Cap          string    `json:"cap,omitempty"`      // "" | "flat" | "rnd" | "sq"
+	Align        string    `json:"align,omitempty"`    // "" | "ctr" | "in"
+	CustomDash   []float64 `json:"custom_dash,omitempty"`
+	HeadArrow    string    `json:"head_arrow,omitempty"` // "" | "triangle" | "stealth" | "diamond" | "oval" | "open"
+	HeadArrowW   string    `json:"head_arrow_w,omitempty"`
+	HeadArrowLen string    `json:"head_arrow_len,omitempty"`
+	TailArrow    string    `json:"tail_arrow,omitempty"`
+	TailArrowW   string    `json:"tail_arrow_w,omitempty"`
+	TailArrowLen string    `json:"tail_arrow_len,omitempty"`
 }
 
-// Shadow describes outer drop shadow styling.
+// Shadow describes outer or inner shadow styling.
 type Shadow struct {
-	Color     string  `json:"color"`
-	Opacity   float64 `json:"opacity"`
-	BlurPt    float64 `json:"blur_pt"`
-	OffsetXPt float64 `json:"offset_x_pt"`
-	OffsetYPt float64 `json:"offset_y_pt"`
+	Color        string  `json:"color"`
+	Opacity      float64 `json:"opacity"`
+	BlurPt       float64 `json:"blur_pt"`
+	OffsetXPt    float64 `json:"offset_x_pt"`
+	OffsetYPt    float64 `json:"offset_y_pt"`
+	Sx           float64 `json:"sx,omitempty"`
+	Sy           float64 `json:"sy,omitempty"`
+	Kx           float64 `json:"kx,omitempty"`
+	Ky           float64 `json:"ky,omitempty"`
+	Align        string  `json:"align,omitempty"`
+	RotWithShape *bool   `json:"rot_with_shape,omitempty"`
+}
+
+// GlowEffect models DrawingML <a:glow>.
+type GlowEffect struct {
+	Color    string  `json:"color"`
+	Opacity  float64 `json:"opacity"`
+	RadiusPt float64 `json:"radius_pt"`
+}
+
+// SoftEdgeEffect models DrawingML <a:softEdge>.
+type SoftEdgeEffect struct {
+	RadiusPt float64 `json:"radius_pt"`
+}
+
+// ReflectionEffect models DrawingML <a:reflection>.
+type ReflectionEffect struct {
+	BlurPt     float64 `json:"blur_pt,omitempty"`
+	DistPt     float64 `json:"dist_pt,omitempty"`
+	DirDeg     float64 `json:"dir_deg,omitempty"`
+	StartAlpha float64 `json:"start_alpha,omitempty"`
+	EndAlpha   float64 `json:"end_alpha,omitempty"`
+	StartPos   float64 `json:"start_pos,omitempty"`
+	EndPos     float64 `json:"end_pos,omitempty"`
+	FadeDirDeg float64 `json:"fade_dir_deg,omitempty"`
+	Sy         float64 `json:"sy,omitempty"`
+}
+
+// PresetShadowEffect models DrawingML <a:prstShdw>.
+type PresetShadowEffect struct {
+	Preset  string  `json:"preset"`
+	Color   string  `json:"color"`
+	Opacity float64 `json:"opacity"`
+	DistPt  float64 `json:"dist_pt,omitempty"`
+	DirDeg  float64 `json:"dir_deg,omitempty"`
+}
+
+// FillOverlayEffect models DrawingML <a:fillOverlay>.
+type FillOverlayEffect struct {
+	Blend string `json:"blend"` // "over" | "mult" | "screen" | "darken" | "lighten"
+	Fill  *Fill  `json:"fill,omitempty"`
+}
+
+// EffectList captures DrawingML <a:effectLst> entries beyond plain outerShdw.
+type EffectList struct {
+	OuterShadow  *Shadow             `json:"outer_shadow,omitempty"`
+	InnerShadow  *Shadow             `json:"inner_shadow,omitempty"`
+	PresetShadow *PresetShadowEffect `json:"preset_shadow,omitempty"`
+	Glow         *GlowEffect         `json:"glow,omitempty"`
+	SoftEdge     *SoftEdgeEffect     `json:"soft_edge,omitempty"`
+	Reflection   *ReflectionEffect   `json:"reflection,omitempty"`
+	FillOverlay  *FillOverlayEffect  `json:"fill_overlay,omitempty"`
+}
+
+// Shape3D captures DrawingML <a:sp3d> extrusion, contour, and bevel properties.
+type Shape3D struct {
+	ExtrusionHPt   float64 `json:"extrusion_h_pt,omitempty"`
+	ContourWPt     float64 `json:"contour_w_pt,omitempty"`
+	PresetMaterial string  `json:"preset_material,omitempty"`
+	BevelTopType   string  `json:"bevel_top_type,omitempty"`
+	BevelTopW      float64 `json:"bevel_top_w,omitempty"`
+	BevelTopH      float64 `json:"bevel_top_h,omitempty"`
+	BevelBottomType string `json:"bevel_bottom_type,omitempty"`
+	BevelBottomW   float64 `json:"bevel_bottom_w,omitempty"`
+	BevelBottomH   float64 `json:"bevel_bottom_h,omitempty"`
+	ExtrusionColor string  `json:"extrusion_color,omitempty"`
+	ContourColor   string  `json:"contour_color,omitempty"`
+}
+
+// TabStop represents an explicit paragraph tab stop (<a:tab>).
+type TabStop struct {
+	PosPt float64 `json:"pos_pt"`
+	Align string  `json:"align,omitempty"` // "" | "l" | "ctr" | "r" | "dec"
 }
 
 // TextLevelProps holds resolved per-level paragraph & run defaults in lstStyle / txStyles.
 type TextLevelProps struct {
 	Align           string
-	BulletType      string // "none" | "char" | "auto"
+	BulletType      string // "none" | "char" | "auto" | "picture"
 	BulletChar      string
 	BulletFont      string
+	BulletAssetPath string
 	AutoNumType     string
 	AutoNumStart    int
 	BulletColor     string
 	MarginLeftPt    *float64
+	MarginRightPt   *float64
 	IndentPt        *float64
+	DefaultTabPt    *float64
 	SpaceBeforePt   *float64
 	SpaceAfterPt    *float64
 	LineSpacingMult *float64
+	RTL             *bool
+	Tabs            []TabStop
+	hasTabs         bool
 	FontFamily      string
+	FontEA          string
+	FontCS          string
+	FontSym         string
 	FontSizePt      *float64
 	Bold            *bool
 	Italic          *bool
@@ -178,6 +309,7 @@ type TextLevelProps struct {
 	Strike          *bool
 	Caps            string
 	Color           string
+	Hyperlink       string
 	subLevels       [9]*TextLevelProps
 }
 
@@ -199,12 +331,21 @@ type themeStopTemplate struct {
 }
 
 type themeFillTemplate struct {
-	kind      string
-	angleDeg  float64
-	color     *themeColorSpec
-	stops     []themeStopTemplate
-	assetPath string
-	tile      bool
+	kind         string
+	angleDeg     float64
+	gradPath     string
+	fillToRect   *[4]float64
+	tileRect     *[4]float64
+	gradFlip     string
+	linScaled    *bool
+	rotWithShape *bool
+	color        *themeColorSpec
+	bgColor      *themeColorSpec
+	prstPattern  string
+	stops        []themeStopTemplate
+	assetPath    string
+	tile         bool
+	tileSpec     *TileSpec
 }
 
 type themeLineTemplate struct {
@@ -214,19 +355,25 @@ type themeLineTemplate struct {
 
 // Theme captures resolved PresentationML/ODF/PPT theme scheme & typography.
 type Theme struct {
-	Name            string              `json:"name,omitempty"`
-	Colors          map[string]string   `json:"colors,omitempty"`    // "dk1","lt1","dk2","lt2","accent1".."accent6","hlink","folHlink"
-	ColorMap        map[string]string   `json:"color_map,omitempty"` // "bg1"->"lt1","tx1"->"dk1",...
-	MajorFont       string              `json:"major_font,omitempty"`
-	MinorFont       string              `json:"minor_font,omitempty"`
-	fillTemplates   []themeFillTemplate `json:"-"`
-	lineTemplates   []themeLineTemplate `json:"-"`
-	bgFillTemplates []themeFillTemplate `json:"-"`
-	effectTemplates []*Shadow           `json:"-"`
-	DefaultText     *TextListStyle      `json:"-"`
-	TitleStyle      *TextListStyle      `json:"-"`
-	BodyStyle       *TextListStyle      `json:"-"`
-	OtherStyle      *TextListStyle      `json:"-"`
+	Name             string              `json:"name,omitempty"`
+	Colors           map[string]string   `json:"colors,omitempty"`    // "dk1","lt1","dk2","lt2","accent1".."accent6","hlink","folHlink"
+	ColorMap         map[string]string   `json:"color_map,omitempty"` // "bg1"->"lt1","tx1"->"dk1",...
+	MajorFont        string              `json:"major_font,omitempty"`
+	MajorFontEA      string              `json:"major_font_ea,omitempty"`
+	MajorFontCS      string              `json:"major_font_cs,omitempty"`
+	MinorFont        string              `json:"minor_font,omitempty"`
+	MinorFontEA      string              `json:"minor_font_ea,omitempty"`
+	MinorFontCS      string              `json:"minor_font_cs,omitempty"`
+	MajorScriptFonts map[string]string   `json:"major_script_fonts,omitempty"`
+	MinorScriptFonts map[string]string   `json:"minor_script_fonts,omitempty"`
+	fillTemplates    []themeFillTemplate `json:"-"`
+	lineTemplates    []themeLineTemplate `json:"-"`
+	bgFillTemplates  []themeFillTemplate `json:"-"`
+	effectTemplates  []*Shadow           `json:"-"`
+	DefaultText      *TextListStyle      `json:"-"`
+	TitleStyle       *TextListStyle      `json:"-"`
+	BodyStyle        *TextListStyle      `json:"-"`
+	OtherStyle       *TextListStyle      `json:"-"`
 }
 
 // TextRun represents an inline styled run or explicit line break within a paragraph.
@@ -234,6 +381,9 @@ type TextRun struct {
 	Text       string  `json:"text"`
 	Break      bool    `json:"break,omitempty"`
 	FontFamily string  `json:"font_family,omitempty"`
+	FontEA     string  `json:"font_ea,omitempty"`
+	FontCS     string  `json:"font_cs,omitempty"`
+	FontSym    string  `json:"font_sym,omitempty"`
 	FontSizePt float64 `json:"font_size_pt,omitempty"`
 	Bold       bool    `json:"bold,omitempty"`
 	Italic     bool    `json:"italic,omitempty"`
@@ -244,22 +394,31 @@ type TextRun struct {
 	Highlight  string  `json:"highlight,omitempty"`
 	VertAlign  string  `json:"vert_align,omitempty"` // "" | "superscript" | "subscript"
 	Hyperlink  string  `json:"hyperlink,omitempty"`
+	FieldType  string  `json:"field_type,omitempty"`
+	OMML       string  `json:"omml,omitempty"`
 }
 
 // TextParagraph represents a single paragraph in a shape, cell, or speaker note.
 type TextParagraph struct {
 	Align           string    `json:"align,omitempty"` // "left" | "center" | "right" | "justify"
 	Level           int       `json:"level,omitempty"`
-	BulletType      string    `json:"bullet_type,omitempty"` // "none" | "char" | "auto"
+	BulletType      string    `json:"bullet_type,omitempty"` // "none" | "char" | "auto" | "picture"
 	BulletChar      string    `json:"bullet_char,omitempty"`
+	BulletFont      string    `json:"bullet_font,omitempty"`
+	BulletAssetPath string    `json:"bullet_asset_path,omitempty"`
+	BulletAssetURL  string    `json:"bullet_asset_url,omitempty"`
 	AutoNumType     string    `json:"auto_num_type,omitempty"`
 	AutoNumStart    int       `json:"auto_num_start,omitempty"`
 	BulletColor     string    `json:"bullet_color,omitempty"`
 	MarginLeftPt    float64   `json:"margin_left_pt,omitempty"`
+	MarginRightPt   float64   `json:"margin_right_pt,omitempty"`
 	IndentPt        float64   `json:"indent_pt,omitempty"`
+	DefaultTabPt    float64   `json:"default_tab_pt,omitempty"`
 	SpaceBeforePt   float64   `json:"space_before_pt,omitempty"`
 	SpaceAfterPt    float64   `json:"space_after_pt,omitempty"`
 	LineSpacingMult float64   `json:"line_spacing_mult,omitempty"`
+	RTL             bool      `json:"rtl,omitempty"`
+	Tabs            []TabStop `json:"tabs,omitempty"`
 	Runs            []TextRun `json:"runs"`
 }
 
@@ -271,8 +430,15 @@ type TextBody struct {
 	MarginTopPt    float64         `json:"margin_top_pt,omitempty"`
 	MarginBottomPt float64         `json:"margin_bottom_pt,omitempty"`
 	VertAlign      string          `json:"vert_align,omitempty"` // "top" | "middle" | "bottom"
+	VertDir        string          `json:"vert_dir,omitempty"`   // "" | "horz" | "vert" | "vert270" | "wordArtVert" | "eaVert" | "mongolianVert" | "wordArtVertRtl"
+	TextRotDeg     float64         `json:"text_rot_deg,omitempty"`
+	NumCol         int             `json:"num_col,omitempty"`
+	ColSpacingPt   float64         `json:"col_spacing_pt,omitempty"`
+	RTLCol         bool            `json:"rtl_col,omitempty"`
 	Wrap           bool            `json:"wrap"`
 	FontScale      float64         `json:"font_scale,omitempty"`
+	LnSpcReduction float64         `json:"ln_spc_reduction,omitempty"`
+	AutoFit        string          `json:"auto_fit,omitempty"` // "" | "none" | "norm" | "shape"
 	NormAutofit    bool            `json:"norm_autofit,omitempty"`
 }
 
@@ -319,6 +485,7 @@ type ChartPattern struct {
 // ChartSeries stores a single data series inside a Chart.
 type ChartSeries struct {
 	Name          string         `json:"name,omitempty"`
+	SeriesType    string         `json:"series_type,omitempty"` // combo override e.g. "line" inside a "col" chart
 	Color         string         `json:"color,omitempty"`
 	PointColors   []string       `json:"point_colors,omitempty"`
 	PointPatterns []ChartPattern `json:"point_patterns,omitempty"`
@@ -328,14 +495,20 @@ type ChartSeries struct {
 
 // Chart represents an extracted native presentation chart.
 type Chart struct {
-	ChartType       string        `json:"chart_type"` // "col" | "bar" | "line" | "pie" | "doughnut" | "area" | "scatter" | "radar"
-	Grouping        string        `json:"grouping,omitempty"`
-	Title           string        `json:"title,omitempty"`
-	Categories      []string      `json:"categories,omitempty"`
-	Series          []ChartSeries `json:"series"`
-	ShowLegend      bool          `json:"show_legend,omitempty"`
-	HoleSizePct     int           `json:"hole_size_pct,omitempty"`
-	FirstSliceAngle int           `json:"first_slice_angle,omitempty"`
+	ChartType          string        `json:"chart_type"` // "col" | "bar" | "line" | "pie" | "doughnut" | "area" | "scatter" | "radar" | "waterfall" | "funnel" | "treemap" | "sunburst" | "histogram" | "pareto" | "boxWhisker" | "regionMap"
+	Grouping           string        `json:"grouping,omitempty"`
+	Title              string        `json:"title,omitempty"`
+	Categories         []string      `json:"categories,omitempty"`
+	CategoryLevels     [][]string    `json:"category_levels,omitempty"`
+	Series             []ChartSeries `json:"series"`
+	ShowLegend         bool          `json:"show_legend,omitempty"`
+	VaryColors         bool          `json:"vary_colors,omitempty"`
+	HoleSizePct        int           `json:"hole_size_pct,omitempty"`
+	FirstSliceAngle    int           `json:"first_slice_angle,omitempty"`
+	BinCount           int           `json:"bin_count,omitempty"`
+	BinSize            float64       `json:"bin_size,omitempty"`
+	Subtotals          []int         `json:"subtotals,omitempty"`
+	InclusiveQuartiles bool          `json:"inclusive_quartiles,omitempty"`
 }
 
 // ElementKind classifies rendered slide elements.
@@ -364,14 +537,17 @@ type Element struct {
 	FlipV           bool        `json:"flip_v,omitempty"`
 	PlaceholderType string      `json:"placeholder_type,omitempty"`
 	PlaceholderIdx  int         `json:"placeholder_idx,omitempty"`
-	PresetGeom      string      `json:"preset_geom,omitempty"`
-	SVGPath         string      `json:"svg_path,omitempty"`
-	ViewBoxW        float64     `json:"view_box_w,omitempty"`
+	PresetGeom      string       `json:"preset_geom,omitempty"`
+	SVGPath         string       `json:"svg_path,omitempty"`
+	SVGSubPaths     []SVGSubPath `json:"svg_sub_paths,omitempty"`
+	ViewBoxW        float64      `json:"view_box_w,omitempty"`
 	ViewBoxH        float64     `json:"view_box_h,omitempty"`
-	Fill            *Fill       `json:"fill,omitempty"`
-	Stroke          *Stroke     `json:"stroke,omitempty"`
-	Shadow          *Shadow     `json:"shadow,omitempty"`
-	Opacity         float64     `json:"opacity,omitempty"`
+	Fill            *Fill        `json:"fill,omitempty"`
+	Stroke          *Stroke      `json:"stroke,omitempty"`
+	Shadow          *Shadow      `json:"shadow,omitempty"`
+	Effects         *EffectList  `json:"effects,omitempty"`
+	Shape3D         *Shape3D     `json:"shape_3d,omitempty"`
+	Opacity         float64      `json:"opacity,omitempty"`
 	Text            *TextBody   `json:"text,omitempty"`
 	AssetPath       string      `json:"asset_path,omitempty"`
 	AssetURL        string      `json:"asset_url,omitempty"`
@@ -391,14 +567,23 @@ type Transition struct {
 	DurationMs int    `json:"duration_ms,omitempty"`
 }
 
+// SVGSubPath stores per-path fill mode and stroke flag for DrawingML a:custGeom shapes.
+type SVGSubPath struct {
+	Path     string `json:"path"`
+	FillMode string `json:"fill_mode,omitempty"` // "norm" | "none" | "lighten" | "lightenLess" | "darken" | "darkenLess"
+	Stroke   bool   `json:"stroke"`
+}
+
 // Slide represents one resolved slide with background, layered shapes, and notes.
 type Slide struct {
-	Index           int             `json:"index"`
-	Number          int             `json:"number"`
-	Title           string          `json:"title,omitempty"`
-	Hidden          bool            `json:"hidden,omitempty"`
-	LayoutName      string          `json:"layout_name,omitempty"`
-	Background      *Fill           `json:"background,omitempty"`
+	Index            int             `json:"index"`
+	Number           int             `json:"number"`
+	Title            string          `json:"title,omitempty"`
+	Hidden           bool            `json:"hidden,omitempty"`
+	LayoutName       string          `json:"layout_name,omitempty"`
+	LayoutType       string          `json:"layout_type,omitempty"`
+	ShowMasterPhAnim *bool           `json:"show_master_ph_anim,omitempty"`
+	Background       *Fill           `json:"background,omitempty"`
 	Elements        []Element       `json:"elements"`
 	Notes           string          `json:"notes,omitempty"`
 	NotesParagraphs []TextParagraph `json:"notes_paragraphs,omitempty"`
@@ -498,6 +683,14 @@ func MediaTypeForExt(path string) string {
 		return "image/bmp"
 	case ".tif", ".tiff":
 		return "image/tiff"
+	case ".emf", ".emz":
+		return "image/x-emf"
+	case ".wmf", ".wmz":
+		return "image/x-wmf"
+	case ".pict", ".pct":
+		return "image/x-pict"
+	case ".svm":
+		return "image/x-svm"
 	case ".mp3":
 		return "audio/mpeg"
 	case ".m4a":

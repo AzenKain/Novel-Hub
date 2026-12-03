@@ -29,11 +29,13 @@ type ResolvedChar struct {
 	Bold         bool
 	DirectBold   bool
 	Italic       bool
-	Underline    bool
-	Strike       bool
+	Underline      bool
+	UnderlineStyle string
+	Strike         bool
 	Caps         bool
 	SmallCaps    bool
 	Hidden       bool
+	RTL          bool
 	ColorHex     string
 	HighlightHex string
 	VertAlign    string // "", "superscript", "subscript"
@@ -148,6 +150,15 @@ func mergeParaProps(base ParaProps, over ParaProps) ParaProps {
 	if over.FirstLinePt != nil {
 		out.FirstLinePt = floatPtr(*over.FirstLinePt)
 	}
+	if over.IndentLeftChars != nil {
+		out.IndentLeftChars = floatPtr(*over.IndentLeftChars)
+	}
+	if over.IndentRightChars != nil {
+		out.IndentRightChars = floatPtr(*over.IndentRightChars)
+	}
+	if over.FirstLineChars != nil {
+		out.FirstLineChars = floatPtr(*over.FirstLineChars)
+	}
 	if over.SpaceBeforePt != nil {
 		out.SpaceBeforePt = floatPtr(*over.SpaceBeforePt)
 	}
@@ -166,8 +177,23 @@ func mergeParaProps(base ParaProps, over ParaProps) ParaProps {
 	if over.HasLeftBorder {
 		out.HasLeftBorder = true
 	}
+	if over.Borders != nil {
+		out.Borders = mergeBorderBoxes(out.Borders, over.Borders)
+	}
+	if len(over.Tabs) > 0 {
+		out.Tabs = over.Tabs
+	}
+	out.KeepLines = out.KeepLines.Apply(over.KeepLines)
 	out.KeepNext = out.KeepNext.Apply(over.KeepNext)
 	out.PageBreakBefore = out.PageBreakBefore.Apply(over.PageBreakBefore)
+	out.Bidi = out.Bidi.Apply(over.Bidi)
+	out.MarkHidden = out.MarkHidden.Apply(over.MarkHidden)
+	if over.DropCap != "" {
+		out.DropCap = over.DropCap
+	}
+	if over.DropCapLines > 0 {
+		out.DropCapLines = over.DropCapLines
+	}
 	if over.NumID != nil {
 		out.NumID = intPtr(*over.NumID)
 	}
@@ -197,6 +223,7 @@ func mergeCharProps(base CharProps, over CharProps) CharProps {
 	out.Caps = out.Caps.Apply(over.Caps)
 	out.SmallCaps = out.SmallCaps.Apply(over.SmallCaps)
 	out.Hidden = out.Hidden.Apply(over.Hidden)
+	out.RTL = out.RTL.Apply(over.RTL)
 	if over.Underline != "" {
 		out.Underline = over.Underline
 	}
@@ -238,6 +265,38 @@ func ResolveParagraph(doc *Document, p *Paragraph) ResolvedParagraph {
 	}
 
 	effPara := mergeParaProps(stylePara, p.Props)
+
+	// Non-zero OOXML *Chars indents override twips indents, scaled by resolved style font size.
+	charSizePt := EffectiveBodyFontSize(doc)
+	if charSizePt <= 0 {
+		charSizePt = 12.0
+	}
+	if styleChar.FontSizePt != nil && *styleChar.FontSizePt > 0 {
+		charSizePt = *styleChar.FontSizePt
+	}
+	if charSizePt < 1.0 {
+		charSizePt = 1.0
+	} else if charSizePt > 1638.0 {
+		charSizePt = 1638.0
+	}
+	clampInd := func(pt float64) float64 {
+		if pt < -1584.0 {
+			return -1584.0
+		}
+		if pt > 1584.0 {
+			return 1584.0
+		}
+		return pt
+	}
+	if effPara.IndentLeftChars != nil && *effPara.IndentLeftChars != 0 {
+		effPara.IndentLeftPt = floatPtr(clampInd(*effPara.IndentLeftChars * charSizePt))
+	}
+	if effPara.IndentRightChars != nil && *effPara.IndentRightChars != 0 {
+		effPara.IndentRightPt = floatPtr(clampInd(*effPara.IndentRightChars * charSizePt))
+	}
+	if effPara.FirstLineChars != nil && *effPara.FirstLineChars != 0 {
+		effPara.FirstLinePt = floatPtr(clampInd(*effPara.FirstLineChars * charSizePt))
+	}
 
 	res := ResolvedParagraph{
 		Para:     effPara,
@@ -300,6 +359,39 @@ func rgbHex(r, g, b byte) string {
 	buf[4] = digits[b>>4]
 	buf[5] = digits[b&0x0F]
 	return string(buf[:])
+}
+
+func mergeBorderBoxes(base, over *BorderBox) *BorderBox {
+	if over == nil {
+		return base
+	}
+	if base == nil {
+		cp := *over
+		return &cp
+	}
+	cp := *base
+	if over.Top != nil {
+		cp.Top = over.Top
+	}
+	if over.Left != nil {
+		cp.Left = over.Left
+	}
+	if over.Bottom != nil {
+		cp.Bottom = over.Bottom
+	}
+	if over.Right != nil {
+		cp.Right = over.Right
+	}
+	if over.InsideH != nil {
+		cp.InsideH = over.InsideH
+	}
+	if over.InsideV != nil {
+		cp.InsideV = over.InsideV
+	}
+	if over.Between != nil {
+		cp.Between = over.Between
+	}
+	return &cp
 }
 
 type resolvedStylePair struct {
@@ -468,11 +560,13 @@ func finalizeResolvedChar(eff CharProps, r *Run, bodySize float64) ResolvedChar 
 		Bold:         eff.Bold.IsTrue(),
 		DirectBold:   r != nil && r.Props.Bold.IsTrue(),
 		Italic:       eff.Italic.IsTrue(),
-		Underline:    eff.Underline != "" && eff.Underline != "none",
-		Strike:       eff.Strike.IsTrue(),
+		Underline:      eff.Underline != "" && eff.Underline != "none",
+		UnderlineStyle: eff.Underline,
+		Strike:         eff.Strike.IsTrue(),
 		Caps:         eff.Caps.IsTrue(),
 		SmallCaps:    eff.SmallCaps.IsTrue(),
 		Hidden:       eff.Hidden.IsTrue(),
+		RTL:          eff.RTL.IsTrue(),
 		ColorHex:     color,
 		HighlightHex: highlight,
 		VertAlign:    va,

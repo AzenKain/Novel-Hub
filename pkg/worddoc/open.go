@@ -20,6 +20,12 @@ func Open(filePath string) (*Document, error) {
 
 // ParseBytes auto-detects and parses raw bytes of any supported Word document format.
 func ParseBytes(data []byte, formatHint string) (*Document, error) {
+	return ParseBytesWithPassword(data, formatHint, "")
+}
+
+// ParseBytesWithPassword parses raw bytes of any supported Word document format,
+// using password when decrypting password-protected binary MS-DOC files.
+func ParseBytesWithPassword(data []byte, formatHint string, password string) (*Document, error) {
 	if int64(len(data)) > MaxFileBytes {
 		return nil, fmt.Errorf("document size %d exceeds maximum (%d bytes)", len(data), MaxFileBytes)
 	}
@@ -34,10 +40,11 @@ func ParseBytes(data []byte, formatHint string) (*Document, error) {
 		if err != nil {
 			return nil, err
 		}
-		return ParseDOCStreams(streams)
+		return ParseDOCStreamsWithPassword(streams, password)
 	}
 
-	trimmed := bytes.TrimSpace(data)
+	noBOM := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	trimmed := bytes.TrimSpace(noBOM)
 	// RTF: {\rtf
 	if bytes.HasPrefix(trimmed, []byte(`{\rtf`)) {
 		return ParseRTFBytes(data)
@@ -64,10 +71,10 @@ func ParseBytes(data []byte, formatHint string) (*Document, error) {
 	if bytes.HasPrefix(trimmed, []byte("<")) {
 		head := string(trimmed[:minInt(len(trimmed), 2048)])
 		if strings.Contains(head, "urn:oasis:names:tc:opendocument") || strings.Contains(head, "office:document") {
-			return ParseODTBytes(data)
+			return ParseODTBytes(noBOM)
 		}
 		if strings.Contains(head, "xmlPackage") || strings.Contains(head, "wordDocument") {
-			return ParseDOCXBytes(data)
+			return ParseDOCXBytes(noBOM)
 		}
 	}
 
@@ -84,7 +91,7 @@ func ParseBytes(data []byte, formatHint string) (*Document, error) {
 		if err != nil {
 			return nil, err
 		}
-		return ParseDOCStreams(streams)
+		return ParseDOCStreamsWithPassword(streams, password)
 	}
 
 	return nil, fmt.Errorf("unrecognized Word document format (hint=%q)", formatHint)

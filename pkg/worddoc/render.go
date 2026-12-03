@@ -11,9 +11,11 @@ import (
 
 // RenderOptions controls HTML and section rendering behavior.
 type RenderOptions struct {
-	ImagePrefix      string // e.g. "" for relative "media/image1.png", or "images/" etc.
-	StripImageDir    string // optional prefix trimmed from ImagePath before prepending ImagePrefix
-	IncludeFootnotes bool
+	ImagePrefix           string // e.g. "" for relative "media/image1.png", or "images/" etc.
+	StripImageDir         string // optional prefix trimmed from ImagePath before prepending ImagePrefix
+	IncludeFootnotes      bool
+	IncludeComments       bool
+	IncludeHeadersFooters bool
 }
 
 // Section represents a semantic chapter/section of a Document.
@@ -177,12 +179,15 @@ func hasVisibleContent(slice []resolvedBlock) bool {
 		if rb.block.Kind == BlockTable && rb.block.Table != nil && len(rb.block.Table.Rows) > 0 {
 			return true
 		}
+		if rb.block.Kind == BlockTextBox && rb.block.TextBox != nil && len(rb.block.TextBox.Blocks) > 0 {
+			return true
+		}
 		if rb.block.Kind == BlockParagraph && rb.block.Paragraph != nil {
 			if strings.TrimSpace(paragraphPlainText(rb.block.Paragraph)) != "" {
 				return true
 			}
 			for _, r := range rb.block.Paragraph.Runs {
-				if r.ImagePath != "" {
+				if r.ImagePath != "" || r.TextBoxID != "" {
 					return true
 				}
 			}
@@ -234,15 +239,22 @@ func (d *Document) PlainText() string {
 
 func renderResolvedBlocksText(doc *Document, blocks []resolvedBlock) string {
 	var out strings.Builder
+	seenTB := make(map[string]bool)
 	for _, rb := range blocks {
 		if rb.block.Kind == BlockParagraph && rb.block.Paragraph != nil {
 			p := rb.block.Paragraph
-			txt := paragraphTextWithMarker(p, rb.para)
+			txt := paragraphTextWithDoc(doc, p, rb.para, seenTB)
 			if txt == "" {
 				continue
 			}
 			out.WriteString(txt)
 			out.WriteString("\n\n")
+		} else if rb.block.Kind == BlockTextBox && rb.block.TextBox != nil {
+			tbTxt := docBlocksPlainText(doc, rb.block.TextBox.Blocks, seenTB)
+			if tbTxt != "" {
+				out.WriteString(tbTxt)
+				out.WriteString("\n\n")
+			}
 		} else if rb.block.Kind == BlockTable && rb.block.Table != nil {
 			for _, row := range rb.block.Table.Rows {
 				var rowCells []string
@@ -259,6 +271,63 @@ func renderResolvedBlocksText(doc *Document, blocks []resolvedBlock) string {
 				}
 			}
 			out.WriteByte('\n')
+		}
+	}
+	return strings.TrimSpace(out.String())
+}
+
+func docBlocksPlainText(doc *Document, blks []Block, seenTB map[string]bool) string {
+	if len(blks) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	for _, b := range blks {
+		switch b.Kind {
+		case BlockParagraph:
+			if b.Paragraph != nil {
+				rp := ResolveParagraph(doc, b.Paragraph)
+				t := strings.TrimSpace(paragraphTextWithDoc(doc, b.Paragraph, rp, seenTB))
+				if t != "" {
+					if out.Len() > 0 {
+						out.WriteByte('\n')
+					}
+					out.WriteString(t)
+				}
+			}
+		case BlockTable:
+			if b.Table != nil {
+				for _, row := range b.Table.Rows {
+					var rowCells []string
+					for _, cell := range row.Cells {
+						if cell.VMerge == "continue" {
+							continue
+						}
+						rowCells = append(rowCells, strings.TrimSpace(cellPlainText(doc, &cell)))
+					}
+					line := strings.Join(rowCells, "\t")
+					if strings.TrimSpace(line) != "" {
+						if out.Len() > 0 {
+							out.WriteByte('\n')
+						}
+						out.WriteString(line)
+					}
+				}
+			}
+		case BlockTextBox:
+			if b.TextBox != nil {
+				if b.TextBox.ID != "" && seenTB[b.TextBox.ID] {
+					continue
+				}
+				if b.TextBox.ID != "" {
+					seenTB[b.TextBox.ID] = true
+				}
+				if t := docBlocksPlainText(doc, b.TextBox.Blocks, seenTB); t != "" {
+					if out.Len() > 0 {
+						out.WriteByte('\n')
+					}
+					out.WriteString(t)
+				}
+			}
 		}
 	}
 	return strings.TrimSpace(out.String())
@@ -294,8 +363,11 @@ type renderContext struct {
 	tracker      *listTracker
 	footnoteRefs []string
 	endnoteRefs  []string
+	commentRefs  []string
 	seenFN       map[string]bool
 	seenEN       map[string]bool
+	seenCM       map[string]bool
+	seenTB       map[string]bool
 	seenIDs      map[string]bool
 }
 
@@ -310,15 +382,26 @@ func renderResolvedBlocksHTML(doc *Document, blocks []resolvedBlock, opts Render
 		tracker:    newListTracker(doc),
 		seenFN:     make(map[string]bool),
 		seenEN:     make(map[string]bool),
+		seenCM:     make(map[string]bool),
+		seenTB:     make(map[string]bool),
 		seenIDs:    make(map[string]bool),
 	}
 
 	var out strings.Builder
 	out.WriteString(`<article class="worddoc-content">`)
+	if opts.IncludeHeadersFooters && doc != nil {
+		rc.writeHeaderFooterBands(&out, doc.Headers, "header")
+	}
 	rc.writeResolvedBlocks(&out, blocks, false)
 
 	if opts.IncludeFootnotes && doc != nil {
 		rc.writeNotesSection(&out)
+	}
+	if opts.IncludeComments && doc != nil {
+		rc.writeCommentsSection(&out)
+	}
+	if opts.IncludeHeadersFooters && doc != nil {
+		rc.writeHeaderFooterBands(&out, doc.Footers, "footer")
 	}
 	out.WriteString(`</article>`)
 	return out.String()
@@ -347,6 +430,20 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 		if rb.block.Kind == BlockTable && rb.block.Table != nil {
 			closeAllLists()
 			rc.writeTable(out, rb.block.Table)
+			continue
+		}
+		if rb.block.Kind == BlockTextBox && rb.block.TextBox != nil {
+			closeAllLists()
+			tb := rb.block.TextBox
+			if tb.ID != "" {
+				if rc.seenTB[tb.ID] {
+					continue
+				}
+				rc.seenTB[tb.ID] = true
+			}
+			out.WriteString(`<aside class="worddoc-textbox">`)
+			rc.writeResolvedBlocks(out, rc.resolveSlice(tb.Blocks, CharProps{}), true)
+			out.WriteString(`</aside>`)
 			continue
 		}
 		if rb.block.Kind != BlockParagraph || rb.block.Paragraph == nil {
@@ -440,6 +537,9 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 			continue
 		}
 
+		if rp.Para.MarkHidden.IsTrue() && strings.TrimSpace(innerHTML) == "" {
+			continue
+		}
 		if strings.TrimSpace(innerHTML) == "" && rp.Para.ShadingHex == "" {
 			continue
 		}
@@ -468,14 +568,21 @@ func (rc *renderContext) writeResolvedBlocks(out *strings.Builder, blocks []reso
 
 		tag := "p"
 		classAttr := ""
+		onlyLeftBorder := rp.Para.HasLeftBorder && (rp.Para.Borders == nil || (rp.Para.Borders.Top == nil && rp.Para.Borders.Right == nil && rp.Para.Borders.Bottom == nil))
 		switch {
-		case rp.Para.HeadingRole == "quote" || rp.Para.HasLeftBorder:
+		case rp.Para.HeadingRole == "quote" || onlyLeftBorder:
 			tag = "blockquote"
 			classAttr = "worddoc-blockquote"
 		case rp.Para.HeadingRole == "subtitle":
 			classAttr = "worddoc-subtitle"
 		case rp.Para.HeadingRole == "toc" || p.InTOC:
 			classAttr = "worddoc-toc"
+		}
+		if rp.Para.DropCap == "drop" || rp.Para.DropCap == "margin" {
+			if classAttr != "" {
+				classAttr += " "
+			}
+			classAttr += "worddoc-dropcap"
 		}
 
 		out.WriteByte('<')
@@ -528,6 +635,9 @@ func listTagAttrs(doc *Document, numID int, lvlIdx int, listFormat string) (tag 
 }
 
 func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagraph, isListItem bool, inTableCell bool, customListMarker bool) {
+	if rp.Para.Bidi.IsTrue() {
+		out.WriteString(` dir="rtl"`)
+	}
 	if alignStr := rp.Para.Align.String(); alignStr != "" && alignStr != "left" {
 		out.WriteString(` align="`)
 		out.WriteString(alignStr)
@@ -623,6 +733,17 @@ func (rc *renderContext) writeParaAttrs(out *strings.Builder, rp ResolvedParagra
 	} else if rp.Para.LineSpacingMult != nil && *rp.Para.LineSpacingMult > 0 && math.Abs(*rp.Para.LineSpacingMult-1.0) > 0.05 {
 		addFloatProp("line-height: ", clampFloat(*rp.Para.LineSpacingMult, 0.8, 3.0), 2, "")
 	}
+	if rp.Para.Borders != nil && !(rp.Para.HasLeftBorder && rp.Para.Borders.Top == nil && rp.Para.Borders.Right == nil && rp.Para.Borders.Bottom == nil) {
+		writeBorderSideCSS := func(prop string, b *Border) {
+			if cssVal := formatBorderCSS(b); cssVal != "" {
+				addProp(prop+": ", cssVal)
+			}
+		}
+		writeBorderSideCSS("border-top", rp.Para.Borders.Top)
+		writeBorderSideCSS("border-left", rp.Para.Borders.Left)
+		writeBorderSideCSS("border-bottom", rp.Para.Borders.Bottom)
+		writeBorderSideCSS("border-right", rp.Para.Borders.Right)
+	}
 
 	if css.Len() > 0 {
 		out.WriteString(` style="`)
@@ -667,6 +788,10 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 			continue
 		}
 		if r.ImagePath != "" {
+			mt := MediaTypeForExt(r.ImagePath)
+			if mt == "image/emf" || mt == "image/wmf" || mt == "image/x-pict" {
+				continue
+			}
 			src := rc.formatImageSrc(r.ImagePath)
 			if src != "" {
 				out.WriteString(`<img src="`)
@@ -675,7 +800,37 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 					out.WriteString(`" alt="`)
 					out.WriteString(html.EscapeString(r.ImageAlt))
 				}
+				if r.ImageClip != "" {
+					out.WriteString(`" style="clip-path: `)
+					out.WriteString(html.EscapeString(r.ImageClip))
+				}
 				out.WriteString(`" />`)
+			}
+			continue
+		}
+		if r.TextBoxID != "" && rc.doc != nil {
+			if !rc.seenTB[r.TextBoxID] {
+				if tbBlks := rc.doc.TextBoxes[r.TextBoxID]; len(tbBlks) > 0 {
+					rc.seenTB[r.TextBoxID] = true
+					out.WriteString(`<aside class="worddoc-textbox">`)
+					rc.writeResolvedBlocks(&out, rc.resolveSlice(tbBlks, r.Props), true)
+					out.WriteString(`</aside>`)
+				}
+			}
+			continue
+		}
+		if r.CommentID != "" {
+			if !rc.seenCM[r.CommentID] {
+				rc.seenCM[r.CommentID] = true
+				rc.commentRefs = append(rc.commentRefs, r.CommentID)
+			}
+			if rc.opts.IncludeComments {
+				escID := html.EscapeString(r.CommentID)
+				out.WriteString(`<a class="worddoc-cm-ref" href="#cm-`)
+				out.WriteString(escID)
+				out.WriteString(`"><sup>[c`)
+				out.WriteString(escID)
+				out.WriteString(`]</sup></a>`)
 			}
 			continue
 		}
@@ -730,6 +885,11 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 		if rp.HeadingLevel > 0 && rp.BaseChar.Bold.IsTrue() && !res.Bold {
 			writeCSSProp("font-weight: ", "normal")
 		}
+		if res.Underline {
+			if ulCSS := cssUnderlineStyle(res.UnderlineStyle); ulCSS != "" {
+				writeCSSProp("text-decoration: underline ", ulCSS)
+			}
+		}
 
 		hasHref := false
 		if r.Hyperlink != "" {
@@ -766,15 +926,30 @@ func (rc *renderContext) renderRunsHTML(p *Paragraph, rp ResolvedParagraph) stri
 		case "subscript":
 			out.WriteString("<sub>")
 		}
-		if cssBuf.Len() > 0 {
-			out.WriteString(`<span style="`)
-			out.WriteString(cssBuf.String())
-			out.WriteString(`">`)
+		if res.RTL || cssBuf.Len() > 0 {
+			out.WriteString(`<span`)
+			if res.RTL {
+				out.WriteString(` dir="rtl"`)
+			}
+			if cssBuf.Len() > 0 {
+				out.WriteString(` style="`)
+				out.WriteString(cssBuf.String())
+				out.WriteString(`"`)
+			}
+			out.WriteByte('>')
 		}
 
-		out.WriteString(html.EscapeString(r.Text))
+		if r.RubyText != "" {
+			out.WriteString("<ruby>")
+			out.WriteString(html.EscapeString(r.Text))
+			out.WriteString("<rt>")
+			out.WriteString(html.EscapeString(r.RubyText))
+			out.WriteString("</rt></ruby>")
+		} else {
+			out.WriteString(html.EscapeString(r.Text))
+		}
 
-		if cssBuf.Len() > 0 {
+		if res.RTL || cssBuf.Len() > 0 {
 			out.WriteString("</span>")
 		}
 		switch res.VertAlign {
@@ -857,6 +1032,66 @@ func (rc *renderContext) writeNotesSection(out *strings.Builder) {
 			rc.writeResolvedBlocks(out, rc.resolveSlice(blks, CharProps{}), true)
 			out.WriteString(`</li>`)
 		}
+	}
+	out.WriteString(`</ol></section>`)
+}
+
+func (rc *renderContext) writeHeaderFooterBands(out *strings.Builder, sets []HeaderFooterSet, tag string) {
+	for _, hf := range sets {
+		for _, slot := range [][]Block{hf.First, hf.Even, hf.Default} {
+			if len(slot) == 0 {
+				continue
+			}
+			out.WriteByte('<')
+			out.WriteString(tag)
+			out.WriteString(` class="worddoc-`)
+			out.WriteString(tag)
+			out.WriteString(`">`)
+			rc.writeResolvedBlocks(out, rc.resolveSlice(slot, CharProps{}), true)
+			out.WriteString("</")
+			out.WriteString(tag)
+			out.WriteByte('>')
+		}
+	}
+}
+
+func (rc *renderContext) writeCommentsSection(out *strings.Builder) {
+	if rc.doc == nil || len(rc.doc.Comments) == 0 {
+		return
+	}
+	ids := rc.commentRefs
+	if len(ids) == 0 {
+		ids = rc.doc.CommentOrder
+	}
+	if len(ids) == 0 {
+		return
+	}
+	out.WriteString(`<section class="worddoc-comments"><hr /><ol>`)
+	for _, id := range ids {
+		c := rc.doc.Comments[id]
+		if c == nil || len(c.Blocks) == 0 {
+			continue
+		}
+		escID := html.EscapeString(id)
+		out.WriteString(`<li id="cm-`)
+		out.WriteString(escID)
+		out.WriteString(`">`)
+		if c.Author != "" || c.Date != "" {
+			out.WriteString(`<div class="worddoc-cm-meta">`)
+			if c.Author != "" {
+				out.WriteString(`<strong>`)
+				out.WriteString(html.EscapeString(c.Author))
+				out.WriteString(`</strong>`)
+			}
+			if c.Date != "" {
+				out.WriteString(` <time>`)
+				out.WriteString(html.EscapeString(c.Date))
+				out.WriteString(`</time>`)
+			}
+			out.WriteString(`</div>`)
+		}
+		rc.writeResolvedBlocks(out, rc.resolveSlice(c.Blocks, CharProps{}), true)
+		out.WriteString(`</li>`)
 	}
 	out.WriteString(`</ol></section>`)
 }
@@ -955,9 +1190,38 @@ func cnfBit(cnf string, idx int) (val bool, set bool) {
 	return false, false
 }
 
-func resolveCellTableStyle(chain []*Style, tbl *Table, row TableRow, cell TableCell, rIdx, totalRows, colIdx, totalCols int) (shading, valign string, align Align, charP CharProps, paraP ParaProps) {
+func formatBorderCSS(b *Border) string {
+	if b == nil || b.Style == "" || b.Style == "none" {
+		return ""
+	}
+	w := b.WidthPt
+	if w <= 0 {
+		w = 0.75
+	}
+	cssStyle := "solid"
+	switch b.Style {
+	case "double":
+		cssStyle = "double"
+		if w < 1.5 {
+			w = 1.5
+		}
+	case "dotted":
+		cssStyle = "dotted"
+	case "dashed", "dotDash":
+		cssStyle = "dashed"
+	}
+	col := normalizeHexColor(b.ColorHex)
+	if col == "" || strings.EqualFold(col, "auto") {
+		col = "currentColor"
+	} else {
+		col = "#" + col
+	}
+	return fmt.Sprintf("%.2gpt %s %s", w, cssStyle, col)
+}
+
+func resolveCellTableStyle(chain []*Style, tbl *Table, row TableRow, cell TableCell, rIdx, totalRows, colIdx, totalCols int) (shading, valign string, align Align, charP CharProps, paraP ParaProps, borders *BorderBox) {
 	if len(chain) == 0 {
-		return tbl.ShadingHex, "", 0, CharProps{}, ParaProps{}
+		return tbl.ShadingHex, "", 0, CharProps{}, ParaProps{}, tbl.Borders
 	}
 	var baseChar CharProps
 	var basePara ParaProps
@@ -970,6 +1234,9 @@ func resolveCellTableStyle(chain []*Style, tbl *Table, row TableRow, cell TableC
 		if st.TableCellVAlign != "" {
 			valign = st.TableCellVAlign
 		}
+		if st.TableBorders != nil {
+			borders = mergeBorderBoxes(borders, st.TableBorders)
+		}
 		if st.Para.Align != 0 {
 			align = st.Para.Align
 		}
@@ -981,6 +1248,9 @@ func resolveCellTableStyle(chain []*Style, tbl *Table, row TableRow, cell TableC
 			if whole.CellVAlign != "" {
 				valign = whole.CellVAlign
 			}
+			if whole.CellBorders != nil {
+				borders = mergeBorderBoxes(borders, whole.CellBorders)
+			}
 			if whole.Align != 0 {
 				align = whole.Align
 			}
@@ -988,9 +1258,6 @@ func resolveCellTableStyle(chain []*Style, tbl *Table, row TableRow, cell TableC
 	}
 	if align != 0 && basePara.Align == AlignUnset {
 		basePara.Align = align
-	}
-	if tbl.ShadingHex != "" {
-		shading = tbl.ShadingHex
 	}
 
 	cnf := cell.CnfStyle
@@ -1020,11 +1287,15 @@ func resolveCellTableStyle(chain []*Style, tbl *Table, row TableRow, cell TableC
 		for _, st := range chain {
 			if p := st.TableStyleParts[partName]; p != nil {
 				baseChar = mergeCharProps(baseChar, p.Char)
+				basePara = mergeParaProps(basePara, p.Para)
 				if p.CellShading != "" {
 					shading = p.CellShading
 				}
 				if p.CellVAlign != "" {
 					valign = p.CellVAlign
+				}
+				if p.CellBorders != nil {
+					borders = mergeBorderBoxes(borders, p.CellBorders)
 				}
 				if p.Align != 0 {
 					align = p.Align
@@ -1069,7 +1340,14 @@ func resolveCellTableStyle(chain []*Style, tbl *Table, row TableRow, cell TableC
 	if isSE {
 		applyPart("seCell")
 	}
-	return shading, valign, align, baseChar, basePara
+	// Table direct formatting overrides table style parts, and cell direct formatting wins last.
+	if tbl.ShadingHex != "" {
+		shading = tbl.ShadingHex
+	}
+	if tbl.Borders != nil {
+		borders = mergeBorderBoxes(borders, tbl.Borders)
+	}
+	return shading, valign, align, baseChar, basePara, borders
 }
 
 func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
@@ -1095,7 +1373,38 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 		}
 	}
 
-	out.WriteString(`<div class="novelhub-table-wrapper"><table class="novelhub-table">`)
+	out.WriteString(`<div class="novelhub-table-wrapper"><table class="novelhub-table"`)
+	if tbl.WidthPct > 0 || tbl.WidthPt > 0 || tbl.Align == AlignCenter || tbl.Align == AlignRight || tbl.IndentPt > 0 || tbl.Borders != nil {
+		var tblCSS strings.Builder
+		tblCSS.WriteString("border-collapse: collapse")
+		if tbl.WidthPct > 0 {
+			fmt.Fprintf(&tblCSS, "; width: %.1f%%", clampFloat(tbl.WidthPct, 1, 100))
+		} else if tbl.WidthPt > 0 {
+			fmt.Fprintf(&tblCSS, "; width: %.1fpt", clampFloat(tbl.WidthPt, 12, 1600))
+		}
+		if tbl.Align == AlignCenter {
+			tblCSS.WriteString("; margin-left: auto; margin-right: auto")
+		} else if tbl.Align == AlignRight {
+			tblCSS.WriteString("; margin-left: auto")
+		} else if tbl.IndentPt > 0 {
+			fmt.Fprintf(&tblCSS, "; margin-left: %.1fpt", clampFloat(tbl.IndentPt, 0, 720))
+		}
+		out.WriteString(` style="`)
+		out.WriteString(tblCSS.String())
+		out.WriteString(`"`)
+	}
+	out.WriteString(`>`)
+	if len(tbl.ColWidthsPt) > 0 {
+		out.WriteString(`<colgroup>`)
+		for _, cw := range tbl.ColWidthsPt {
+			if cw > 0 {
+				fmt.Fprintf(out, `<col style="width: %.1fpt"/>`, clampFloat(cw, 4, 1584))
+			} else {
+				out.WriteString(`<col/>`)
+			}
+		}
+		out.WriteString(`</colgroup>`)
+	}
 	inHead := false
 	inBody := false
 
@@ -1116,7 +1425,27 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 			}
 		}
 
-		out.WriteString("<tr>")
+		out.WriteString("<tr")
+		if row.HeightPt > 0 || row.CantSplit {
+			var trCSS strings.Builder
+			if row.HeightPt > 0 {
+				prop := "min-height"
+				if row.HeightRule == "exact" {
+					prop = "height"
+				}
+				fmt.Fprintf(&trCSS, "%s: %.1fpt", prop, clampFloat(row.HeightPt, 4, 1584))
+			}
+			if row.CantSplit {
+				if trCSS.Len() > 0 {
+					trCSS.WriteString("; ")
+				}
+				trCSS.WriteString("break-inside: avoid")
+			}
+			out.WriteString(` style="`)
+			out.WriteString(trCSS.String())
+			out.WriteByte('"')
+		}
+		out.WriteByte('>')
 		colIdx := 0
 		for cIdx, cell := range row.Cells {
 			colSpan := cell.ColSpan
@@ -1148,7 +1477,7 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 				out.WriteByte('"')
 			}
 
-			stShading, stVAlign, stAlign, stChar, stPara := resolveCellTableStyle(styleChain, tbl, row, cell, rIdx, totalRows, colIdx, totalCols)
+			stShading, stVAlign, stAlign, stChar, stPara, stBorders := resolveCellTableStyle(styleChain, tbl, row, cell, rIdx, totalRows, colIdx, totalCols)
 			shdHex := cell.ShadingHex
 			if shdHex == "" {
 				shdHex = stShading
@@ -1163,23 +1492,81 @@ func (rc *renderContext) writeTable(out *strings.Builder, tbl *Table) {
 			}
 
 			var cellCSS strings.Builder
+			appendCSS := func(kv string) {
+				if kv == "" {
+					return
+				}
+				if cellCSS.Len() > 0 {
+					cellCSS.WriteString("; ")
+				}
+				cellCSS.WriteString(kv)
+			}
+			if cell.WidthPct > 0 {
+				appendCSS(fmt.Sprintf("width: %.1f%%", clampFloat(cell.WidthPct, 0.5, 100)))
+			} else if cell.WidthPt > 0 {
+				appendCSS(fmt.Sprintf("width: %.1fpt", clampFloat(cell.WidthPt, 4, 1584)))
+			}
 			if shd := normalizeHexColor(shdHex); shd != "" && !strings.EqualFold(shd, "auto") {
-				cellCSS.WriteString("background-color: #")
-				cellCSS.WriteString(shd)
+				appendCSS("background-color: #" + shd)
 			}
 			if va := renderVAlignCSS(vAlign); va != "" {
-				if cellCSS.Len() > 0 {
-					cellCSS.WriteString("; ")
-				}
-				cellCSS.WriteString("vertical-align: ")
-				cellCSS.WriteString(va)
+				appendCSS("vertical-align: " + va)
 			}
 			if a := cAlign.String(); a != "" {
-				if cellCSS.Len() > 0 {
-					cellCSS.WriteString("; ")
+				appendCSS("text-align: " + a)
+			}
+			effBorders := stBorders
+			if cell.Borders != nil {
+				effBorders = mergeBorderBoxes(effBorders, cell.Borders)
+			}
+			if effBorders != nil {
+				pickEdge := func(direct, inner, outer *Border, isEdge bool) *Border {
+					if direct != nil {
+						return direct
+					}
+					if isEdge {
+						return outer
+					}
+					if inner != nil {
+						return inner
+					}
+					return outer
 				}
-				cellCSS.WriteString("text-align: ")
-				cellCSS.WriteString(a)
+				rsEff := rowSpan
+				if rsEff < 1 {
+					rsEff = 1
+				}
+				topB := pickEdge(nil, effBorders.InsideH, effBorders.Top, rIdx == 0)
+				botB := pickEdge(nil, effBorders.InsideH, effBorders.Bottom, rIdx+(rsEff-1) >= totalRows-1)
+				leftB := pickEdge(nil, effBorders.InsideV, effBorders.Left, colIdx == 0)
+				rightB := pickEdge(nil, effBorders.InsideV, effBorders.Right, colIdx+colSpan >= totalCols)
+				if cell.Borders != nil {
+					if cell.Borders.Top != nil {
+						topB = cell.Borders.Top
+					}
+					if cell.Borders.Bottom != nil {
+						botB = cell.Borders.Bottom
+					}
+					if cell.Borders.Left != nil {
+						leftB = cell.Borders.Left
+					}
+					if cell.Borders.Right != nil {
+						rightB = cell.Borders.Right
+					}
+				}
+				for _, pair := range []struct {
+					prop string
+					b    *Border
+				}{
+					{"border-top", topB},
+					{"border-right", rightB},
+					{"border-bottom", botB},
+					{"border-left", leftB},
+				} {
+					if val := formatBorderCSS(pair.b); val != "" {
+						appendCSS(pair.prop + ": " + val)
+					}
+				}
 			}
 			if cellCSS.Len() > 0 {
 				out.WriteString(` style="`)
@@ -1277,13 +1664,27 @@ func (rc *renderContext) formatImageSrc(raw string) string {
 	return p
 }
 
-func paragraphPlainText(p *Paragraph) string {
+func paragraphPlainTextWithDoc(doc *Document, p *Paragraph, seenTB map[string]bool) string {
 	if p == nil {
 		return ""
 	}
 	var b strings.Builder
 	for _, r := range p.Runs {
 		if r.Props.Hidden.IsTrue() {
+			continue
+		}
+		if r.TextBoxID != "" && doc != nil {
+			if seenTB == nil || !seenTB[r.TextBoxID] {
+				if seenTB != nil {
+					seenTB[r.TextBoxID] = true
+				}
+				if tbTxt := docBlocksPlainText(doc, doc.TextBoxes[r.TextBoxID], seenTB); tbTxt != "" {
+					if b.Len() > 0 {
+						b.WriteByte('\n')
+					}
+					b.WriteString(tbTxt)
+				}
+			}
 			continue
 		}
 		if r.IsTab {
@@ -1299,8 +1700,12 @@ func paragraphPlainText(p *Paragraph) string {
 	return strings.TrimSpace(b.String())
 }
 
-func paragraphTextWithMarker(p *Paragraph, rp ResolvedParagraph) string {
-	base := paragraphPlainText(p)
+func paragraphPlainText(p *Paragraph) string {
+	return paragraphPlainTextWithDoc(nil, p, nil)
+}
+
+func paragraphTextWithDoc(doc *Document, p *Paragraph, rp ResolvedParagraph, seenTB map[string]bool) string {
+	base := paragraphPlainTextWithDoc(doc, p, seenTB)
 	if base == "" {
 		return ""
 	}
@@ -1311,6 +1716,10 @@ func paragraphTextWithMarker(p *Paragraph, rp ResolvedParagraph) string {
 		return rp.ListMarker + " " + base
 	}
 	return base
+}
+
+func paragraphTextWithMarker(p *Paragraph, rp ResolvedParagraph) string {
+	return paragraphTextWithDoc(nil, p, rp, nil)
 }
 
 func clampFloat(v, minV, maxV float64) float64 {
@@ -1454,5 +1863,20 @@ func safeHref(href string) bool {
 		return false
 	default:
 		return false
+	}
+}
+
+func cssUnderlineStyle(u string) string {
+	switch strings.ToLower(strings.TrimSpace(u)) {
+	case "double":
+		return "double"
+	case "dotted", "dottedheavy":
+		return "dotted"
+	case "dash", "dashed", "dashedheavy", "dashlong", "dashlongheavy", "dotdash", "dashdotheavy", "dotdotdash", "dashdotdotheavy":
+		return "dashed"
+	case "wave", "wavy", "wavyheavy", "doublewave", "wavydouble":
+		return "wavy"
+	default:
+		return ""
 	}
 }

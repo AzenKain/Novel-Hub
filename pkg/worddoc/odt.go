@@ -37,14 +37,16 @@ func ParseODTBytes(data []byte) (*Document, error) {
 		return parseODTZipPackage(newZipDocxPackage(zr))
 	}
 
-	// Flat OpenDocument XML (.fodt)
-	trimmed := bytes.TrimSpace(data)
+	// Flat OpenDocument XML (.fodt / .ott XML)
+	noBOM := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	trimmed := bytes.TrimSpace(noBOM)
 	if bytes.HasPrefix(trimmed, []byte("<")) {
-		parseODTMetaXML(&doc.Metadata, data)
+		parseODTMetaXML(&doc.Metadata, noBOM)
 		listIDMap := make(map[string]int)
 		fontFaces := make(map[string]string)
-		parseODTStylesXML(doc, data, listIDMap, fontFaces)
-		blocks, err := parseODTBodyXML(doc, data, listIDMap)
+		parseODTStylesXML(doc, noBOM, listIDMap, fontFaces)
+		parseODTMasterPages(doc, noBOM, listIDMap)
+		blocks, err := parseODTBodyXML(doc, noBOM, listIDMap)
 		if err != nil {
 			return nil, err
 		}
@@ -64,6 +66,7 @@ func parseODTZipPackage(pkg *zipDocxPackage) (*Document, error) {
 	fontFaces := make(map[string]string)
 	if stylesXML, ok := pkg.read("styles.xml"); ok {
 		parseODTStylesXML(doc, stylesXML, listIDMap, fontFaces)
+		parseODTMasterPages(doc, stylesXML, listIDMap)
 	}
 	contentXML, ok := pkg.read("content.xml")
 	if !ok {
@@ -81,7 +84,7 @@ func parseODTZipPackage(pkg *zipDocxPackage) (*Document, error) {
 		}
 	}
 
-	blocks, err := parseODTBodyXML(doc, contentXML, listIDMap)
+	blocks, err := parseODTBodyXMLWithPkg(doc, contentXML, listIDMap, pkg)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +211,24 @@ func parseODTStylesXML(doc *Document, data []byte, listIDMap map[string]int, fon
 					}
 					if va := parseTableCellVAlign(attrVal(t.Attr, "vertical-align")); va != "" {
 						curStyle.TableCellVAlign = va
+					}
+				}
+			case "table-column-properties":
+				if curStyle != nil && doc != nil {
+					if cw, ok := odtLenPt(attrVal(t.Attr, "column-width")); ok && cw > 0 {
+						doc.StyleAliases["__odt_colw:"+strings.ToLower(curStyle.ID)] = fmt.Sprintf("%.3f", cw)
+					}
+				}
+			case "section-properties":
+				if curStyle != nil && doc != nil {
+					if strings.EqualFold(attrVal(t.Attr, "display"), "none") {
+						doc.StyleAliases["__odt_sec_hide:"+strings.ToLower(curStyle.ID)] = "1"
+					}
+				}
+			case "graphic-properties":
+				if curStyle != nil && doc != nil {
+					if clip := parseODTClipCSS(attrVal(t.Attr, "clip")); clip != "" {
+						doc.StyleAliases["__odt_clip:"+strings.ToLower(curStyle.ID)] = clip
 					}
 				}
 			case "list-style":
@@ -447,6 +468,7 @@ func parseODTCharProps(attrs []xml.Attr, c *CharProps, fontFaces map[string]stri
 
 type odtBodyParser struct {
 	doc               *Document
+	pkg               docxPackage
 	dec               *xml.Decoder
 	ctr               *xmlTokenCounter
 	listIDMap         map[string]int
@@ -456,6 +478,7 @@ type odtBodyParser struct {
 	lastListIDByStyle map[string]int
 	lastListIDAny     int
 	listIDByXMLID     map[string]int
+	namedAnnotations  map[string]string
 	nextSynthListID   int
 	inTOC             bool
 	xmlDepth          int
@@ -468,7 +491,86 @@ func (op *odtBodyParser) nextToken() (xml.Token, error) {
 	return op.ctr.next()
 }
 
+func parseODTMasterPages(doc *Document, data []byte, listIDMap map[string]int) {
+	if doc == nil || len(data) == 0 {
+		return
+	}
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	ctr := newBoundedXMLCounter(dec)
+	maxID := 10000
+	for _, id := range listIDMap {
+		if id >= maxID {
+			maxID = id + 1
+		}
+	}
+	inMasterPage := false
+	for {
+		tok, err := ctr.next()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "master-page":
+				inMasterPage = true
+			case "header", "header-left", "header-first", "footer", "footer-left", "footer-first":
+				if !inMasterPage {
+					continue
+				}
+				if strings.EqualFold(attrVal(t.Attr, "display"), "false") {
+					skipElementBounded(dec, ctr)
+					continue
+				}
+				op := &odtBodyParser{
+					doc:               doc,
+					dec:               dec,
+					ctr:               ctr,
+					listIDMap:         listIDMap,
+					usedNumIDs:        make(map[int]bool),
+					lastListIDByStyle: make(map[string]int),
+					listIDByXMLID:     make(map[string]int),
+					namedAnnotations:  make(map[string]string),
+					nextSynthListID:   maxID,
+				}
+				blks := op.readBlocks(t.Name.Local, 0)
+				maxID = op.nextSynthListID
+				if len(blks) == 0 {
+					continue
+				}
+				isFooter := strings.HasPrefix(t.Name.Local, "footer")
+				var target *[]HeaderFooterSet
+				if isFooter {
+					target = &doc.Footers
+				} else {
+					target = &doc.Headers
+				}
+				if len(*target) == 0 {
+					*target = append(*target, HeaderFooterSet{})
+				}
+				hf := &(*target)[len(*target)-1]
+				switch t.Name.Local {
+				case "header-first", "footer-first":
+					hf.First = blks
+				case "header-left", "footer-left":
+					hf.Even = blks
+				default:
+					hf.Default = blks
+				}
+			}
+		case xml.EndElement:
+			if t.Name.Local == "master-page" {
+				inMasterPage = false
+			}
+		}
+	}
+}
+
 func parseODTBodyXML(doc *Document, data []byte, listIDMap map[string]int) ([]Block, error) {
+	return parseODTBodyXMLWithPkg(doc, data, listIDMap, nil)
+}
+
+func parseODTBodyXMLWithPkg(doc *Document, data []byte, listIDMap map[string]int, pkg docxPackage) ([]Block, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	ctr := newBoundedXMLCounter(dec)
 	maxID := 10000
@@ -489,12 +591,14 @@ func parseODTBodyXML(doc *Document, data []byte, listIDMap map[string]int) ([]Bl
 		if ok && se.Name.Local == "text" {
 			op := &odtBodyParser{
 				doc:               doc,
+				pkg:               pkg,
 				dec:               dec,
 				ctr:               ctr,
 				listIDMap:         listIDMap,
 				usedNumIDs:        make(map[int]bool),
 				lastListIDByStyle: make(map[string]int),
 				listIDByXMLID:     make(map[string]int),
+				namedAnnotations:  make(map[string]string),
 				nextSynthListID:   maxID,
 			}
 			return op.readBlocks("text", 0), nil
@@ -521,7 +625,15 @@ func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
-			case "tracked-changes", "annotation", "annotation-end":
+			case "tracked-changes":
+				skipElementBounded(op.dec, op.ctr)
+			case "annotation":
+				if id, _, _ := op.readODTAnnotation(t); id != "" {
+					blocks = append(blocks, NewParaBlock(&Paragraph{
+						Runs: []Run{{CommentStartID: id, CommentEndID: id, CommentID: id}},
+					}))
+				}
+			case "annotation-end":
 				skipElementBounded(op.dec, op.ctr)
 			case "bookmark", "bookmark-start":
 				if nm := attrVal(t.Attr, "name"); nm != "" {
@@ -534,6 +646,15 @@ func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
 				tocBlks := op.readBlocks("table-of-content", tableDepth)
 				blocks = append(blocks, tocBlks...)
 				op.inTOC = prevTOC
+			case "section":
+				disp := strings.ToLower(attrVal(t.Attr, "display"))
+				stNm := strings.ToLower(attrVal(t.Attr, "style-name"))
+				hidden := disp == "none" || (stNm != "" && op.doc != nil && op.doc.StyleAliases["__odt_sec_hide:"+stNm] == "1")
+				if hidden {
+					skipElementBounded(op.dec, op.ctr)
+				} else {
+					blocks = append(blocks, op.readBlocks("section", tableDepth)...)
+				}
 			case "list":
 				numID := op.resolveListOpenNumID(t.Attr)
 				op.listStack = append(op.listStack, numID)
@@ -568,14 +689,34 @@ func (op *odtBodyParser) readBlocks(endLocal string, tableDepth int) []Block {
 				}
 			case "frame":
 				var frameRuns []Run
-				op.readDrawFrameInline("", &frameRuns, CharProps{}, tableDepth)
+				op.readDrawFrameInline(t, "", &frameRuns, CharProps{}, tableDepth)
 				if len(frameRuns) > 0 {
-					p := &Paragraph{Runs: frameRuns}
-					if len(pendingBookmarks) > 0 {
-						p.Bookmarks = pendingBookmarks
-						pendingBookmarks = nil
+					if len(frameRuns) == 1 && frameRuns[0].TextBoxID != "" && op.doc != nil {
+						blocks = append(blocks, NewTextBoxBlock(&TextBox{
+							ID:     frameRuns[0].TextBoxID,
+							Blocks: op.doc.TextBoxes[frameRuns[0].TextBoxID],
+						}))
+					} else {
+						p := &Paragraph{Runs: frameRuns}
+						if len(pendingBookmarks) > 0 {
+							p.Bookmarks = pendingBookmarks
+							pendingBookmarks = nil
+						}
+						blocks = append(blocks, NewParaBlock(p))
 					}
-					blocks = append(blocks, NewParaBlock(p))
+				}
+			case "g":
+				grpBlks := op.readBlocks("g", tableDepth)
+				blocks = append(blocks, grpBlks...)
+			case "custom-shape":
+				shapeBlks := op.readODTCustomShapeBlocks(tableDepth)
+				if len(shapeBlks) > 0 && op.doc != nil {
+					if tbID := op.doc.AddTextBox(shapeBlks); tbID != "" {
+						blocks = append(blocks, NewTextBoxBlock(&TextBox{
+							ID:     tbID,
+							Blocks: op.doc.TextBoxes[tbID],
+						}))
+					}
 				}
 			case "table":
 				if tableDepth < MaxTableDepth {
@@ -738,8 +879,24 @@ func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
-			case "tracked-changes", "annotation", "annotation-end":
+			case "tracked-changes":
 				skipElement(op.dec)
+			case "annotation":
+				if id, hasName, closedImmediate := op.readODTAnnotation(t); id != "" {
+					r := Run{Props: curProps, CommentStartID: id, CommentID: id}
+					if !hasName || closedImmediate {
+						r.CommentEndID = id
+					}
+					*runs = append(*runs, r)
+				}
+			case "annotation-end":
+				nm := attrVal(t.Attr, "name")
+				skipElement(op.dec)
+				if nm != "" && op.namedAnnotations != nil {
+					if id := op.namedAnnotations[nm]; id != "" {
+						*runs = append(*runs, Run{Props: curProps, CommentEndID: id})
+					}
+				}
 			case "bookmark", "bookmark-start":
 				if bookmarks != nil {
 					if nm := attrVal(t.Attr, "name"); nm != "" {
@@ -786,8 +943,33 @@ func (op *odtBodyParser) readInlineNodes(endLocal string, curLink string, runs *
 			case "line-break":
 				*runs = append(*runs, Run{Props: curProps, IsLineBreak: true})
 				skipElement(op.dec)
+			case "ruby":
+				baseTxt, rtTxt := op.readODTRuby()
+				if baseTxt != "" {
+					*runs = append(*runs, Run{
+						Props:     curProps,
+						Text:      baseTxt,
+						RubyText:  rtTxt,
+						Hyperlink: curLink,
+					})
+				}
+			case "alphabetical-index-mark", "alphabetical-index-mark-start", "alphabetical-index-mark-end",
+				"toc-mark", "toc-mark-start", "toc-mark-end",
+				"user-index-mark", "user-index-mark-start", "user-index-mark-end":
+				skipElement(op.dec)
+			case "placeholder":
+				op.readInlineNodes("placeholder", curLink, runs, bookmarks, curProps)
 			case "frame":
-				op.readDrawFrameInline(curLink, runs, curProps, 0)
+				op.readDrawFrameInline(t, curLink, runs, curProps, 0)
+			case "g":
+				op.readDrawGroupInline(curLink, runs, curProps, 0)
+			case "custom-shape":
+				shapeBlks := op.readODTCustomShapeBlocks(0)
+				if len(shapeBlks) > 0 && op.doc != nil {
+					if tbID := op.doc.AddTextBox(shapeBlks); tbID != "" {
+						*runs = append(*runs, Run{Props: curProps, TextBoxID: tbID, Hyperlink: curLink})
+					}
+				}
 			case "image":
 				op.readODTImage(t, curLink, runs, curProps)
 			case "note":
@@ -881,7 +1063,74 @@ func detectODTBinaryImageType(data []byte) (ext, mediaType string, ok bool) {
 	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
 		return "webp", "image/webp", true
 	}
+	if len(data) >= 4 && ((data[0] == 'I' && data[1] == 'I' && data[2] == 0x2A && data[3] == 0x00) || (data[0] == 'M' && data[1] == 'M' && data[2] == 0x00 && data[3] == 0x2A)) {
+		return "tif", "image/tiff", true
+	}
+	if len(data) >= 4 && data[0] == 0x01 && data[1] == 0x00 && data[2] == 0x00 && data[3] == 0x00 {
+		return "emf", "image/emf", true
+	}
+	if len(data) >= 4 && data[0] == 0xD7 && data[1] == 0xCD && data[2] == 0xC6 && data[3] == 0x9A {
+		return "wmf", "image/wmf", true
+	}
 	return "", "", false
+}
+
+func (op *odtBodyParser) readODTRuby() (baseTxt, rtTxt string) {
+	var baseBuf, rtBuf strings.Builder
+	inBase, inRT := false, false
+	depth := 1
+	for depth > 0 {
+		tok, err := op.nextToken()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			switch t.Name.Local {
+			case "ruby-base":
+				inBase = true
+			case "ruby-text":
+				inRT = true
+			}
+		case xml.CharData:
+			if inRT {
+				rtBuf.Write(t)
+			} else if inBase {
+				baseBuf.Write(t)
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "ruby-base":
+				inBase = false
+			case "ruby-text":
+				inRT = false
+			}
+			depth--
+		}
+	}
+	return strings.TrimSpace(baseBuf.String()), strings.TrimSpace(rtBuf.String())
+}
+
+func extractODTMathMLText(data []byte) string {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	var b strings.Builder
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		if cd, ok := tok.(xml.CharData); ok {
+			txt := strings.TrimSpace(string(cd))
+			if txt != "" {
+				if b.Len() > 0 {
+					b.WriteByte(' ')
+				}
+				b.WriteString(txt)
+			}
+		}
+	}
+	return b.String()
 }
 
 func (op *odtBodyParser) readODTImage(start xml.StartElement, curLink string, runs *[]Run, curProps CharProps) {
@@ -933,9 +1182,78 @@ func (op *odtBodyParser) readODTImage(start xml.StartElement, curLink string, ru
 	}
 }
 
-func (op *odtBodyParser) readDrawFrameInline(curLink string, runs *[]Run, curProps CharProps, tableDepth int) {
+func (op *odtBodyParser) readODTAnnotation(start xml.StartElement) (id string, hasName bool, closedImmediate bool) {
+	name := attrVal(start.Attr, "name")
+	resolved := strings.EqualFold(attrVal(start.Attr, "resolved"), "true")
+	var author, initials, date, parentName string
+	var blocks []Block
+	for {
+		tok, err := op.nextToken()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "creator":
+				author = odtReadElementText(op.dec, "creator")
+			case "creator-initials":
+				initials = odtReadElementText(op.dec, "creator-initials")
+			case "date":
+				date = odtReadElementText(op.dec, "date")
+			case "parent-name":
+				parentName = odtReadElementText(op.dec, "parent-name")
+			case "p":
+				if p := op.readParagraph(t); p != nil {
+					blocks = append(blocks, NewParaBlock(p))
+				}
+			case "list":
+				numID := op.resolveListOpenNumID(t.Attr)
+				op.listStack = append(op.listStack, numID)
+				blks := op.readBlocks("list", 0)
+				if len(op.listStack) > 0 {
+					op.listStack = op.listStack[:len(op.listStack)-1]
+				}
+				blocks = append(blocks, blks...)
+			default:
+				skipElement(op.dec)
+			}
+		case xml.EndElement:
+			if t.Name.Local == "annotation" {
+				if op.doc == nil {
+					return "", name != "", true
+				}
+				id = name
+				if id == "" {
+					id = fmt.Sprintf("cm-%d", len(op.doc.Comments)+1)
+				} else if op.namedAnnotations != nil {
+					op.namedAnnotations[name] = id
+				}
+				op.doc.AddComment(&Comment{
+					ID:       id,
+					Author:   author,
+					Initials: initials,
+					Date:     date,
+					ParentID: parentName,
+					Resolved: resolved,
+					Blocks:   blocks,
+				})
+				return id, name != "", false
+			}
+		}
+	}
+	return "", name != "", true
+}
+
+func (op *odtBodyParser) readDrawFrameInline(start xml.StartElement, curLink string, runs *[]Run, curProps CharProps, tableDepth int) {
 	var altTitle, altDesc string
 	imgStart := len(*runs)
+	clipCSS := parseODTClipCSS(attrVal(start.Attr, "clip"))
+	if clipCSS == "" && op.doc != nil {
+		if stNm := strings.ToLower(attrVal(start.Attr, "style-name")); stNm != "" {
+			clipCSS = op.doc.StyleAliases["__odt_clip:"+stNm]
+		}
+	}
 	for {
 		tok, err := op.nextToken()
 		if err != nil {
@@ -948,26 +1266,24 @@ func (op *odtBodyParser) readDrawFrameInline(curLink string, runs *[]Run, curPro
 				op.readODTImage(t, curLink, runs, curProps)
 			case "text-box":
 				boxBlks := op.readBlocks("text-box", tableDepth)
-				for _, bb := range boxBlks {
-					if bb.Kind == BlockParagraph && bb.Paragraph != nil {
-						if len(*runs) > imgStart {
-							*runs = append(*runs, Run{Props: curProps, IsLineBreak: true})
-						}
-						*runs = append(*runs, bb.Paragraph.Runs...)
-					} else if bb.Kind == BlockTable && bb.Table != nil {
-						for _, row := range bb.Table.Rows {
-							for _, cell := range row.Cells {
-								for _, cb := range cell.Blocks {
-									if cb.Kind == BlockParagraph && cb.Paragraph != nil {
-										if len(*runs) > imgStart {
-											*runs = append(*runs, Run{Props: curProps, IsLineBreak: true})
-										}
-										*runs = append(*runs, cb.Paragraph.Runs...)
-									}
-								}
-							}
-						}
+				if len(boxBlks) > 0 && op.doc != nil {
+					if tbID := op.doc.AddTextBox(boxBlks); tbID != "" {
+						*runs = append(*runs, Run{Props: curProps, TextBoxID: tbID, Hyperlink: curLink})
 					}
+				}
+			case "object":
+				href := strings.TrimLeft(strings.TrimPrefix(path.Clean(strings.ReplaceAll(attrVal(t.Attr, "href"), "\\", "/")), "./"), "/")
+				inlineMath := strings.TrimSpace(odtReadElementText(op.dec, "object"))
+				if inlineMath == "" && href != "" && op.pkg != nil {
+					cand := strings.TrimSuffix(href, "/") + "/content.xml"
+					if rawObj, ok := op.pkg.read(cand); ok {
+						inlineMath = extractODTMathMLText(rawObj)
+					} else if rawObj, ok := op.pkg.read(href); ok {
+						inlineMath = extractODTMathMLText(rawObj)
+					}
+				}
+				if inlineMath != "" {
+					*runs = append(*runs, Run{Props: curProps, Text: inlineMath, Hyperlink: curLink})
 				}
 			case "desc":
 				if altDesc == "" {
@@ -990,10 +1306,13 @@ func (op *odtBodyParser) readDrawFrameInline(curLink string, runs *[]Run, curPro
 				if alt == "" {
 					alt = altTitle
 				}
-				if alt != "" {
-					for i := imgStart; i < len(*runs); i++ {
-						if (*runs)[i].ImagePath != "" && (*runs)[i].ImageAlt == "" {
+				for i := imgStart; i < len(*runs); i++ {
+					if (*runs)[i].ImagePath != "" {
+						if alt != "" && (*runs)[i].ImageAlt == "" {
 							(*runs)[i].ImageAlt = alt
+						}
+						if clipCSS != "" && (*runs)[i].ImageClip == "" {
+							(*runs)[i].ImageClip = clipCSS
 						}
 					}
 				}
@@ -1001,6 +1320,109 @@ func (op *odtBodyParser) readDrawFrameInline(curLink string, runs *[]Run, curPro
 			}
 		}
 	}
+}
+
+func (op *odtBodyParser) readDrawGroupInline(curLink string, runs *[]Run, curProps CharProps, tableDepth int) {
+	if op.xmlDepth >= MaxXMLDepth {
+		skipElementBounded(op.dec, op.ctr)
+		return
+	}
+	op.xmlDepth++
+	defer func() { op.xmlDepth-- }()
+
+	for {
+		tok, err := op.nextToken()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "frame":
+				op.readDrawFrameInline(t, curLink, runs, curProps, tableDepth)
+			case "g":
+				op.readDrawGroupInline(curLink, runs, curProps, tableDepth)
+			case "custom-shape":
+				shapeBlks := op.readODTCustomShapeBlocks(tableDepth)
+				if len(shapeBlks) > 0 && op.doc != nil {
+					if tbID := op.doc.AddTextBox(shapeBlks); tbID != "" {
+						*runs = append(*runs, Run{Props: curProps, TextBoxID: tbID, Hyperlink: curLink})
+					}
+				}
+			default:
+				skipElement(op.dec)
+			}
+		case xml.EndElement:
+			if t.Name.Local == "g" {
+				return
+			}
+		}
+	}
+}
+
+func (op *odtBodyParser) readODTCustomShapeBlocks(tableDepth int) []Block {
+	if op.xmlDepth >= MaxXMLDepth {
+		skipElementBounded(op.dec, op.ctr)
+		return nil
+	}
+	op.xmlDepth++
+	defer func() { op.xmlDepth-- }()
+
+	var blocks []Block
+	for {
+		tok, err := op.nextToken()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "p", "h":
+				if p := op.readParagraph(t); p != nil {
+					blocks = append(blocks, NewParaBlock(p))
+				}
+			case "list":
+				numID := op.resolveListOpenNumID(t.Attr)
+				op.listStack = append(op.listStack, numID)
+				blks := op.readBlocks("list", tableDepth)
+				if len(op.listStack) > 0 {
+					op.listStack = op.listStack[:len(op.listStack)-1]
+				}
+				blocks = append(blocks, blks...)
+			case "enhanced-geometry":
+				skipElement(op.dec)
+			default:
+				skipElement(op.dec)
+			}
+		case xml.EndElement:
+			if t.Name.Local == "custom-shape" {
+				return blocks
+			}
+		}
+	}
+	return blocks
+}
+
+func parseODTClipCSS(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) < 6 || !strings.EqualFold(s[:5], "rect(") || !strings.HasSuffix(s, ")") {
+		return ""
+	}
+	inner := strings.TrimSpace(s[5 : len(s)-1])
+	parts := strings.Split(inner, ",")
+	if len(parts) != 4 {
+		parts = strings.Fields(inner)
+	}
+	if len(parts) != 4 {
+		return ""
+	}
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+		if parts[i] == "" || strings.EqualFold(parts[i], "auto") {
+			parts[i] = "0"
+		}
+	}
+	return fmt.Sprintf("inset(%s %s %s %s)", parts[0], parts[1], parts[2], parts[3])
 }
 
 func (op *odtBodyParser) readTable(tableDepth int) *Table {
@@ -1015,6 +1437,23 @@ func (op *odtBodyParser) readTable(tableDepth int) *Table {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			switch t.Name.Local {
+			case "table-column":
+				rep, _ := strconv.Atoi(attrVal(t.Attr, "number-columns-repeated"))
+				if rep <= 0 {
+					rep = 1
+				}
+				var cwPt float64
+				if stNm := strings.ToLower(attrVal(t.Attr, "style-name")); stNm != "" && op.doc != nil {
+					if rawW := op.doc.StyleAliases["__odt_colw:"+stNm]; rawW != "" {
+						cwPt, _ = strconv.ParseFloat(rawW, 64)
+					}
+				}
+				if cwPt > 0 || rep <= 16 {
+					for k := 0; k < rep && len(tbl.ColWidthsPt) < MaxTableCols; k++ {
+						tbl.ColWidthsPt = append(tbl.ColWidthsPt, cwPt)
+					}
+				}
+				skipElement(op.dec)
 			case "table-header-rows":
 				inHeaderRows = true
 			case "table-row":
@@ -1056,6 +1495,8 @@ func (op *odtBodyParser) readTable(tableDepth int) *Table {
 func (op *odtBodyParser) readTableRow(isHeader bool, tableDepth int) TableRow {
 	row := TableRow{IsHeader: isHeader}
 	hCover := 0
+	lastRealCount := 0
+	trailingHugeEmpty := false
 	for {
 		tok, err := op.nextToken()
 		if err != nil {
@@ -1083,6 +1524,10 @@ func (op *odtBodyParser) readTableRow(isHeader bool, tableDepth int) TableRow {
 				for k := 0; k < rep && len(row.Cells) < MaxTableCols; k++ {
 					row.Cells = append(row.Cells, TableCell{ColSpan: 1, VMerge: "continue"})
 				}
+				if rep > 0 {
+					lastRealCount = len(row.Cells)
+					trailingHugeEmpty = false
+				}
 				skipElement(op.dec)
 			case "table-cell":
 				hCover = 0
@@ -1109,13 +1554,18 @@ func (op *odtBodyParser) readTableRow(isHeader bool, tableDepth int) TableRow {
 					}
 					cell.Blocks = op.readBlocks("table-cell", tableDepth)
 					row.Cells = append(row.Cells, cell)
-					if rep, err := strconv.Atoi(attrVal(t.Attr, "number-columns-repeated")); err == nil && rep > 1 {
-						emptyCell := len(cell.Blocks) == 0 && cell.ShadingHex == ""
-						if !(emptyCell && rep > 16) {
-							for k := 1; k < rep && len(row.Cells) < MaxTableCols; k++ {
-								row.Cells = append(row.Cells, cell)
-							}
+					emptyCell := len(cell.Blocks) == 0 && cell.ShadingHex == ""
+					rep, repErr := strconv.Atoi(attrVal(t.Attr, "number-columns-repeated"))
+					if repErr == nil && rep > 1 {
+						for k := 1; k < rep && len(row.Cells) < MaxTableCols; k++ {
+							row.Cells = append(row.Cells, cell)
 						}
+					}
+					if emptyCell && repErr == nil && rep > 16 {
+						trailingHugeEmpty = true
+					} else {
+						lastRealCount = len(row.Cells)
+						trailingHugeEmpty = false
 					}
 				} else {
 					skipElement(op.dec)
@@ -1123,6 +1573,13 @@ func (op *odtBodyParser) readTableRow(isHeader bool, tableDepth int) TableRow {
 			}
 		case xml.EndElement:
 			if t.Name.Local == "table-row" {
+				if trailingHugeEmpty {
+					if lastRealCount > 0 && lastRealCount < len(row.Cells) {
+						row.Cells = row.Cells[:lastRealCount]
+					} else if lastRealCount == 0 && len(row.Cells) > 1 {
+						row.Cells = row.Cells[:1]
+					}
+				}
 				return row
 			}
 		}
@@ -1181,7 +1638,11 @@ func hasWebImageExt(p string) bool {
 		strings.HasSuffix(lower, ".gif") ||
 		strings.HasSuffix(lower, ".webp") ||
 		strings.HasSuffix(lower, ".bmp") ||
-		strings.HasSuffix(lower, ".svg")
+		strings.HasSuffix(lower, ".svg") ||
+		strings.HasSuffix(lower, ".wmf") ||
+		strings.HasSuffix(lower, ".emf") ||
+		strings.HasSuffix(lower, ".tif") ||
+		strings.HasSuffix(lower, ".tiff")
 }
 
 func max0(v int) int {

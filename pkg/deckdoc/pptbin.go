@@ -2,6 +2,7 @@ package deckdoc
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -29,6 +30,9 @@ func ParsePPTBytes(data []byte) (*Deck, error) {
 	ppDoc, ok := streams["PowerPoint Document"]
 	if !ok || len(ppDoc) < 8 {
 		return nil, fmt.Errorf("missing PowerPoint Document stream")
+	}
+	if isPPT95DocumentStream(ppDoc) {
+		return parsePPT95Stream(ppDoc, streams)
 	}
 
 	deck := NewDeck(FormatPPT)
@@ -210,6 +214,10 @@ func ParsePPTBytes(data []byte) (*Deck, error) {
 						case pptRecStyleTextPropAtom:
 							if cur != nil && curBlockIdx >= 0 && curBlockIdx < len(cur.outlineBlocks) {
 								cur.outlineBlocks[curBlockIdx].styleData = sh.payload
+							}
+						case pptRecStyleTextProp9Atom:
+							if cur != nil && curBlockIdx >= 0 && curBlockIdx < len(cur.outlineBlocks) {
+								cur.outlineBlocks[curBlockIdx].style9Data = sh.payload
 							}
 						}
 						return true
@@ -729,6 +737,48 @@ func extractBlipImage(recType, recInst uint16, payload []byte) (string, []byte) 
 		return "", nil
 	}
 	switch recType {
+	case 0xF01A, 0xF01B, 0xF01C: // EMF, WMF, Macintosh PICT metafiles ([MS-ODRAW] §2.2.24-26)
+		uids := 16
+		if recInst == 0x3D5 || recInst == 0x217 || recInst == 0x543 {
+			uids = 32
+		}
+		if len(payload) < uids+34 {
+			return "", nil
+		}
+		hdr := payload[uids : uids+34]
+		uncompSize := binary.LittleEndian.Uint32(hdr[0:4])
+		compressed := hdr[32] == 0
+		body := payload[uids+34:]
+		var out []byte
+		if compressed {
+			zr, err := zlib.NewReader(bytes.NewReader(body))
+			if err != nil {
+				return "", nil
+			}
+			inflated, rerr := io.ReadAll(io.LimitReader(zr, MaxAssetSize+1))
+			_ = zr.Close()
+			if rerr != nil || len(inflated) == 0 || int64(len(inflated)) > MaxAssetSize {
+				return "", nil
+			}
+			out = inflated
+		} else {
+			take := int(uncompSize)
+			if take <= 0 || take > len(body) {
+				take = len(body)
+			}
+			out = append([]byte(nil), body[:take]...)
+		}
+		if len(out) == 0 {
+			return "", nil
+		}
+		switch recType {
+		case 0xF01A:
+			return "emf", out
+		case 0xF01B:
+			return "wmf", out
+		default:
+			return "pict", out
+		}
 	case 0xF01E: // PNG
 		for _, start := range []int{17, 33, 0} {
 			if start < len(payload) && bytes.HasPrefix(payload[start:], []byte{0x89, 'P', 'N', 'G'}) {

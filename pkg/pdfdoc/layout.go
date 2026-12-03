@@ -55,8 +55,31 @@ func (d *Document) ExtractPagesText() ([]string, error) {
 		return nil, err
 	}
 	out := make([]string, len(pageBlocks))
+	var combined strings.Builder
 	for i, blocks := range pageBlocks {
 		out[i] = blocksToPlainText(blocks)
+		if out[i] != "" {
+			combined.WriteString(out[i])
+			combined.WriteByte('\n')
+		}
+	}
+	// Surface unattached AcroForm / XFA form values without duplicating values already on pages.
+	if len(out) > 0 {
+		if formVals := d.ExtractFormAndXFAText(); len(formVals) > 0 {
+			existing := combined.String()
+			var extra []string
+			for _, v := range formVals {
+				if !strings.Contains(existing, v) {
+					extra = append(extra, v)
+				}
+			}
+			if len(extra) > 0 {
+				if strings.TrimSpace(out[0]) != "" {
+					out[0] += "\n"
+				}
+				out[0] += strings.Join(extra, "\n")
+			}
+		}
 	}
 	return out, nil
 }
@@ -109,7 +132,7 @@ func (d *Document) ExtractPlainTextSections() ([]Section, error) {
 		}
 		title := strings.TrimSpace(r.title)
 		if title == "" {
-			title = PageTitleFromNumber(r.start)
+			title = d.pageTitleFromNumber(r.start)
 		}
 		sections = append(sections, Section{
 			Title:     title,
@@ -123,7 +146,7 @@ func (d *Document) ExtractPlainTextSections() ([]Section, error) {
 
 // ExtractSections exports structured HTML + plain text chapters, splitting by Outlines when meaningful.
 func (d *Document) ExtractSections() ([]Section, error) {
-	pageBlocks, pageImages, err := d.extractAllPageBlocks()
+	pageBlocks, pageImages, pageRules, err := d.extractAllPageBlocksWithRules()
 	if err != nil {
 		return nil, err
 	}
@@ -154,13 +177,22 @@ func (d *Document) ExtractSections() ([]Section, error) {
 		for p := r.start; p <= r.end && p < len(pageBlocks); p++ {
 			type flowItem struct {
 				isImage bool
+				table   *detectedPDFTable
 				yTop    float64
 				blk     Block
 				imgName string
 			}
+			tables, usedBlk := detectRuledTables(pageBlocks[p], pageRules[p])
 			var items []flowItem
-			for _, blk := range pageBlocks[p] {
+			for bi, blk := range pageBlocks[p] {
+				if usedBlk[bi] {
+					continue
+				}
 				items = append(items, flowItem{yTop: blk.Rect[3], blk: blk})
+			}
+			for ti := range tables {
+				tb := &tables[ti]
+				items = append(items, flowItem{yTop: tb.yTop, table: tb})
 			}
 			for _, pim := range pageImages[p] {
 				name := imgNameByKey[imageDedupKey(pim)]
@@ -170,32 +202,32 @@ func (d *Document) ExtractSections() ([]Section, error) {
 					items = append(items, flowItem{isImage: true, yTop: pim.Rect[3], imgName: name})
 				}
 			}
-			// Interleave images near their vertical Y position when a page mixes text and figures cleanly,
+			// Interleave images and tables near their vertical Y position when a page mixes text and figures cleanly,
 			// preserving relative text reading order from orderByColumns.
-			if len(pageImages[p]) > 0 && len(pageBlocks[p]) > 0 {
+			if (len(pageImages[p]) > 0 || len(tables) > 0) && len(items) > 0 {
 				var merged []flowItem
-				blkItems := make([]flowItem, 0, len(pageBlocks[p]))
-				imgItems := make([]flowItem, 0, len(pageImages[p]))
+				blkItems := make([]flowItem, 0, len(items))
+				floatItems := make([]flowItem, 0, len(pageImages[p])+len(tables))
 				for _, it := range items {
-					if it.isImage {
-						imgItems = append(imgItems, it)
+					if it.isImage || it.table != nil {
+						floatItems = append(floatItems, it)
 					} else {
 						blkItems = append(blkItems, it)
 					}
 				}
-				sort.SliceStable(imgItems, func(i, j int) bool {
-					return imgItems[i].yTop > imgItems[j].yTop
+				sort.SliceStable(floatItems, func(i, j int) bool {
+					return floatItems[i].yTop > floatItems[j].yTop
 				})
 				ii := 0
 				for _, bi := range blkItems {
-					for ii < len(imgItems) && imgItems[ii].yTop > bi.blk.Rect[3] {
-						merged = append(merged, imgItems[ii])
+					for ii < len(floatItems) && floatItems[ii].yTop > bi.blk.Rect[3] {
+						merged = append(merged, floatItems[ii])
 						ii++
 					}
 					merged = append(merged, bi)
 				}
-				for ii < len(imgItems) {
-					merged = append(merged, imgItems[ii])
+				for ii < len(floatItems) {
+					merged = append(merged, floatItems[ii])
 					ii++
 				}
 				items = merged
@@ -205,6 +237,11 @@ func (d *Document) ExtractSections() ([]Section, error) {
 				if it.isImage {
 					closeList()
 					fmt.Fprintf(&htmlBuf, `<p><img src="%s" alt=""/></p>`+"\n", html.EscapeString(it.imgName))
+					continue
+				}
+				if it.table != nil {
+					closeList()
+					appendDetectedTableHTML(&htmlBuf, &textBuf, it.table)
 					continue
 				}
 				if strings.TrimSpace(it.blk.Text) == "" {
@@ -234,7 +271,7 @@ func (d *Document) ExtractSections() ([]Section, error) {
 		}
 		title := strings.TrimSpace(r.title)
 		if title == "" {
-			title = PageTitleFromNumber(r.start)
+			title = d.pageTitleFromNumber(r.start)
 		}
 		sections = append(sections, Section{
 			Title:       title,
@@ -248,7 +285,7 @@ func (d *Document) ExtractSections() ([]Section, error) {
 
 	if len(sections) == 0 {
 		sections = append(sections, Section{
-			Title:     PageTitleFromNumber(0),
+			Title:     d.pageTitleFromNumber(0),
 			HTML:      "<p></p>",
 			PlainText: "",
 			StartPage: 0,
@@ -281,7 +318,7 @@ func (d *Document) computeSectionRanges(pageCount int) []sectionRange {
 
 	if len(points) >= 2 {
 		if points[0].start > 0 {
-			points = append([]sectionRange{{title: PageTitleFromNumber(0), start: 0}}, points...)
+			points = append([]sectionRange{{title: d.pageTitleFromNumber(0), start: 0}}, points...)
 		}
 		for i := 0; i < len(points); i++ {
 			if i+1 < len(points) {
@@ -301,7 +338,7 @@ func (d *Document) computeSectionRanges(pageCount int) []sectionRange {
 		if end >= pageCount {
 			end = pageCount - 1
 		}
-		title := PageTitleFromNumber(start)
+		title := d.pageTitleFromNumber(start)
 		if end > start {
 			title = fmt.Sprintf("Pages %d–%d", start+1, end+1)
 		}
@@ -311,9 +348,15 @@ func (d *Document) computeSectionRanges(pageCount int) []sectionRange {
 }
 
 func (d *Document) extractAllPageBlocks() ([][]Block, [][]PlacedImage, error) {
+	blocks, imgs, _, err := d.extractAllPageBlocksWithRules()
+	return blocks, imgs, err
+}
+
+func (d *Document) extractAllPageBlocksWithRules() ([][]Block, [][]PlacedImage, [][][4]float64, error) {
 	n := len(d.pages)
 	rawPages := make([][]Block, n)
 	pageImages := make([][]PlacedImage, n)
+	pageRules := make([][][4]float64, n)
 	pageHeights := make([]float64, n)
 	pageWidths := make([]float64, n)
 
@@ -326,6 +369,7 @@ func (d *Document) extractAllPageBlocks() ([][]Block, [][]PlacedImage, error) {
 		pageHeights[i] = pc.Height
 		pageWidths[i] = pc.Width
 		pageImages[i] = pc.Images
+		pageRules[i] = pc.Rules
 		lines := groupRunsIntoLines(pc.Runs, pc.Width)
 		rawPages[i] = lines
 		for _, blk := range lines {
@@ -345,7 +389,7 @@ func (d *Document) extractAllPageBlocks() ([][]Block, [][]PlacedImage, error) {
 		classifyHeadings(blocks, bodySize)
 		out[i] = joinWrappedLines(blocks, pageWidths[i])
 	}
-	return out, pageImages, nil
+	return out, pageImages, pageRules, nil
 }
 
 // ExtractPageBlocks parses and lays out text blocks for a single page index without decoding the entire document.
@@ -384,12 +428,54 @@ func dominantBodySize(weights map[int]int) float64 {
 	return float64(bestBucket) / 2.0
 }
 
+func quarterTurnBucket(rotDeg float64) int {
+	a := math.Mod(rotDeg, 360.0)
+	if a <= -180.0 {
+		a += 360.0
+	} else if a > 180.0 {
+		a -= 360.0
+	}
+	switch {
+	case a > 45.0 && a <= 135.0:
+		return 1 // 90 deg CCW
+	case a > 135.0 || a <= -135.0:
+		return 2 // 180 deg
+	case a < -45.0 && a >= -135.0:
+		return 3 // 270 deg (-90 deg)
+	default:
+		return 0
+	}
+}
+
+func rotateRectQuarter(r [4]float64, q int) [4]float64 {
+	var p [4][2]float64
+	corners := [4][2]float64{{r[0], r[1]}, {r[2], r[1]}, {r[0], r[3]}, {r[2], r[3]}}
+	for i, c := range corners {
+		switch q {
+		case 1: // 90 deg CCW -> bring rotated baseline upright via -90 deg: (y, -x)
+			p[i] = [2]float64{c[1], -c[0]}
+		case 2: // 180 deg -> (-x, -y)
+			p[i] = [2]float64{-c[0], -c[1]}
+		case 3: // 270 deg -> (-y, x)
+			p[i] = [2]float64{-c[1], c[0]}
+		default:
+			p[i] = c
+		}
+	}
+	x0, y0, x1, y1 := p[0][0], p[0][1], p[0][0], p[0][1]
+	for _, pt := range p[1:] {
+		x0, y0 = math.Min(x0, pt[0]), math.Min(y0, pt[1])
+		x1, y1 = math.Max(x1, pt[0]), math.Max(y1, pt[1])
+	}
+	return [4]float64{x0, y0, x1, y1}
+}
+
 func groupRunsIntoLines(runs []TextRun, pageWidth float64) []Block {
 	if len(runs) == 0 {
 		return nil
 	}
 
-	sorted := make([]TextRun, 0, len(runs))
+	var quarters [4][]TextRun
 	for _, r := range runs {
 		if r.IsArtifact {
 			continue
@@ -397,8 +483,62 @@ func groupRunsIntoLines(runs []TextRun, pageWidth float64) []Block {
 		if strings.TrimSpace(r.Text) == "" && r.Text != " " {
 			continue
 		}
-		sorted = append(sorted, r)
+		q := quarterTurnBucket(r.Rotation)
+		quarters[q] = append(quarters[q], r)
 	}
+
+	type flowGroup struct {
+		top    float64
+		blocks []Block
+	}
+	var flows []flowGroup
+	for q := 0; q < 4; q++ {
+		if len(quarters[q]) == 0 {
+			continue
+		}
+		var blocks []Block
+		if q == 0 {
+			blocks = groupQuarterRuns(quarters[q], pageWidth, false)
+		} else {
+			rotRuns := make([]TextRun, len(quarters[q]))
+			for i, r := range quarters[q] {
+				r.Rect = rotateRectQuarter(r.Rect, q)
+				rotRuns[i] = r
+			}
+			rotBlocks := groupQuarterRuns(rotRuns, pageWidth, true)
+			invQ := (4 - q) % 4
+			blocks = make([]Block, len(rotBlocks))
+			for i, b := range rotBlocks {
+				b.Rect = rotateRectQuarter(b.Rect, invQ)
+				b.LastLineRect = b.Rect
+				blocks[i] = b
+			}
+		}
+		if len(blocks) == 0 {
+			continue
+		}
+		topY := blocks[0].Rect[3]
+		for _, b := range blocks[1:] {
+			if b.Rect[3] > topY {
+				topY = b.Rect[3]
+			}
+		}
+		flows = append(flows, flowGroup{top: topY, blocks: blocks})
+	}
+	if len(flows) == 0 {
+		return nil
+	}
+	sort.SliceStable(flows, func(i, j int) bool {
+		return flows[i].top > flows[j].top
+	})
+	var out []Block
+	for _, fg := range flows {
+		out = append(out, fg.blocks...)
+	}
+	return out
+}
+
+func groupQuarterRuns(sorted []TextRun, pageWidth float64, skipColumns bool) []Block {
 	if len(sorted) == 0 {
 		return nil
 	}
@@ -411,7 +551,7 @@ func groupRunsIntoLines(runs []TextRun, pageWidth float64) []Block {
 		return sorted[i].Rect[0] < sorted[j].Rect[0]
 	})
 
-	// Step 1: Cluster runs into horizontal baseline bands across the page.
+	// Step 1: Cluster runs into horizontal baseline bands across the flow.
 	type lineBand struct {
 		runs []TextRun
 		rect [4]float64
@@ -472,6 +612,9 @@ func groupRunsIntoLines(runs []TextRun, pageWidth float64) []Block {
 		}
 	}
 
+	if skipColumns {
+		return blocks
+	}
 	return orderByColumns(blocks, pageWidth)
 }
 
@@ -1341,4 +1484,175 @@ func appendBlockHTML(b *strings.Builder, blk Block) {
 		writeSpansHTML(b, blk, false)
 		b.WriteString("</p>\n")
 	}
+}
+
+type detectedPDFTable struct {
+	yTop float64
+	rows [][]Block
+}
+
+func detectRuledTables(blocks []Block, rules [][4]float64) ([]detectedPDFTable, []bool) {
+	used := make([]bool, len(blocks))
+	if len(blocks) < 4 || len(rules) < 2 {
+		return nil, used
+	}
+
+	// Separate horizontal and vertical ruled segments cleanly.
+	var hRules, vRules [][4]float64
+	for _, r := range rules {
+		rw, rh := r[2]-r[0], r[3]-r[1]
+		if rw >= 12.0 && rh <= 3.0 {
+			hRules = append(hRules, r)
+		} else if rh >= 12.0 && rw <= 3.0 {
+			vRules = append(vRules, r)
+		}
+	}
+	if len(hRules) < 2 && (len(hRules) < 1 || len(vRules) < 1) {
+		return nil, used
+	}
+
+	// Find candidate upright blocks (non-heading, non-bullet) intersecting or framed by ruled grid bounds.
+	var cands []int
+	for i, blk := range blocks {
+		if blk.Heading > 0 || blk.IsBullet || strings.TrimSpace(blk.Text) == "" {
+			continue
+		}
+		if blockNearAnyRule(blk.Rect, hRules, vRules, 28.0) {
+			cands = append(cands, i)
+		}
+	}
+	if len(cands) < 4 {
+		return nil, used
+	}
+
+	sort.SliceStable(cands, func(i, j int) bool {
+		yi := 0.5 * (blocks[cands[i]].Rect[1] + blocks[cands[i]].Rect[3])
+		yj := 0.5 * (blocks[cands[j]].Rect[1] + blocks[cands[j]].Rect[3])
+		if math.Abs(yi-yj) > 4.0 {
+			return yi > yj
+		}
+		return blocks[cands[i]].Rect[0] < blocks[cands[j]].Rect[0]
+	})
+
+	// Cluster candidates into horizontal rows.
+	type rowCluster struct {
+		yMin, yMax float64
+		idxs       []int
+	}
+	var rows []rowCluster
+	for _, bi := range cands {
+		b := blocks[bi]
+		yMid := 0.5 * (b.Rect[1] + b.Rect[3])
+		if len(rows) > 0 && yMid >= rows[len(rows)-1].yMin-4.0 && yMid <= rows[len(rows)-1].yMax+4.0 {
+			rc := &rows[len(rows)-1]
+			rc.idxs = append(rc.idxs, bi)
+			rc.yMin = math.Min(rc.yMin, b.Rect[1])
+			rc.yMax = math.Max(rc.yMax, b.Rect[3])
+		} else {
+			rows = append(rows, rowCluster{yMin: b.Rect[1], yMax: b.Rect[3], idxs: []int{bi}})
+		}
+	}
+
+	// Extract contiguous multi-column row bands backed by >= 2 rules.
+	var tables []detectedPDFTable
+	i := 0
+	for i < len(rows) {
+		if len(rows[i].idxs) < 2 {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(rows) && len(rows[j].idxs) >= 2 && (rows[j-1].yMin-rows[j].yMax) <= 36.0 {
+			j++
+		}
+		if j-i >= 2 {
+			var box [4]float64
+			first := true
+			var tRows [][]Block
+			for rIdx := i; rIdx < j; rIdx++ {
+				sort.SliceStable(rows[rIdx].idxs, func(a, b int) bool {
+					return blocks[rows[rIdx].idxs[a]].Rect[0] < blocks[rows[rIdx].idxs[b]].Rect[0]
+				})
+				var rowCells []Block
+				for _, bi := range rows[rIdx].idxs {
+					blk := blocks[bi]
+					rowCells = append(rowCells, blk)
+					if first {
+						box = blk.Rect
+						first = false
+					} else {
+						box[0] = math.Min(box[0], blk.Rect[0])
+						box[1] = math.Min(box[1], blk.Rect[1])
+						box[2] = math.Max(box[2], blk.Rect[2])
+						box[3] = math.Max(box[3], blk.Rect[3])
+					}
+				}
+				tRows = append(tRows, rowCells)
+			}
+			if countIntersectingRules(box, hRules, vRules, 18.0) >= 2 {
+				for rIdx := i; rIdx < j; rIdx++ {
+					for _, bi := range rows[rIdx].idxs {
+						used[bi] = true
+					}
+				}
+				tables = append(tables, detectedPDFTable{yTop: box[3], rows: tRows})
+			}
+		}
+		i = j
+	}
+	return tables, used
+}
+
+func blockNearAnyRule(rect [4]float64, hRules, vRules [][4]float64, tol float64) bool {
+	for _, r := range hRules {
+		if r[2] >= rect[0]-tol && r[0] <= rect[2]+tol && r[3] >= rect[1]-tol && r[1] <= rect[3]+tol {
+			return true
+		}
+	}
+	for _, r := range vRules {
+		if r[2] >= rect[0]-tol && r[0] <= rect[2]+tol && r[3] >= rect[1]-tol && r[1] <= rect[3]+tol {
+			return true
+		}
+	}
+	return false
+}
+
+func countIntersectingRules(box [4]float64, hRules, vRules [][4]float64, tol float64) int {
+	cnt := 0
+	for _, r := range hRules {
+		if r[2] >= box[0]-tol && r[0] <= box[2]+tol && r[3] >= box[1]-tol && r[1] <= box[3]+tol {
+			cnt++
+		}
+	}
+	for _, r := range vRules {
+		if r[2] >= box[0]-tol && r[0] <= box[2]+tol && r[3] >= box[1]-tol && r[1] <= box[3]+tol {
+			cnt++
+		}
+	}
+	return cnt
+}
+
+func appendDetectedTableHTML(htmlBuf, textBuf *strings.Builder, tbl *detectedPDFTable) {
+	if tbl == nil || len(tbl.rows) == 0 {
+		return
+	}
+	htmlBuf.WriteString(`<table class="pdf-table"><tbody>` + "\n")
+	for _, row := range tbl.rows {
+		htmlBuf.WriteString("  <tr>")
+		var rowTexts []string
+		for _, cell := range row {
+			htmlBuf.WriteString("<td>")
+			writeSpansHTML(htmlBuf, cell, false)
+			htmlBuf.WriteString("</td>")
+			rowTexts = append(rowTexts, strings.TrimSpace(cell.Text))
+		}
+		htmlBuf.WriteString("</tr>\n")
+		if textBuf != nil {
+			if textBuf.Len() > 0 {
+				textBuf.WriteString("\n")
+			}
+			textBuf.WriteString(strings.Join(rowTexts, "\t"))
+		}
+	}
+	htmlBuf.WriteString("</tbody></table>\n")
 }

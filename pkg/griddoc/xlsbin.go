@@ -2,6 +2,9 @@ package griddoc
 
 import (
 	"bytes"
+	"crypto/md5"
+	"crypto/rc4"
+	"crypto/sha1"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -15,42 +18,52 @@ import (
 
 // BIFF8 record opcodes (MS-XLS)
 const (
-	biffEOF         = 0x000A
-	biffExternSheet = 0x0017
-	biffName        = 0x0018
-	biffDateMode    = 0x0022
-	biffExternName  = 0x0023
-	biffFilePass    = 0x002F
-	biffFont        = 0x0031
-	biffContinue    = 0x003C
-	biffPane        = 0x0041
-	biffCodePage    = 0x0042
-	biffColInfo     = 0x007D
-	biffBoundSheet  = 0x0085
-	biffPalette     = 0x0092
-	biffMulRK       = 0x00BD
-	biffMulBlank    = 0x00BE
-	biffRString     = 0x00D6
-	biffXF          = 0x00E0
-	biffMergedCells = 0x00E5
-	biffSST         = 0x00FC
-	biffLabelSST    = 0x00FD
-	biffSupBook     = 0x01AE
-	biffBlank       = 0x0201
-	biffNumber      = 0x0203
-	biffLabel       = 0x0204
-	biffBoolErr     = 0x0205
-	biffFormula     = 0x0006
-	biffFormulaAlt  = 0x0406
-	biffString      = 0x0207
-	biffRow         = 0x0208
-	biffArray       = 0x0221
-	biffTableOp     = 0x0236
-	biffWindow2     = 0x023E
-	biffRK          = 0x027E
-	biffFormat      = 0x041E
-	biffShrFmla     = 0x04BC
-	biffBOF         = 0x0809
+	biffEOF              = 0x000A
+	biffExternSheet      = 0x0017
+	biffName             = 0x0018
+	biffNote             = 0x001C
+	biffDateMode         = 0x0022
+	biffExternName       = 0x0023
+	biffFilePass         = 0x002F
+	biffFont             = 0x0031
+	biffContinue         = 0x003C
+	biffPane             = 0x0041
+	biffCodePage         = 0x0042
+	biffDefColWidth      = 0x0055
+	biffObj              = 0x005D
+	biffColInfo          = 0x007D
+	biffBoundSheet       = 0x0085
+	biffPalette          = 0x0092
+	biffAutoFilterInfo   = 0x009D
+	biffAutoFilter       = 0x009E
+	biffMulRK            = 0x00BD
+	biffMulBlank         = 0x00BE
+	biffRString          = 0x00D6
+	biffXF               = 0x00E0
+	biffMergedCells      = 0x00E5
+	biffSST              = 0x00FC
+	biffLabelSST         = 0x00FD
+	biffSupBook          = 0x01AE
+	biffCondFmt          = 0x01B0
+	biffCF               = 0x01B1
+	biffTxO              = 0x01B6
+	biffBlank            = 0x0201
+	biffNumber           = 0x0203
+	biffLabel            = 0x0204
+	biffBoolErr          = 0x0205
+	biffFormula          = 0x0006
+	biffFormulaAlt       = 0x0406
+	biffString           = 0x0207
+	biffRow              = 0x0208
+	biffArray            = 0x0221
+	biffDefaultRowHeight = 0x0225
+	biffTableOp          = 0x0236
+	biffWindow2          = 0x023E
+	biffRK               = 0x027E
+	biffStyle            = 0x0293
+	biffFormat           = 0x041E
+	biffShrFmla          = 0x04BC
+	biffBOF              = 0x0809
 )
 
 type biffRecord struct {
@@ -165,19 +178,52 @@ func parseXLSBytes(data []byte) (*Workbook, error) {
 		sheetType  byte
 		name       string
 	}
+	type pendingXlsName struct {
+		name   string
+		scope  *int
+		hidden bool
+		rgce   []byte
+	}
+	var pendingNames []pendingXlsName
+	var links biffFormulaLinks
 	var sheetMetas []boundSheetMeta
 	var sst []string
-	var links biffFormulaLinks
+	triedVelvet := false
+
+rescanGlobals:
+	copy(palette, ExcelIndexedPalette[:])
+	formats = make(map[int]string)
+	fonts = fonts[:0]
+	xfs = xfs[:0]
+	sheetMetas = sheetMetas[:0]
+	sst = nil
+	links = biffFormulaLinks{}
+	pendingNames = pendingNames[:0]
 
 	pos := 0
 	for pos+4 <= len(wbStream) {
-		recID, recData, nextPos := nextBIFFRecord(wbStream, pos)
+		rawID, rawData, rawNext := nextBIFFRecord(wbStream, pos)
+		var recID uint16
+		var recData []byte
+		var nextPos int
+		if rawID == biffSST {
+			recID, recData, nextPos = rawID, rawData, rawNext
+		} else {
+			recID, recData, nextPos = nextBIFFRecordMerged(wbStream, pos)
+		}
 		pos = nextPos
 		if recID == biffEOF {
 			break
 		}
 		switch recID {
 		case biffFilePass:
+			if !triedVelvet {
+				triedVelvet = true
+				if decStream, decErr := decryptBIFF8Stream(wbStream, "VelvetSweatshop"); decErr == nil {
+					wbStream = decStream
+					goto rescanGlobals
+				}
+			}
 			return nil, fmt.Errorf("this .xls workbook is password-protected (encrypted)")
 		case biffDateMode:
 			if len(recData) >= 2 {
@@ -211,7 +257,7 @@ func parseXLSBytes(data []byte) (*Workbook, error) {
 				fonts = append(fonts, rawXlsFont{
 					name:      name,
 					size:      ht,
-					bold:      boldness >= 700 || (grbit&0x01) != 0,
+					bold:      boldness >= 600 || (grbit&0x01) != 0,
 					italic:    (grbit & 0x02) != 0,
 					underline: ul != 0,
 					strike:    (grbit & 0x08) != 0,
@@ -317,12 +363,27 @@ func parseXLSBytes(data []byte) (*Workbook, error) {
 			if len(recData) >= 16 && len(links.names) < MaxZipEntries {
 				flags := binary.LittleEndian.Uint16(recData[0:2])
 				cch := int(recData[3])
+				cce := int(binary.LittleEndian.Uint16(recData[4:6]))
+				itab := int(binary.LittleEndian.Uint16(recData[8:10]))
 				strFlags := recData[14]
-				name, _ := decodeBIFF8StringBody(recData, 15, cch, strFlags)
+				name, rgceOff := decodeBIFF8StringBody(recData, 15, cch, strFlags)
 				if (flags & 0x0020) != 0 {
-					name = ""
+					name = "_xlnm." + name
 				}
 				links.names = append(links.names, name)
+				if cce > 0 && rgceOff+cce <= len(recData) && name != "" {
+					var sc *int
+					if itab > 0 {
+						s := itab - 1
+						sc = &s
+					}
+					pendingNames = append(pendingNames, pendingXlsName{
+						name:   name,
+						scope:  sc,
+						hidden: (flags & 0x0001) != 0,
+						rgce:   append([]byte(nil), recData[rgceOff:rgceOff+cce]...),
+					})
+				}
 			}
 		case biffBoundSheet:
 			if len(recData) >= 8 && len(sheetMetas) < MaxSheets {
@@ -432,6 +493,16 @@ func parseXLSBytes(data []byte) (*Workbook, error) {
 	for _, sm := range sheetMetas {
 		links.sheets = append(links.sheets, sm.name)
 	}
+	for _, pn := range pendingNames {
+		if fml := decompileBIFFFormula(pn.rgce, nil, 0, 0, false, &links, false); fml != "" {
+			wb.DefinedNames = append(wb.DefinedNames, DefinedName{
+				Name:    pn.name,
+				Formula: fml,
+				Scope:   pn.scope,
+				Hidden:  pn.hidden,
+			})
+		}
+	}
 
 	// Parse each worksheet substream directly from wbStream[sm.offset:] without O(N^2) full-stream splitting.
 	cellBudget := MaxExpandedCells
@@ -442,10 +513,17 @@ func parseXLSBytes(data []byte) (*Workbook, error) {
 		if sm.offset < 0 || sm.offset >= len(wbStream) {
 			continue
 		}
-		sh, parsedCells := parseBIFF8SheetStream(wbStream[sm.offset:], sm.name, sm.visibility, wb, sst, &links, cellBudget)
+		sh, parsedCells := parseBIFF8SheetStreamWithPalette(wbStream[sm.offset:], sm.name, sm.visibility, wb, sst, palette, &links, cellBudget)
 		cellBudget -= parsedCells
 		if cellBudget < 0 {
 			cellBudget = 0
+		}
+		for _, dn := range wb.DefinedNames {
+			if strings.EqualFold(dn.Name, "_xlnm._FilterDatabase") && dn.Scope != nil && *dn.Scope == len(wb.Sheets) {
+				if sh.AutoFilter == "" {
+					sh.AutoFilter = strings.TrimPrefix(dn.Formula, "=")
+				}
+			}
 		}
 		if sh.Name == "" {
 			sh.Name = fmt.Sprintf("Sheet%d", idx+1)
@@ -456,7 +534,233 @@ func parseXLSBytes(data []byte) (*Workbook, error) {
 	if len(wb.Sheets) == 0 {
 		return nil, fmt.Errorf("no worksheet found in .xls workbook")
 	}
+	evaluateUncachedFormulas(wb)
+	applyConditionalFormatting(wb)
 	return wb, nil
+}
+
+func nextBIFFRecordMerged(stream []byte, pos int) (id uint16, data []byte, nextPos int) {
+	id, data, nextPos = nextBIFFRecord(stream, pos)
+	if id == biffContinue {
+		return id, data, nextPos
+	}
+	var merged []byte
+	for nextPos+4 <= len(stream) && binary.LittleEndian.Uint16(stream[nextPos:nextPos+2]) == biffContinue {
+		_, cData, cNext := nextBIFFRecord(stream, nextPos)
+		if merged == nil {
+			merged = make([]byte, len(data), len(data)+len(cData))
+			copy(merged, data)
+		}
+		if len(merged)+len(cData) <= 4*1024*1024 {
+			merged = append(merged, cData...)
+		}
+		nextPos = cNext
+	}
+	if merged != nil {
+		return id, merged, nextPos
+	}
+	return id, data, nextPos
+}
+
+func decryptBIFF8Stream(stream []byte, password string) ([]byte, error) {
+	out := make([]byte, len(stream))
+	copy(out, stream)
+
+	var filepass []byte
+	pos := 0
+	for pos+4 <= len(out) {
+		id, rec, next := nextBIFFRecord(out, pos)
+		pos = next
+		if id == biffEOF {
+			break
+		}
+		if id == biffFilePass {
+			filepass = rec
+			break
+		}
+	}
+	if len(filepass) < 6 {
+		return nil, fmt.Errorf("missing FilePass record")
+	}
+	encType := binary.LittleEndian.Uint16(filepass[0:2])
+	if encType != 1 {
+		return nil, fmt.Errorf("unsupported encryption type %d", encType)
+	}
+	vMajor := binary.LittleEndian.Uint16(filepass[2:4])
+	vMinor := binary.LittleEndian.Uint16(filepass[4:6])
+
+	pwUTF16 := utf16.Encode([]rune(password))
+	pwBytes := make([]byte, len(pwUTF16)*2)
+	for i, u := range pwUTF16 {
+		binary.LittleEndian.PutUint16(pwBytes[i*2:], u)
+	}
+
+	var isCryptoAPI bool
+	var h0 [20]byte
+	var keyBits uint32
+	var rc4Base [5]byte
+
+	switch {
+	case vMajor == 1 && vMinor == 1:
+		if len(filepass) < 54 {
+			return nil, fmt.Errorf("truncated RC4 1.1 FilePass")
+		}
+		salt := filepass[6:22]
+		verifier := append([]byte(nil), filepass[22:38]...)
+		verifierHash := append([]byte(nil), filepass[38:54]...)
+		h0md5 := md5.Sum(pwBytes)
+		m := md5.New()
+		for i := 0; i < 16; i++ {
+			m.Write(h0md5[:5])
+			m.Write(salt)
+		}
+		copy(rc4Base[:], m.Sum(nil)[:5])
+		blk0 := md5.Sum(append(append([]byte(nil), rc4Base[:]...), 0, 0, 0, 0))
+		c, _ := rc4.NewCipher(blk0[:])
+		c.XORKeyStream(verifier, verifier)
+		c.XORKeyStream(verifierHash, verifierHash)
+		vCheck := md5.Sum(verifier)
+		if !bytes.Equal(vCheck[:], verifierHash) {
+			return nil, fmt.Errorf("wrong password")
+		}
+	case (vMajor >= 2 && vMajor <= 4) && vMinor == 2:
+		isCryptoAPI = true
+		if len(filepass) < 14 {
+			return nil, fmt.Errorf("truncated CryptoAPI FilePass")
+		}
+		flags := binary.LittleEndian.Uint32(filepass[6:10])
+		if (flags&0x10) != 0 || (flags&0x20) != 0 {
+			return nil, fmt.Errorf("unsupported CryptoAPI cipher flags")
+		}
+		hdrSize := int(binary.LittleEndian.Uint32(filepass[10:14]))
+		hdrEnd := 14 + hdrSize
+		if hdrSize < 32 || hdrEnd+40 > len(filepass) {
+			return nil, fmt.Errorf("truncated CryptoAPI header")
+		}
+		hdr := filepass[14:hdrEnd]
+		alg := binary.LittleEndian.Uint32(hdr[8:12])
+		algHash := binary.LittleEndian.Uint32(hdr[12:16])
+		keyBits = binary.LittleEndian.Uint32(hdr[16:20])
+		if keyBits == 0 {
+			keyBits = 40
+		}
+		if (alg != 0 && alg != 0x6801) || (algHash != 0 && algHash != 0x8004) || keyBits < 40 || keyBits > 128 || keyBits%8 != 0 {
+			return nil, fmt.Errorf("unsupported CryptoAPI params")
+		}
+		vOff := hdrEnd
+		if binary.LittleEndian.Uint32(filepass[vOff:vOff+4]) != 16 || binary.LittleEndian.Uint32(filepass[vOff+36:vOff+40]) != 20 || vOff+60 > len(filepass) {
+			return nil, fmt.Errorf("invalid CryptoAPI verifier")
+		}
+		salt := filepass[vOff+4 : vOff+20]
+		verifier := append([]byte(nil), filepass[vOff+20:vOff+36]...)
+		verifierHash := append([]byte(nil), filepass[vOff+40:vOff+60]...)
+		s := sha1.New()
+		s.Write(salt)
+		s.Write(pwBytes)
+		copy(h0[:], s.Sum(nil))
+		var key [16]byte
+		blk0 := sha1.Sum(append(append([]byte(nil), h0[:]...), 0, 0, 0, 0))
+		keyLen := int(keyBits / 8)
+		copy(key[:keyLen], blk0[:keyLen])
+		useKey := key[:keyLen]
+		if keyBits == 40 {
+			useKey = key[:]
+		}
+		c, _ := rc4.NewCipher(useKey)
+		c.XORKeyStream(verifier, verifier)
+		c.XORKeyStream(verifierHash, verifierHash)
+		vCheck := sha1.Sum(verifier)
+		if !bytes.Equal(vCheck[:], verifierHash) {
+			return nil, fmt.Errorf("wrong password")
+		}
+	default:
+		return nil, fmt.Errorf("unsupported FilePass version %d.%d", vMajor, vMinor)
+	}
+
+	makeCipher := func(blk uint32) *rc4.Cipher {
+		var le [4]byte
+		binary.LittleEndian.PutUint32(le[:], blk)
+		if !isCryptoAPI {
+			h := md5.Sum(append(append([]byte(nil), rc4Base[:]...), le[:]...))
+			c, _ := rc4.NewCipher(h[:])
+			return c
+		}
+		s := sha1.New()
+		s.Write(h0[:])
+		s.Write(le[:])
+		h := s.Sum(nil)
+		var key [16]byte
+		keyLen := int(keyBits / 8)
+		copy(key[:keyLen], h[:keyLen])
+		useKey := key[:keyLen]
+		if keyBits == 40 {
+			useKey = key[:]
+		}
+		c, _ := rc4.NewCipher(useKey)
+		return c
+	}
+
+	curBlk := ^uint32(0)
+	var cipher *rc4.Cipher
+	streamOffset := 0
+	pos = 0
+	for pos+4 <= len(out) {
+		id := binary.LittleEndian.Uint16(out[pos : pos+2])
+		sz := int(binary.LittleEndian.Uint16(out[pos+2 : pos+4]))
+		start := pos + 4
+		end := start + sz
+		if end > len(out) {
+			end = len(out)
+		}
+		clearLen := 0
+		switch id {
+		case biffBOF, biffFilePass, 0x0194, 0x0195, 0x00E1, 0x0196, 0x0138:
+			clearLen = sz
+		case biffBoundSheet:
+			clearLen = 4
+		}
+		from := start + clearLen
+		if from > end {
+			from = end
+		}
+		// Advance keystream offset across header + unencrypted prefix in 1024-byte blocks.
+		skipBytes := from - streamOffset
+		if skipBytes > 0 {
+			for skipBytes > 0 {
+				blk := uint32(streamOffset / 1024)
+				if blk != curBlk {
+					curBlk = blk
+					cipher = makeCipher(blk)
+				}
+				rem := 1024 - (streamOffset % 1024)
+				take := skipBytes
+				if take > rem {
+					take = rem
+				}
+				dummy := make([]byte, take)
+				cipher.XORKeyStream(dummy, dummy)
+				streamOffset += take
+				skipBytes -= take
+			}
+		}
+		for from < end {
+			blk := uint32(from / 1024)
+			if blk != curBlk {
+				curBlk = blk
+				cipher = makeCipher(blk)
+			}
+			rem := 1024 - (from % 1024)
+			chunk := end - from
+			if chunk > rem {
+				chunk = rem
+			}
+			cipher.XORKeyStream(out[from:from+chunk], out[from:from+chunk])
+			from += chunk
+			streamOffset = from
+		}
+		pos = start + sz
+	}
+	return out, nil
 }
 
 func nextBIFFRecord(stream []byte, pos int) (id uint16, data []byte, nextPos int) {
@@ -473,6 +777,10 @@ func nextBIFFRecord(stream []byte, pos int) (id uint16, data []byte, nextPos int
 }
 
 func parseBIFF8SheetStream(substream []byte, name, vis string, wb *Workbook, sst []string, links *biffFormulaLinks, cellBudget int) (Sheet, int) {
+	return parseBIFF8SheetStreamWithPalette(substream, name, vis, wb, sst, ExcelIndexedPalette[:], links, cellBudget)
+}
+
+func parseBIFF8SheetStreamWithPalette(substream []byte, name, vis string, wb *Workbook, sst []string, palette []uint32, links *biffFormulaLinks, cellBudget int) (Sheet, int) {
 	showGrid := true
 	sh := Sheet{
 		Name:               name,
@@ -495,13 +803,26 @@ func parseBIFF8SheetStream(substream []byte, name, vis string, wb *Workbook, sst
 		anchor [2]int
 	}
 	type rawBiffFormula struct {
-		rgce []byte
-		rgcb []byte
+		rgce    []byte
+		rgcb    []byte
+		isArray bool
+		r0, r1  int
+		c0, c1  int
 	}
 	sharedFmlas := make(map[[2]int]rawBiffFormula)
 	var pendingShared []pendingBiffShared
 	var lastFormulaPos [2]int
 	hasLastFormula := false
+	noteObjID := -1
+	noteTexts := make(map[int]string)
+	type biffPendingNote struct {
+		row, col, objID int
+		author          string
+	}
+	var pendingNotes []biffPendingNote
+	var curCFSqref string
+	var curCFR0, curCFC0 int
+	hasCurCF := false
 
 	getRow := func(rIdx int) *Row {
 		if r, ok := rowMap[rIdx]; ok {
@@ -543,7 +864,7 @@ func parseBIFF8SheetStream(substream []byte, name, vis string, wb *Workbook, sst
 			c.Display = disp
 			c.DisplayColor = dCol
 		}
-		if c.Type != CellEmpty || c.StyleIdx > 0 {
+		if c.Type != CellEmpty || c.StyleIdx > 0 || c.Formula != "" {
 			r := getRow(rIdx)
 			r.Cells = append(r.Cells, c)
 			parsedCount++
@@ -559,7 +880,15 @@ func parseBIFF8SheetStream(substream []byte, name, vis string, wb *Workbook, sst
 	bofDepth := 0
 	pos := 0
 	for pos+4 <= len(substream) {
-		recID, recData, nextPos := nextBIFFRecord(substream, pos)
+		rawID, rawData, rawNext := nextBIFFRecord(substream, pos)
+		var recID uint16
+		var recData []byte
+		var nextPos int
+		if rawID == biffString || rawID == biffTxO {
+			recID, recData, nextPos = rawID, rawData, rawNext
+		} else {
+			recID, recData, nextPos = nextBIFFRecordMerged(substream, pos)
+		}
 		pos = nextPos
 		if recID == biffBOF {
 			bofDepth++
@@ -577,6 +906,21 @@ func parseBIFF8SheetStream(substream []byte, name, vis string, wb *Workbook, sst
 		}
 
 		switch recID {
+		case biffDefColWidth:
+			if len(recData) >= 2 {
+				chars := binary.LittleEndian.Uint16(recData[0:2])
+				if chars > 0 {
+					sh.DefaultColWidthPx = ColWidthToPx(float64(chars))
+				}
+			}
+		case biffDefaultRowHeight:
+			if len(recData) >= 4 {
+				flags := binary.LittleEndian.Uint16(recData[0:2])
+				ht := binary.LittleEndian.Uint16(recData[2:4])
+				if (flags&0x02) == 0 && ht > 0 {
+					sh.DefaultRowHeightPx = PtToPx(float64(ht) / 20.0)
+				}
+			}
 		case biffColInfo:
 			if len(recData) >= 10 {
 				c1 := int(binary.LittleEndian.Uint16(recData[0:2]))
@@ -598,13 +942,43 @@ func parseBIFF8SheetStream(substream []byte, name, vis string, wb *Workbook, sst
 		case biffRow:
 			if len(recData) >= 16 {
 				rIdx := int(binary.LittleEndian.Uint16(recData[0:2]))
+				if rIdx < 0 || rIdx >= MaxRows {
+					continue
+				}
 				miyRw := binary.LittleEndian.Uint16(recData[6:8])
 				grbit := binary.LittleEndian.Uint16(recData[12:14])
-				if (miyRw&0x8000) == 0 && (miyRw&0x7FFF) > 0 {
+				ixfe := int(binary.LittleEndian.Uint16(recData[14:16]) & 0x0FFF)
+				hasHeight := (miyRw&0x8000) == 0 && (miyRw&0x7FFF) > 0
+				isHidden := (grbit & 0x20) != 0
+				outlineLvl := int(grbit & 0x07)
+				collapsed := (grbit & 0x10) != 0
+				hasRowStyle := (grbit&0x80) != 0 && ixfe > 0
+				if hasHeight {
 					sh.RowHeights[rIdx] = PtToPx(float64(miyRw&0x7FFF) / 20.0)
 				}
-				if (grbit & 0x20) != 0 {
+				if isHidden {
 					sh.HiddenRows[rIdx] = true
+				}
+				if outlineLvl > sh.OutlineLevelRow {
+					sh.OutlineLevelRow = outlineLvl
+				}
+				if hasHeight || isHidden || outlineLvl > 0 || collapsed || hasRowStyle {
+					r := getRow(rIdx)
+					if hasHeight {
+						r.HeightPx = sh.RowHeights[rIdx]
+					}
+					if isHidden {
+						r.Hidden = true
+					}
+					if outlineLvl > 0 {
+						r.OutlineLevel = outlineLvl
+					}
+					if collapsed {
+						r.Collapsed = true
+					}
+					if rIdx+1 > sh.MaxRow {
+						sh.MaxRow = rIdx + 1
+					}
 				}
 			}
 		case biffWindow2:
@@ -822,6 +1196,107 @@ func parseBIFF8SheetStream(substream []byte, name, vis string, wb *Workbook, sst
 					}
 				}
 			}
+		case biffArray:
+			if hasLastFormula && len(recData) >= 14 {
+				r0 := int(binary.LittleEndian.Uint16(recData[0:2]))
+				r1 := int(binary.LittleEndian.Uint16(recData[2:4]))
+				c0 := int(recData[4])
+				c1 := int(recData[5])
+				cce := int(binary.LittleEndian.Uint16(recData[12:14]))
+				if cce > 0 && 14+cce <= len(recData) {
+					rgce := recData[14 : 14+cce]
+					rgcb := recData[14+cce:]
+					sharedFmlas[lastFormulaPos] = rawBiffFormula{
+						rgce:    rgce,
+						rgcb:    rgcb,
+						isArray: true,
+						r0:      r0,
+						r1:      r1,
+						c0:      c0,
+						c1:      c1,
+					}
+				}
+			}
+		case biffObj:
+			noteObjID = -1
+			if len(recData) >= 8 {
+				ft := binary.LittleEndian.Uint16(recData[0:2])
+				ot := binary.LittleEndian.Uint16(recData[4:6])
+				id := int(binary.LittleEndian.Uint16(recData[6:8]))
+				if ft == 0x0015 && ot == 0x19 {
+					noteObjID = id
+				}
+			}
+		case biffTxO:
+			var txChunks [][]byte
+			for pos+4 <= len(substream) && binary.LittleEndian.Uint16(substream[pos:pos+2]) == biffContinue {
+				_, cData, cNext := nextBIFFRecord(substream, pos)
+				pos = cNext
+				txChunks = append(txChunks, cData)
+			}
+			if noteObjID >= 0 && len(recData) >= 12 {
+				cch := int(binary.LittleEndian.Uint16(recData[10:12]))
+				if txt := decodeBIFF8TxOText(txChunks, cch); txt != "" {
+					noteTexts[noteObjID] = txt
+				}
+				noteObjID = -1
+			}
+		case biffNote:
+			if len(recData) >= 9 {
+				r := int(binary.LittleEndian.Uint16(recData[0:2]))
+				c := int(binary.LittleEndian.Uint16(recData[2:4]))
+				objID := int(binary.LittleEndian.Uint16(recData[6:8]))
+				auth, _ := readBIFF8String16(recData, 8)
+				pendingNotes = append(pendingNotes, biffPendingNote{row: r, col: c, objID: objID, author: auth})
+			}
+		case biffCondFmt:
+			hasCurCF = false
+			if len(recData) >= 14 {
+				curCFR0 = int(binary.LittleEndian.Uint16(recData[4:6]))
+				curCFC0 = int(binary.LittleEndian.Uint16(recData[8:10]))
+				nRanges := int(binary.LittleEndian.Uint16(recData[12:14]))
+				var sq []string
+				for k := 0; k < nRanges && 14+(k+1)*8 <= len(recData); k++ {
+					off := 14 + k*8
+					r0 := int(binary.LittleEndian.Uint16(recData[off : off+2]))
+					r1 := int(binary.LittleEndian.Uint16(recData[off+2 : off+4]))
+					c0 := int(binary.LittleEndian.Uint16(recData[off+4 : off+6]))
+					c1 := int(binary.LittleEndian.Uint16(recData[off+6 : off+8]))
+					if r0 <= r1 && c0 <= c1 {
+						sq = append(sq, fmt.Sprintf("%s%d:%s%d", ColToLetters(c0), r0+1, ColToLetters(c1), r1+1))
+					}
+				}
+				if len(sq) > 0 {
+					curCFSqref = strings.Join(sq, " ")
+					hasCurCF = true
+				}
+			}
+		case biffCF:
+			if hasCurCF && len(sh.cfRules) < 4096 {
+				if rule, dxf, ok := parseBIFF8CFRule(recData, curCFSqref, curCFR0, curCFC0, palette, links); ok {
+					dIdx := len(wb.dxfs)
+					wb.dxfs = append(wb.dxfs, dxf)
+					rule.DxfID = &dIdx
+					sh.cfRules = append(sh.cfRules, rule)
+				}
+			}
+		}
+	}
+
+	if len(pendingNotes) > 0 && len(noteTexts) > 0 {
+		for _, pn := range pendingNotes {
+			txt := noteTexts[pn.objID]
+			if txt == "" {
+				continue
+			}
+			if rowPtr, exists := rowMap[pn.row]; exists {
+				for ci := range rowPtr.Cells {
+					if rowPtr.Cells[ci].Col == pn.col {
+						rowPtr.Cells[ci].Comment = &Comment{Author: pn.author, Text: txt}
+						break
+					}
+				}
+			}
 		}
 	}
 
@@ -836,7 +1311,11 @@ func parseBIFF8SheetStream(substream []byte, name, vis string, wb *Workbook, sst
 			if !ok {
 				continue
 			}
-			fml := decompileBIFFFormula(sf.rgce, sf.rgcb, p.row, p.col, true, links, false)
+			baseR, baseC := p.row, p.col
+			if sf.isArray {
+				baseR, baseC = sf.r0, sf.c0
+			}
+			fml := decompileBIFFFormula(sf.rgce, sf.rgcb, baseR, baseC, !sf.isArray, links, false)
 			if fml == "" {
 				continue
 			}
@@ -844,6 +1323,10 @@ func parseBIFF8SheetStream(substream []byte, name, vis string, wb *Workbook, sst
 				for ci := range rowPtr.Cells {
 					if rowPtr.Cells[ci].Col == p.col && rowPtr.Cells[ci].Formula == "" {
 						rowPtr.Cells[ci].Formula = fml
+						if sf.isArray && sf.r0 == p.row && sf.c0 == p.col {
+							rowPtr.Cells[ci].arraySpillRef = fmt.Sprintf("%s%d:%s%d", ColToLetters(sf.c0), sf.r0+1, ColToLetters(sf.c1), sf.r1+1)
+							sh.hasArrayAnchors = true
+						}
 						sharedBytes += len(fml)
 						break
 					}
@@ -1163,4 +1646,188 @@ func extractOLESummary(stream []byte, wb *Workbook) {
 			}
 		}
 	}
+}
+
+func decodeBIFF8TxOText(chunks [][]byte, cch int) string {
+	if cch <= 0 || len(chunks) == 0 {
+		return ""
+	}
+	if cch > 32767 {
+		cch = 32767
+	}
+	u := make([]uint16, 0, cch)
+	for _, ch := range chunks {
+		if len(u) >= cch || len(ch) < 1 {
+			break
+		}
+		flag := ch[0]
+		rest := ch[1:]
+		if (flag & 1) != 0 {
+			for i := 0; i+1 < len(rest) && len(u) < cch; i += 2 {
+				u = append(u, binary.LittleEndian.Uint16(rest[i:i+2]))
+			}
+		} else {
+			for _, b := range rest {
+				if len(u) >= cch {
+					break
+				}
+				u = append(u, uint16(b))
+			}
+		}
+	}
+	return string(utf16.Decode(u))
+}
+
+func parseBIFF8CFRule(recData []byte, sqref string, baseRow, baseCol int, palette []uint32, links *biffFormulaLinks) (xlsxCFRule, dxfStyle, bool) {
+	if len(recData) < 12 {
+		return xlsxCFRule{}, dxfStyle{}, false
+	}
+	kind := recData[0]
+	opCode := recData[1]
+	cce1 := int(binary.LittleEndian.Uint16(recData[2:4]))
+	cce2 := int(binary.LittleEndian.Uint16(recData[4:6]))
+	flags := binary.LittleEndian.Uint32(recData[6:10])
+	flags2 := binary.LittleEndian.Uint16(recData[10:12])
+	off := 12
+
+	var dxf dxfStyle
+	resolveColor := func(icv int) string {
+		if icv < 0 || icv == 0x40 || icv == 0x41 || icv == 0x7FFF || icv >= len(palette) {
+			return ""
+		}
+		return formatRGB(palette[icv])
+	}
+
+	if (flags & (1 << 25)) != 0 {
+		if (flags2 & 1) != 0 {
+			if off+2 > len(recData) {
+				return xlsxCFRule{}, dxfStyle{}, false
+			}
+			off += 2
+			nf, nextOff := readBIFF8String16(recData, off)
+			dxf.NumFmt = nf
+			off = nextOff
+		} else {
+			if off+2 > len(recData) {
+				return xlsxCFRule{}, dxfStyle{}, false
+			}
+			dxf.NumFmt = BuiltinNumFmt(int(recData[off+1]))
+			off += 2
+		}
+	}
+	if (flags & (1 << 26)) != 0 {
+		if off+118 > len(recData) {
+			return xlsxCFRule{}, dxfStyle{}, false
+		}
+		b := recData[off : off+118]
+		off += 118
+		options := binary.LittleEndian.Uint32(b[68:72])
+		weight := binary.LittleEndian.Uint16(b[72:74])
+		ul := b[76]
+		icv := int(binary.LittleEndian.Uint32(b[80:84]))
+		styleUnset := binary.LittleEndian.Uint32(b[88:92])
+		ulUnset := binary.LittleEndian.Uint32(b[96:100]) != 0
+		weightUnset := binary.LittleEndian.Uint32(b[100:104]) != 0
+		if !weightUnset {
+			v := weight >= 600
+			dxf.Bold = &v
+		}
+		if (styleUnset & 0x02) == 0 {
+			v := (options & 0x02) != 0
+			dxf.Italic = &v
+		}
+		if (styleUnset & 0x80) == 0 {
+			v := (options & 0x80) != 0
+			dxf.Strike = &v
+		}
+		if !ulUnset {
+			v := ul != 0
+			dxf.Underline = &v
+		}
+		if icv >= 0 && icv != 0x7FFF {
+			dxf.FontColor = resolveColor(icv)
+		}
+	}
+	if (flags & (1 << 27)) != 0 {
+		if off+8 > len(recData) {
+			return xlsxCFRule{}, dxfStyle{}, false
+		}
+		off += 8
+	}
+	if (flags & (1 << 28)) != 0 {
+		if off+8 > len(recData) {
+			return xlsxCFRule{}, dxfStyle{}, false
+		}
+		a := binary.LittleEndian.Uint32(recData[off : off+4])
+		b := binary.LittleEndian.Uint32(recData[off+4 : off+8])
+		off += 8
+		mkEdge := func(unset bool, dg, icv uint32) *BorderSide {
+			if unset || (dg&0x0F) == 0 {
+				return nil
+			}
+			return &BorderSide{Style: biffBorderStyle(dg & 0x0F), Color: resolveColor(int(icv & 0x7F))}
+		}
+		dxf.BorderLeft = mkEdge((flags&(1<<10)) != 0, a, a>>16)
+		dxf.BorderRight = mkEdge((flags&(1<<11)) != 0, a>>4, a>>23)
+		dxf.BorderTop = mkEdge((flags&(1<<12)) != 0, a>>8, b)
+		dxf.BorderBottom = mkEdge((flags&(1<<13)) != 0, a>>12, b>>7)
+	}
+	if (flags & (1 << 29)) != 0 {
+		if off+4 > len(recData) {
+			return xlsxCFRule{}, dxfStyle{}, false
+		}
+		p1 := binary.LittleEndian.Uint16(recData[off : off+2])
+		p2 := binary.LittleEndian.Uint16(recData[off+2 : off+4])
+		off += 4
+		pat := (p1 >> 10) & 0x3F
+		fgIdx := int(p2 & 0x7F)
+		bgIdx := int((p2 >> 7) & 0x7F)
+		if (flags&(1<<16)) == 0 && pat == 1 {
+			if (flags & (1 << 17)) == 0 {
+				dxf.FillColor = resolveColor(fgIdx)
+			}
+		} else {
+			if (flags & (1 << 18)) == 0 {
+				dxf.FillColor = resolveColor(bgIdx)
+			}
+			if dxf.FillColor == "" && (flags&(1<<17)) == 0 {
+				dxf.FillColor = resolveColor(fgIdx)
+			}
+		}
+	}
+	if (flags & (1 << 30)) != 0 {
+		if off+2 > len(recData) {
+			return xlsxCFRule{}, dxfStyle{}, false
+		}
+		off += 2
+	}
+
+	var formulas []string
+	if cce1 > 0 && off+cce1 <= len(recData) {
+		if f1 := decompileBIFFFormula(recData[off:off+cce1], nil, baseRow, baseCol, false, links, false); f1 != "" {
+			formulas = append(formulas, strings.TrimPrefix(f1, "="))
+		}
+		off += cce1
+	}
+	if cce2 > 0 && off+cce2 <= len(recData) {
+		if f2 := decompileBIFFFormula(recData[off:off+cce2], nil, baseRow, baseCol, false, links, false); f2 != "" {
+			formulas = append(formulas, strings.TrimPrefix(f2, "="))
+		}
+	}
+
+	rule := xlsxCFRule{
+		Sqref:    sqref,
+		Priority: 1,
+		Formulas: formulas,
+	}
+	if kind == 2 {
+		rule.RuleType = "expression"
+	} else {
+		rule.RuleType = "cellIs"
+		ops := []string{"", "between", "notBetween", "equal", "notEqual", "greaterThan", "lessThan", "greaterThanOrEqual", "lessThanOrEqual"}
+		if int(opCode) < len(ops) {
+			rule.Operator = ops[opCode]
+		}
+	}
+	return rule, dxf, true
 }

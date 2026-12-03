@@ -1,6 +1,7 @@
 package deckdoc
 
 import (
+	"maps"
 	"archive/zip"
 	"bytes"
 	"encoding/xml"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ParsePPTXBytes parses an OOXML presentation (.pptx, .pptm, .potx, .potm, .ppsx, .ppsm).
@@ -102,7 +104,7 @@ func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 				deck.SlideHeightPt = emuToPt(cy)
 			}
 		case "defaultTextStyle":
-			deck.Theme.DefaultText = parseTextListStyle(dec, "defaultTextStyle", deck.Theme, deck.Theme.ColorMap)
+			deck.Theme.DefaultText = parseTextListStyle(dec, "defaultTextStyle", deck.Theme, deck.Theme.ColorMap, &pptxParseCtx{rels: presRels, theme: deck.Theme, clrMap: deck.Theme.ColorMap})
 		case "sldId":
 			rid := xAttr(se.Attr, "id")
 			for _, a := range se.Attr {
@@ -164,12 +166,26 @@ func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 		return deck.Theme
 	}
 
-	var loadMaster func(masterPath string) *pptxMaster
-	loadMaster = func(masterPath string) *pptxMaster {
+	clrMapCacheKey := func(path string, clrMap map[string]string) string {
+		if len(clrMap) == 0 {
+			return path
+		}
+		var b strings.Builder
+		b.WriteString(path)
+		for _, k := range []string{"bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"} {
+			b.WriteByte('|')
+			b.WriteString(clrMap[k])
+		}
+		return b.String()
+	}
+
+	var loadMasterWithClrMap func(masterPath string, overrideClrMap map[string]string) *pptxMaster
+	loadMasterWithClrMap = func(masterPath string, overrideClrMap map[string]string) *pptxMaster {
 		if masterPath == "" {
 			return nil
 		}
-		if m, exists := masterCache[masterPath]; exists {
+		cacheKey := clrMapCacheKey(masterPath, overrideClrMap)
+		if m, exists := masterCache[cacheKey]; exists {
 			return m
 		}
 		raw, ok := readZipEntry(files, masterPath)
@@ -185,16 +201,17 @@ func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 			}
 		}
 		th := loadTheme(themePath)
-		m := parsePPTXMasterXML(raw, masterPath, themePath, th, rels, files, docAssets, &assetOrder)
-		masterCache[masterPath] = m
+		m := parsePPTXMasterXMLWithClrMap(raw, masterPath, themePath, th, overrideClrMap, rels, files, docAssets, &assetOrder)
+		masterCache[cacheKey] = m
 		return m
 	}
 
-	loadLayout := func(layoutPath string) *pptxLayout {
+	loadLayout := func(layoutPath string, overrideClrMap map[string]string) *pptxLayout {
 		if layoutPath == "" {
 			return nil
 		}
-		if l, exists := layoutCache[layoutPath]; exists {
+		cacheKey := clrMapCacheKey(layoutPath, overrideClrMap)
+		if l, exists := layoutCache[cacheKey]; exists {
 			return l
 		}
 		raw, ok := readZipEntry(files, layoutPath)
@@ -209,7 +226,7 @@ func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 				break
 			}
 		}
-		master := loadMaster(masterPath)
+		master := loadMasterWithClrMap(masterPath, overrideClrMap)
 		th := deck.Theme
 		clrMap := copyColorMap(deck.Theme.ColorMap)
 		if master != nil {
@@ -218,8 +235,16 @@ func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 				clrMap = copyColorMap(master.ColorMap)
 			}
 		}
+		if overrideClrMap != nil {
+			maps.Copy(clrMap, overrideClrMap)
+		}
 		l := parsePPTXLayoutXML(raw, layoutPath, masterPath, th, clrMap, master, rels, files, docAssets, &assetOrder)
-		layoutCache[layoutPath] = l
+		// If layout itself overrides master clrMap without external slide override, re-resolve master with layout's clrMap.
+		if overrideClrMap == nil && master != nil && clrMapCacheKey("", l.ColorMap) != clrMapCacheKey("", master.ColorMap) {
+			master2 := loadMasterWithClrMap(masterPath, l.ColorMap)
+			l = parsePPTXLayoutXML(raw, layoutPath, masterPath, th, l.ColorMap, master2, rels, files, docAssets, &assetOrder)
+		}
+		layoutCache[cacheKey] = l
 		return l
 	}
 
@@ -243,19 +268,19 @@ func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 			continue
 		}
 		rels := parseRelsFile(files, slidePath)
-		var layout *pptxLayout
-		var master *pptxMaster
-		var notesPath string
+		var layoutPath, notesPath string
 		for _, r := range rels {
 			lowT := strings.ToLower(r.Type)
-			if strings.HasSuffix(lowT, "/slidelayout") && layout == nil {
-				layout = loadLayout(r.Target)
+			if strings.HasSuffix(lowT, "/slidelayout") && layoutPath == "" {
+				layoutPath = r.Target
 			} else if strings.HasSuffix(lowT, "/notesslide") && notesPath == "" {
 				notesPath = r.Target
 			}
 		}
+		layout := loadLayout(layoutPath, nil)
+		var master *pptxMaster
 		if layout != nil && layout.MasterPath != "" {
-			master = loadMaster(layout.MasterPath)
+			master = loadMasterWithClrMap(layout.MasterPath, layout.ColorMap)
 		}
 
 		th := deck.Theme
@@ -264,6 +289,24 @@ func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 			th = loadTheme(master.ThemePath)
 			if master.ColorMap != nil {
 				clrMap = copyColorMap(master.ColorMap)
+			}
+		}
+		if layout != nil && layout.ColorMap != nil {
+			clrMap = copyColorMap(layout.ColorMap)
+		}
+		if bytes.Contains(raw, []byte("overrideClrMapping")) {
+			slideClrMap := copyColorMap(clrMap)
+			scanClrMapAttrs(raw, "overrideClrMapping", slideClrMap)
+			if clrMapCacheKey("", slideClrMap) != clrMapCacheKey("", clrMap) {
+				clrMap = slideClrMap
+				if layoutPath != "" {
+					layout = loadLayout(layoutPath, clrMap)
+					if layout != nil && layout.MasterPath != "" {
+						master = loadMasterWithClrMap(layout.MasterPath, clrMap)
+					}
+				} else if master != nil {
+					master = loadMasterWithClrMap(master.Path, clrMap)
+				}
 			}
 		}
 		var notesRaw []byte
@@ -356,6 +399,7 @@ func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 			}
 			seenAssets[norm] = struct{}{}
 			if data, ok := readZipEntry(files, norm); ok {
+				_, data = decompressMetafileIfGzip(norm, data)
 				deck.AddAsset(EmbeddedAsset{
 					Path:      norm,
 					MediaType: MediaTypeForExt(norm),
@@ -485,6 +529,7 @@ type pptxParseCtx struct {
 	slideNum       int
 	docAssets      map[string]struct{}
 	assetOrder     *[]string
+	vmlImages      map[string]string
 }
 
 func (ctx *pptxParseCtx) recordAsset(ap string) {
@@ -499,7 +544,7 @@ func (ctx *pptxParseCtx) recordAsset(ap string) {
 	}
 }
 
-func parsePPTXMasterXML(raw []byte, masterPath, themePath string, theme Theme, rels map[string]pptxRel, files map[string]*zip.File, docAssets map[string]struct{}, assetOrder *[]string) *pptxMaster {
+func parsePPTXMasterXMLWithClrMap(raw []byte, masterPath, themePath string, theme Theme, overrideClrMap map[string]string, rels map[string]pptxRel, files map[string]*zip.File, docAssets map[string]struct{}, assetOrder *[]string) *pptxMaster {
 	m := &pptxMaster{
 		Path:      masterPath,
 		ThemePath: themePath,
@@ -507,6 +552,9 @@ func parsePPTXMasterXML(raw []byte, masterPath, themePath string, theme Theme, r
 	}
 	// Pre-scan clrMap so colors in <p:bg> or <p:spTree> use the master map regardless of element order.
 	scanClrMapAttrs(raw, "clrMap", m.ColorMap)
+	for k, v := range overrideClrMap {
+		m.ColorMap[k] = v
+	}
 	ctx := &pptxParseCtx{
 		theme:      theme,
 		clrMap:     m.ColorMap,
@@ -529,6 +577,9 @@ func parsePPTXMasterXML(raw []byte, masterPath, themePath string, theme Theme, r
 		switch se.Name.Local {
 		case "clrMap":
 			applyClrMapAttrs(se.Attr, m.ColorMap)
+			for k, v := range overrideClrMap {
+				m.ColorMap[k] = v
+			}
 			ctx.clrMap = m.ColorMap
 		case "bg":
 			m.Bg = parsePPTXBg(dec, ctx)
@@ -537,11 +588,11 @@ func parsePPTXMasterXML(raw []byte, masterPath, themePath string, theme Theme, r
 			m.BgShapes = elems
 			m.Placeholders = phs
 		case "titleStyle":
-			m.TitleStyle = parseTextListStyle(dec, "titleStyle", ctx.theme, ctx.clrMap)
+			m.TitleStyle = parseTextListStyle(dec, "titleStyle", ctx.theme, ctx.clrMap, ctx)
 		case "bodyStyle":
-			m.BodyStyle = parseTextListStyle(dec, "bodyStyle", ctx.theme, ctx.clrMap)
+			m.BodyStyle = parseTextListStyle(dec, "bodyStyle", ctx.theme, ctx.clrMap, ctx)
 		case "otherStyle":
-			m.OtherStyle = parseTextListStyle(dec, "otherStyle", ctx.theme, ctx.clrMap)
+			m.OtherStyle = parseTextListStyle(dec, "otherStyle", ctx.theme, ctx.clrMap, ctx)
 		}
 	}
 	return m
@@ -549,10 +600,12 @@ func parsePPTXMasterXML(raw []byte, masterPath, themePath string, theme Theme, r
 
 func parsePPTXLayoutXML(raw []byte, layoutPath, masterPath string, theme Theme, clrMap map[string]string, master *pptxMaster, rels map[string]pptxRel, files map[string]*zip.File, docAssets map[string]struct{}, assetOrder *[]string) *pptxLayout {
 	l := &pptxLayout{
-		Path:         layoutPath,
-		MasterPath:   masterPath,
-		ColorMap:     copyColorMap(clrMap),
-		ShowMasterSp: true,
+		Path:             layoutPath,
+		Type:             "cust",
+		MasterPath:       masterPath,
+		ColorMap:         copyColorMap(clrMap),
+		ShowMasterSp:     true,
+		ShowMasterPhAnim: true,
 	}
 	scanClrMapAttrs(raw, "overrideClrMapping", l.ColorMap)
 	ctx := &pptxParseCtx{
@@ -577,8 +630,14 @@ func parsePPTXLayoutXML(raw []byte, layoutPath, masterPath string, theme Theme, 
 		}
 		switch se.Name.Local {
 		case "sldLayout":
+			if tp := xAttr(se.Attr, "type"); tp != "" {
+				l.Type = tp
+			}
 			if v, ok := xAttrBool(se.Attr, "showMasterSp"); ok {
 				l.ShowMasterSp = v
+			}
+			if v, ok := xAttrBool(se.Attr, "showMasterPhAnim"); ok {
+				l.ShowMasterPhAnim = v
 			}
 			if nm := xAttr(se.Attr, "matchingName"); nm != "" {
 				l.Name = nm
@@ -607,8 +666,15 @@ func parsePPTXSlideXML(idx int, raw []byte, slidePath string, theme Theme, clrMa
 		Number: idx + 1,
 	}
 	effClrMap := copyColorMap(clrMap)
+	showMasterPhAnim := true
+	hasShowMasterPhAnim := false
 	if layout != nil {
 		sl.LayoutName = layout.Name
+		sl.LayoutType = layout.Type
+		showMasterPhAnim = layout.ShowMasterPhAnim
+		if !layout.ShowMasterPhAnim {
+			hasShowMasterPhAnim = true
+		}
 		if layout.ColorMap != nil {
 			effClrMap = copyColorMap(layout.ColorMap)
 		}
@@ -634,6 +700,16 @@ func parsePPTXSlideXML(idx int, raw []byte, slidePath string, theme Theme, clrMa
 		docAssets:      docAssets,
 		assetOrder:     assetOrder,
 	}
+	for _, r := range rels {
+		if strings.HasSuffix(strings.ToLower(r.Type), "/vmldrawing") && !strings.EqualFold(r.TargetMode, "External") {
+			for spid, tgt := range parseVMLDrawingImages(files, r.Target) {
+				if ctx.vmlImages == nil {
+					ctx.vmlImages = make(map[string]string)
+				}
+				ctx.vmlImages[spid] = tgt
+			}
+		}
+	}
 
 	var slideBg *Fill
 	var slideElems []Element
@@ -656,6 +732,10 @@ func parsePPTXSlideXML(idx int, raw []byte, slidePath string, theme Theme, clrMa
 			if v, ok := xAttrBool(se.Attr, "showMasterSp"); ok && !v {
 				slideShowMasterSp = false
 			}
+			if v, ok := xAttrBool(se.Attr, "showMasterPhAnim"); ok {
+				showMasterPhAnim = v
+				hasShowMasterPhAnim = true
+			}
 		case "overrideClrMapping":
 			applyClrMapAttrs(se.Attr, ctx.clrMap)
 		case "transition":
@@ -668,6 +748,10 @@ func parsePPTXSlideXML(idx int, raw []byte, slidePath string, theme Theme, clrMa
 	}
 
 	// Resolve Background cascade: Slide -> Layout -> Master -> White/bg1
+	if hasShowMasterPhAnim {
+		v := showMasterPhAnim
+		sl.ShowMasterPhAnim = &v
+	}
 	switch {
 	case slideBg != nil:
 		sl.Background = slideBg
@@ -691,6 +775,14 @@ func parsePPTXSlideXML(idx int, raw []byte, slidePath string, theme Theme, clrMa
 		sl.Elements = append(sl.Elements, layout.BgShapes...)
 	}
 	sl.Elements = append(sl.Elements, slideElems...)
+	if sl.Background != nil {
+		for i := range sl.Elements {
+			if sl.Elements[i].Fill != nil && sl.Elements[i].Fill.Kind == "background" {
+				bgCopy := *sl.Background
+				sl.Elements[i].Fill = &bgCopy
+			}
+		}
+	}
 
 	// Extract Slide Title from title/ctrTitle placeholder or first large heading run
 	sl.Title = extractSlideTitle(sl.Elements)
@@ -910,9 +1002,13 @@ func parseSpTreeDepth(dec *xml.Decoder, endTag string, ctx *pptxParseCtx, collec
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "sp":
-				el, phTpl, isPh, hidden := parsePPTXShape(dec, ctx, ElementShape, nil)
+				useBgFill, _ := xAttrBool(t.Attr, "useBgFill")
+				el, extraTx, phTpl, isPh, hidden := parsePPTXShape(dec, ctx, ElementShape, nil)
 				if hidden {
 					continue
+				}
+				if useBgFill && el.Fill == nil {
+					el.Fill = &Fill{Kind: "background"}
 				}
 				if isPh && collectPlaceholders {
 					phs = append(phs, phTpl)
@@ -920,15 +1016,27 @@ func parseSpTreeDepth(dec *xml.Decoder, endTag string, ctx *pptxParseCtx, collec
 				} else if !isPh && len(elems) < MaxElementsPerSlide {
 					elems = append(elems, el)
 					emitElems(1)
+					if extraTx != nil && len(elems) < MaxElementsPerSlide {
+						elems = append(elems, *extraTx)
+						emitElems(1)
+					}
 				} else if isPh && !collectPlaceholders && len(elems) < MaxElementsPerSlide {
 					elems = append(elems, el)
 					emitElems(1)
+					if extraTx != nil && len(elems) < MaxElementsPerSlide {
+						elems = append(elems, *extraTx)
+						emitElems(1)
+					}
 				}
 			case "cxnSp":
-				el, _, _, hidden := parsePPTXShape(dec, ctx, ElementConnector, nil)
+				el, extraTx, _, _, hidden := parsePPTXShape(dec, ctx, ElementConnector, nil)
 				if !hidden && len(elems) < MaxElementsPerSlide {
 					elems = append(elems, el)
 					emitElems(1)
+					if extraTx != nil && len(elems) < MaxElementsPerSlide {
+						elems = append(elems, *extraTx)
+						emitElems(1)
+					}
 				}
 			case "pic":
 				if el, ok := parsePPTXPic(dec, ctx); ok && len(elems) < MaxElementsPerSlide {
@@ -960,10 +1068,13 @@ func parseSpTreeDepth(dec *xml.Decoder, endTag string, ctx *pptxParseCtx, collec
 				altStack = append(altStack, altContentFrame{})
 				depth++
 			case "Choice":
-				if len(altStack) > 0 {
+				req := xAttr(t.Attr, "Requires")
+				if len(altStack) > 0 && altStack[len(altStack)-1].choiceCount == 0 && pptxRequiresSupported(req) {
 					altStack[len(altStack)-1].inChoice = true
+					depth++
+				} else {
+					skipXMLElement(dec)
 				}
-				depth++
 			case "Fallback":
 				if len(altStack) > 0 && altStack[len(altStack)-1].choiceCount > 0 {
 					skipXMLElement(dec)
@@ -1001,8 +1112,13 @@ func parsePPTXGroup(dec *xml.Decoder, ctx *pptxParseCtx, collectPlaceholders boo
 	var grpFlipH, grpFlipV bool
 	var hasGrpXfrm bool
 	var grpHidden bool
+	var hasExplicitGrpFill bool
 	var rawChildren []Element
 	var altStack []altContentFrame
+	var grpShadow *Shadow
+	var grpStyleFill *Fill
+	var grpStyleShadow *Shadow
+	var grpCam *pptxCamera3D
 	effectiveGrpFill := parentGrpFill
 
 	emitElems := func(n int) {
@@ -1045,6 +1161,7 @@ func parsePPTXGroup(dec *xml.Decoder, ctx *pptxParseCtx, collectPlaceholders boo
 							if gf != nil && gf.AssetPath != "" {
 								ctx.recordAsset(gf.AssetPath)
 							}
+							hasExplicitGrpFill = true
 							if gf != nil && gf.Kind == "none" {
 								effectiveGrpFill = nil
 							} else if gf != nil {
@@ -1052,7 +1169,14 @@ func parsePPTXGroup(dec *xml.Decoder, ctx *pptxParseCtx, collectPlaceholders boo
 							}
 						case "grpFill":
 							skipXMLElement(dec)
+							hasExplicitGrpFill = true
 							effectiveGrpFill = parentGrpFill
+						case "effectLst":
+							if ef := parseEffectList(dec, ctx.theme, ctx.clrMap); ef != nil {
+								grpShadow = effectListPrimaryShadow(ef)
+							}
+						case "scene3d":
+							grpCam = parseScene3DCamera(dec)
 						default:
 							gDepth++
 						}
@@ -1060,17 +1184,34 @@ func parsePPTXGroup(dec *xml.Decoder, ctx *pptxParseCtx, collectPlaceholders boo
 						gDepth--
 					}
 				}
+			case "style":
+				grpStyleFill, _, _, grpStyleShadow = parseShapeStyleRef(dec, ctx)
+				if !hasExplicitGrpFill && grpStyleFill != nil {
+					effectiveGrpFill = grpStyleFill
+				}
 			case "sp":
-				el, _, isPh, hidden := parsePPTXShape(dec, ctx, ElementShape, effectiveGrpFill)
+				useBgFill, _ := xAttrBool(t.Attr, "useBgFill")
+				el, extraTx, _, isPh, hidden := parsePPTXShape(dec, ctx, ElementShape, effectiveGrpFill)
+				if useBgFill && el.Fill == nil {
+					el.Fill = &Fill{Kind: "background"}
+				}
 				if !hidden && (!collectPlaceholders || !isPh) {
 					rawChildren = append(rawChildren, el)
 					emitElems(1)
+					if extraTx != nil {
+						rawChildren = append(rawChildren, *extraTx)
+						emitElems(1)
+					}
 				}
 			case "cxnSp":
-				el, _, _, hidden := parsePPTXShape(dec, ctx, ElementConnector, effectiveGrpFill)
+				el, extraTx, _, _, hidden := parsePPTXShape(dec, ctx, ElementConnector, effectiveGrpFill)
 				if !hidden {
 					rawChildren = append(rawChildren, el)
 					emitElems(1)
+					if extraTx != nil {
+						rawChildren = append(rawChildren, *extraTx)
+						emitElems(1)
+					}
 				}
 			case "pic":
 				if el, ok := parsePPTXPic(dec, ctx); ok {
@@ -1094,10 +1235,13 @@ func parsePPTXGroup(dec *xml.Decoder, ctx *pptxParseCtx, collectPlaceholders boo
 				altStack = append(altStack, altContentFrame{})
 				depth++
 			case "Choice":
-				if len(altStack) > 0 {
+				req := xAttr(t.Attr, "Requires")
+				if len(altStack) > 0 && altStack[len(altStack)-1].choiceCount == 0 && pptxRequiresSupported(req) {
 					altStack[len(altStack)-1].inChoice = true
+					depth++
+				} else {
+					skipXMLElement(dec)
 				}
-				depth++
 			case "Fallback":
 				if len(altStack) > 0 && altStack[len(altStack)-1].choiceCount > 0 {
 					skipXMLElement(dec)
@@ -1128,13 +1272,78 @@ func parsePPTXGroup(dec *xml.Decoder, ctx *pptxParseCtx, collectPlaceholders boo
 	if grpHidden {
 		return nil
 	}
+	if grpShadow == nil && grpStyleShadow != nil {
+		grpShadow = grpStyleShadow
+	}
+	if grpShadow != nil {
+		for i := range rawChildren {
+			if rawChildren[i].Shadow == nil {
+				shCopy := *grpShadow
+				rawChildren[i].Shadow = &shCopy
+			}
+		}
+	}
 	if !hasGrpXfrm {
 		return rawChildren
 	}
 	for i := range rawChildren {
-		composeGroupElement(&rawChildren[i], pX, pY, pW, pH, chX, chY, chW, chH, grpRot, grpFlipH, grpFlipV)
+		composeGroupElementWithCamera(&rawChildren[i], pX, pY, pW, pH, chX, chY, chW, chH, grpRot, grpFlipH, grpFlipV, grpCam, nil)
 	}
 	return rawChildren
+}
+
+func parseScene3DCamera(dec *xml.Decoder) *pptxCamera3D {
+	var cam *pptxCamera3D
+	depth := 1
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "camera":
+				prst := xAttr(t.Attr, "prst")
+				c := pptxCamera3D{Prst: prst}
+				if p, ok := camera3DPresets[prst]; ok {
+					c.Lat, c.Lon, c.Rev, c.Dist = p[0], p[1], p[2], p[3]
+				} else if strings.Contains(strings.ToLower(prst), "perspective") {
+					c.Dist = 11.0
+				}
+				cDepth := 1
+				for cDepth > 0 {
+					ct, cerr := dec.Token()
+					if cerr != nil {
+						break
+					}
+					switch ce := ct.(type) {
+					case xml.StartElement:
+						if ce.Name.Local == "rot" {
+							if v, ok := xAttrInt(ce.Attr, "lat"); ok {
+								c.Lat = -angle60kToDeg(v)
+							}
+							if v, ok := xAttrInt(ce.Attr, "lon"); ok {
+								c.Lon = -angle60kToDeg(v)
+							}
+							if v, ok := xAttrInt(ce.Attr, "rev"); ok {
+								c.Rev = angle60kToDeg(v)
+							}
+						}
+						cDepth++
+					case xml.EndElement:
+						cDepth--
+					}
+				}
+				cam = &c
+			default:
+				depth++
+			}
+		case xml.EndElement:
+			depth--
+		}
+	}
+	return cam
 }
 
 func parseXfrmElement(dec *xml.Decoder, start xml.StartElement) (x, y, w, h, chX, chY, chW, chH, rot float64, flipH, flipV bool) {
@@ -1198,6 +1407,49 @@ func parseXfrmElement(dec *xml.Decoder, start xml.StartElement) (x, y, w, h, chX
 	return
 }
 
+func placeholderCompatible(slideType, otherType string) bool {
+	if slideType == "" || otherType == "" {
+		return slideType == otherType
+	}
+	switch slideType {
+	case "title", "ctrTitle":
+		return otherType == "title" || otherType == "ctrTitle"
+	case "subTitle", "body", "obj", "chart", "tbl", "clipArt", "dgm", "media", "pic":
+		switch otherType {
+		case "title", "ctrTitle", "dt", "ftr", "sldNum", "hdr":
+			return false
+		default:
+			return true
+		}
+	default:
+		return slideType == otherType
+	}
+}
+
+func masterPlaceholderTargetType(kind string) string {
+	switch kind {
+	case "title", "ctrTitle":
+		return "title"
+	case "dt", "ftr", "sldNum", "hdr":
+		return kind
+	default:
+		return "body"
+	}
+}
+
+func pptxRequiresSupported(req string) bool {
+	for _, prefix := range strings.Fields(req) {
+		switch prefix {
+		case "p", "p14", "p15", "p16", "a", "a14", "a15", "a16",
+			"c", "c14", "c15", "c16", "dgm", "dsp", "mc", "r",
+			"pic", "v", "o", "lc", "wpg", "wps", "cx":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func lookupPlaceholderChain(ctx *pptxParseCtx, phType string, phIdx int, hasIdx bool) (layoutPh *pptxPlaceholderTpl, masterPh *pptxPlaceholderTpl, txStyle *TextListStyle, resolvedType string) {
 	resolvedType = phType
 	normType := func(t string) string {
@@ -1213,20 +1465,24 @@ func lookupPlaceholderChain(ctx *pptxParseCtx, phType string, phIdx int, hasIdx 
 	findIn := func(list []pptxPlaceholderTpl, targetType string) *pptxPlaceholderTpl {
 		if hasIdx {
 			for i := range list {
-				if list[i].HasIdx && list[i].Idx == phIdx {
+				if list[i].HasIdx && list[i].Idx == phIdx && (targetType == "" || placeholderCompatible(targetType, list[i].Type)) {
 					return &list[i]
 				}
 			}
 		}
 		if targetType != "" {
 			for i := range list {
+				if list[i].Type == targetType && (!hasIdx || phIdx == 0 || list[i].Idx == phIdx || targetType == "title" || targetType == "ctrTitle") {
+					return &list[i]
+				}
+			}
+			for i := range list {
 				if list[i].Type == targetType {
 					return &list[i]
 				}
 			}
-			nt := normType(targetType)
 			for i := range list {
-				if normType(list[i].Type) == nt {
+				if placeholderCompatible(targetType, list[i].Type) {
 					return &list[i]
 				}
 			}
@@ -1241,7 +1497,16 @@ func lookupPlaceholderChain(ctx *pptxParseCtx, phType string, phIdx int, hasIdx 
 		}
 	}
 	if ctx.master != nil {
-		masterPh = findIn(ctx.master.Placeholders, resolvedType)
+		wantMasterType := masterPlaceholderTargetType(resolvedType)
+		for i := range ctx.master.Placeholders {
+			if ctx.master.Placeholders[i].Type == wantMasterType {
+				masterPh = &ctx.master.Placeholders[i]
+				break
+			}
+		}
+		if masterPh == nil {
+			masterPh = findIn(ctx.master.Placeholders, resolvedType)
+		}
 		if resolvedType == "" && masterPh != nil && masterPh.Type != "" {
 			resolvedType = masterPh.Type
 		}
@@ -1286,11 +1551,14 @@ func resolvePPTXHlink(attrs []xml.Attr, ctx *pptxParseCtx) string {
 	return ""
 }
 
-func parsePPTXShape(dec *xml.Decoder, ctx *pptxParseCtx, defaultKind ElementKind, grpFill *Fill) (Element, pptxPlaceholderTpl, bool, bool) {
+func parsePPTXShape(dec *xml.Decoder, ctx *pptxParseCtx, defaultKind ElementKind, grpFill *Fill) (Element, *Element, pptxPlaceholderTpl, bool, bool) {
 	el := Element{Kind: defaultKind, Opacity: 1}
 	var tpl pptxPlaceholderTpl
-	var isPh, hidden bool
+	var elCam *pptxCamera3D
+	var isPh, hidden, isTextBox bool
 	var hasXfrm bool
+	var hasTxXfrm bool
+	var txX, txY, txW, txH, txRot float64
 	var custGeomAst *custGeomAst
 	var avs map[string]float64
 	var styleFill *Fill
@@ -1298,7 +1566,6 @@ func parsePPTXShape(dec *xml.Decoder, ctx *pptxParseCtx, defaultKind ElementKind
 	var styleShadow *Shadow
 	var fontRefStyle *TextLevelProps
 	var shapeLink string
-	var isTxBox bool
 	var hasRawTxBody bool
 	var rawTxBody []byte
 
@@ -1312,8 +1579,8 @@ func parsePPTXShape(dec *xml.Decoder, ctx *pptxParseCtx, defaultKind ElementKind
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "cNvSpPr":
-				if b, ok := xAttrBool(t.Attr, "txBox"); ok && b {
-					isTxBox = true
+				if tb, ok := xAttrBool(t.Attr, "txBox"); ok && tb {
+					isTextBox = true
 				}
 				skipXMLElement(dec)
 			case "cNvPr":
@@ -1351,7 +1618,10 @@ func parsePPTXShape(dec *xml.Decoder, ctx *pptxParseCtx, defaultKind ElementKind
 				}
 				skipXMLElement(dec)
 			case "spPr":
-				parseSpPrElement(dec, ctx, &el, &tpl, &hasXfrm, &custGeomAst, &avs, grpFill)
+				parseSpPrElement(dec, ctx, &el, &tpl, &hasXfrm, &custGeomAst, &avs, grpFill, &elCam)
+			case "txXfrm":
+				txX, txY, txW, txH, _, _, _, _, txRot, _, _ = parseXfrmElement(dec, t)
+				hasTxXfrm = txW > 0 && txH > 0
 			case "style":
 				styleFill, styleStroke, fontRefStyle, styleShadow = parseShapeStyleRef(dec, ctx)
 			case "txBody":
@@ -1412,7 +1682,7 @@ func parsePPTXShape(dec *xml.Decoder, ctx *pptxParseCtx, defaultKind ElementKind
 				fc := *p.Fill
 				el.Fill = &fc
 			}
-			el.Stroke = mergeStroke(el.Stroke, p.Stroke)
+			el.Stroke = mergeStroke(p.Stroke, el.Stroke)
 			if el.Shadow == nil && p.Shadow != nil {
 				shc := *p.Shadow
 				el.Shadow = &shc
@@ -1430,6 +1700,9 @@ func parsePPTXShape(dec *xml.Decoder, ctx *pptxParseCtx, defaultKind ElementKind
 
 	if el.Fill == nil && styleFill != nil {
 		el.Fill = styleFill
+	} else if el.Fill != nil && (el.Fill.Kind == "linear" || el.Fill.Kind == "radial") && len(el.Fill.Stops) == 0 && styleFill != nil && len(styleFill.Stops) > 0 {
+		el.Fill.Stops = append([]GradientStop(nil), styleFill.Stops...)
+		el.Fill.Color = el.Fill.Stops[0].Color
 	}
 	el.Stroke = mergeStroke(styleStroke, el.Stroke)
 	if el.Shadow == nil && styleShadow != nil {
@@ -1457,23 +1730,24 @@ func parsePPTXShape(dec *xml.Decoder, ctx *pptxParseCtx, defaultKind ElementKind
 
 	// Compile SVG Path for shape / connector AFTER placeholder xfrm inheritance
 	if custGeomAst != nil {
-		el.SVGPath = evalCustGeomAst(custGeomAst, el.Width, el.Height)
+		el.SVGPath, el.SVGSubPaths = evalCustGeomAstSubPaths(custGeomAst, el.Width, el.Height)
 	} else if el.Width > 0 || el.Height > 0 {
 		el.SVGPath = PresetGeomSVGPath(el.PresetGeom, el.Width, el.Height, avs)
 	}
 	el.ViewBoxW = math.Max(1, el.Width)
 	el.ViewBoxH = math.Max(1, el.Height)
+	if elCam != nil {
+		applyShapeCamera3D(&el, elCam)
+	}
 
 	// Parse captured <p:txBody> with full text style inheritance!
+	var extraTextEl *Element
 	if hasRawTxBody {
 		isTitlePh := el.PlaceholderType == "title" || el.PlaceholderType == "ctrTitle"
 		tb, bp, ls := parsePPTXTxBody(rawTxBody, ctx, isTitlePh, layPh, mstPh, txMasterStyle, ctx.theme.DefaultText, fontRefStyle)
 		if tb != nil {
-			hasExplicitVert := bp.VertAlign != "" ||
-				(layPh != nil && layPh.BodyPr.VertAlign != "") ||
-				(mstPh != nil && mstPh.BodyPr.VertAlign != "")
-			if !hasExplicitVert && !isPh && !isTxBox {
-				tb.VertAlign = "middle"
+			if isTextBox && !bp.HasAutofit && tb.AutoFit == "" {
+				tb.AutoFit = "shape"
 			}
 			if shapeLink != "" {
 				for pi := range tb.Paragraphs {
@@ -1490,10 +1764,57 @@ func parsePPTXShape(dec *xml.Decoder, ctx *pptxParseCtx, defaultKind ElementKind
 		tpl.LstStyle = ls
 	}
 
-	return el, tpl, isPh, hidden
+	// SmartArt <dsp:txXfrm> positioning (inset margins on upright shape vs detached frameless text sibling).
+	if hasTxXfrm && el.Text != nil && !hidden {
+		upright := func(deg float64) bool {
+			d := math.Mod(deg, 360)
+			if d < 0 {
+				d += 360
+			}
+			return d <= 0.01 || math.Abs(d-360) <= 0.01
+		}
+		txCX, txCY := txX+txW/2, txY+txH/2
+		shCX, shCY := el.X+el.Width/2, el.Y+el.Height/2
+		dx, dy := txCX-shCX, txCY-shCY
+		if !upright(el.RotationDeg) {
+			rad := -el.RotationDeg * math.Pi / 180.0
+			cos, sin := math.Cos(rad), math.Sin(rad)
+			dx, dy = dx*cos-dy*sin, dx*sin+dy*cos
+		}
+		l := el.Width/2 + dx - txW/2
+		top := el.Height/2 + dy - txH/2
+		r := l + txW
+		b := top + txH
+		extraL, extraT, extraR, extraB := l, top, el.Width-r, el.Height-b
+		if !el.FlipH && !el.FlipV && upright(txRot) && extraL >= -0.01 && extraT >= -0.01 && extraR >= -0.01 && extraB >= -0.01 {
+			el.Text.MarginLeftPt += math.Max(0, extraL)
+			el.Text.MarginTopPt += math.Max(0, extraT)
+			el.Text.MarginRightPt += math.Max(0, extraR)
+			el.Text.MarginBottomPt += math.Max(0, extraB)
+		} else {
+			extraTextEl = &Element{
+				ID:          el.ID,
+				Name:        el.Name,
+				Kind:        ElementShape,
+				X:           txX,
+				Y:           txY,
+				Width:       txW,
+				Height:      txH,
+				RotationDeg: math.Mod(math.Mod(el.RotationDeg+txRot, 360)+360, 360),
+				Text:        el.Text,
+				SVGPath:     PresetGeomSVGPath("rect", txW, txH, nil),
+				ViewBoxW:    math.Max(1, txW),
+				ViewBoxH:    math.Max(1, txH),
+				Opacity:     1,
+			}
+			el.Text = nil
+		}
+	}
+
+	return el, extraTextEl, tpl, isPh, hidden
 }
 
-func parseSpPrElement(dec *xml.Decoder, ctx *pptxParseCtx, el *Element, tpl *pptxPlaceholderTpl, hasXfrm *bool, custGeom **custGeomAst, avs *map[string]float64, grpFill *Fill) {
+func parseSpPrElement(dec *xml.Decoder, ctx *pptxParseCtx, el *Element, tpl *pptxPlaceholderTpl, hasXfrm *bool, custGeom **custGeomAst, avs *map[string]float64, grpFill *Fill, camOut **pptxCamera3D) {
 	depth := 1
 	for depth > 0 {
 		tok, err := dec.Token()
@@ -1545,7 +1866,15 @@ func parseSpPrElement(dec *xml.Decoder, ctx *pptxParseCtx, el *Element, tpl *ppt
 			case "ln":
 				el.Stroke = parseLineElementOpt(dec, t, "", ctx.theme, ctx.clrMap, true)
 			case "effectLst":
-				el.Shadow = parseEffectLstShadow(dec, ctx.theme, ctx.clrMap)
+				el.Effects = parseEffectList(dec, ctx.theme, ctx.clrMap)
+				el.Shadow = effectListPrimaryShadow(el.Effects)
+			case "sp3d":
+				el.Shape3D = parseShape3D(dec, t, ctx.theme, ctx.clrMap)
+			case "scene3d":
+				c := parseScene3DCamera(dec)
+				if camOut != nil && c != nil {
+					*camOut = c
+				}
 			default:
 				depth++
 			}
@@ -1699,7 +2028,7 @@ func parsePPTXTxBody(raw []byte, ctx *pptxParseCtx, isTitlePh bool, layPh, mstPh
 		case "bodyPr":
 			bp = parseBodyPr(dec, se)
 		case "lstStyle":
-			shapeLst = parseTextListStyle(dec, "lstStyle", ctx.theme, ctx.clrMap)
+			shapeLst = parseTextListStyle(dec, "lstStyle", ctx.theme, ctx.clrMap, ctx)
 		case "p":
 			p := parsePPTXParagraph(dec, ctx, isTitlePh, layPh, mstPh, txMaster, defText, shapeLst, fontRef)
 			tb.Paragraphs = append(tb.Paragraphs, p)
@@ -1711,6 +2040,23 @@ func parsePPTXTxBody(raw []byte, ctx *pptxParseCtx, isTitlePh bool, layPh, mstPh
 	applyBP := func(src pptxBodyProps) {
 		if src.VertAlign != "" {
 			effBP.VertAlign = src.VertAlign
+		}
+		if src.VertDir != "" {
+			effBP.VertDir = src.VertDir
+		}
+		if src.HasTextRot {
+			effBP.TextRotDeg = src.TextRotDeg
+			effBP.HasTextRot = true
+		}
+		if src.NumCol > 0 {
+			effBP.NumCol = src.NumCol
+		}
+		if src.ColSpacingPt > 0 {
+			effBP.ColSpacingPt = src.ColSpacingPt
+		}
+		if src.HasRTLCol {
+			effBP.RTLCol = src.RTLCol
+			effBP.HasRTLCol = true
 		}
 		if src.HasWrap {
 			effBP.Wrap = src.Wrap
@@ -1734,6 +2080,7 @@ func parsePPTXTxBody(raw []byte, ctx *pptxParseCtx, isTitlePh bool, layPh, mstPh
 		}
 		if src.HasAutofit {
 			effBP.HasAutofit = true
+			effBP.AutoFit = src.AutoFit
 			effBP.NormAutofit = src.NormAutofit
 			if src.NormAutofit {
 				if src.FontScale > 0 {
@@ -1755,11 +2102,18 @@ func parsePPTXTxBody(raw []byte, ctx *pptxParseCtx, isTitlePh bool, layPh, mstPh
 	applyBP(bp)
 
 	tb.VertAlign = effBP.VertAlign
+	tb.VertDir = effBP.VertDir
+	tb.TextRotDeg = effBP.TextRotDeg
+	tb.NumCol = effBP.NumCol
+	tb.ColSpacingPt = effBP.ColSpacingPt
+	tb.RTLCol = effBP.RTLCol
 	tb.Wrap = effBP.Wrap
+	tb.AutoFit = effBP.AutoFit
 	tb.NormAutofit = effBP.NormAutofit
 	if effBP.FontScale > 0 {
 		tb.FontScale = effBP.FontScale
 	}
+	tb.LnSpcReduction = clampRange(effBP.LnSpcReduction, 0, 0.2)
 	// DrawingML default body margins: 0.1 in LR (7.2 pt), 0.05 in TB (3.6 pt) when omitted
 	tb.MarginLeftPt, tb.MarginRightPt = 7.2, 7.2
 	tb.MarginTopPt, tb.MarginBottomPt = 3.6, 3.6
@@ -1791,6 +2145,26 @@ func parseBodyPr(dec *xml.Decoder, start xml.StartElement) pptxBodyProps {
 		bp.VertAlign = "bottom"
 	case "t":
 		bp.VertAlign = "top"
+	}
+	if vd := xAttr(start.Attr, "vert"); vd != "" {
+		bp.VertDir = vd
+	}
+	if rot, ok := xAttrInt(start.Attr, "rot"); ok {
+		bp.TextRotDeg = angle60kToDeg(rot)
+		bp.HasTextRot = true
+	}
+	if nc, ok := xAttrInt(start.Attr, "numCol"); ok && nc > 0 {
+		if nc > 16 {
+			nc = 16
+		}
+		bp.NumCol = int(nc)
+	}
+	if sc, ok := xAttrInt(start.Attr, "spcCol"); ok && sc > 0 {
+		bp.ColSpacingPt = emuToPt(sc)
+	}
+	if rc, ok := xAttrBool(start.Attr, "rtlCol"); ok {
+		bp.RTLCol = rc
+		bp.HasRTLCol = true
 	}
 	if wr := xAttr(start.Attr, "wrap"); wr != "" {
 		bp.HasWrap = true
@@ -1824,15 +2198,23 @@ func parseBodyPr(dec *xml.Decoder, start xml.StartElement) pptxBodyProps {
 			switch t.Name.Local {
 			case "normAutofit":
 				bp.HasAutofit = true
+				bp.AutoFit = "norm"
 				bp.NormAutofit = true
 				if fs, ok := xAttrInt(t.Attr, "fontScale"); ok && fs > 0 {
 					bp.FontScale = float64(fs) / 100000.0
 				}
 				if lsr, ok := xAttrInt(t.Attr, "lnSpcReduction"); ok && lsr > 0 {
-					bp.LnSpcReduction = float64(lsr) / 100000.0
+					bp.LnSpcReduction = clampRange(float64(lsr)/100000.0, 0, 0.2)
 				}
-			case "noAutofit", "spAutoFit":
+			case "spAutoFit":
 				bp.HasAutofit = true
+				bp.AutoFit = "shape"
+				bp.NormAutofit = false
+				bp.FontScale = 1.0
+				bp.LnSpcReduction = 0
+			case "noAutofit":
+				bp.HasAutofit = true
+				bp.AutoFit = "none"
 				bp.NormAutofit = false
 				bp.FontScale = 1.0
 				bp.LnSpcReduction = 0
@@ -1874,7 +2256,7 @@ func parsePPTXParagraph(dec *xml.Decoder, ctx *pptxParseCtx, isTitlePh bool, lay
 				if lv, ok := xAttrInt(t.Attr, "lvl"); ok && lv >= 0 && lv <= 8 {
 					levelIdx = int(lv)
 				}
-				directPPr = parseTextLevelProps(dec, t, ctx.theme, ctx.clrMap)
+				directPPr = parseTextLevelProps(dec, t, ctx.theme, ctx.clrMap, ctx)
 			case "r":
 				pr := parsePPTXRun(dec, ctx, "")
 				parsedRuns = append(parsedRuns, pr)
@@ -1882,6 +2264,11 @@ func parsePPTXParagraph(dec *xml.Decoder, ctx *pptxParseCtx, isTitlePh bool, lay
 				fldType := xAttr(t.Attr, "type")
 				pr := parsePPTXRun(dec, ctx, fldType)
 				parsedRuns = append(parsedRuns, pr)
+			case "m", "oMathPara", "oMath":
+				pr := parsePPTXMathRun(dec, ctx)
+				if pr.run.Text != "" {
+					parsedRuns = append(parsedRuns, pr)
+				}
 			case "br":
 				parsedRuns = append(parsedRuns, pptxRunParsed{run: TextRun{Break: true, Text: "\n"}})
 				skipXMLElement(dec)
@@ -1910,14 +2297,25 @@ func parsePPTXParagraph(dec *xml.Decoder, ctx *pptxParseCtx, isTitlePh bool, lay
 		p.Align = eff.Align
 		p.BulletType = eff.BulletType
 		p.BulletChar = eff.BulletChar
+		p.BulletFont = eff.BulletFont
+		p.BulletAssetPath = eff.BulletAssetPath
+		if p.BulletAssetPath != "" {
+			ctx.recordAsset(p.BulletAssetPath)
+		}
 		p.AutoNumType = eff.AutoNumType
 		p.AutoNumStart = eff.AutoNumStart
 		p.BulletColor = eff.BulletColor
 		if eff.MarginLeftPt != nil {
 			p.MarginLeftPt = *eff.MarginLeftPt
 		}
+		if eff.MarginRightPt != nil {
+			p.MarginRightPt = *eff.MarginRightPt
+		}
 		if eff.IndentPt != nil {
 			p.IndentPt = *eff.IndentPt
+		}
+		if eff.DefaultTabPt != nil {
+			p.DefaultTabPt = *eff.DefaultTabPt
 		}
 		if eff.SpaceBeforePt != nil {
 			p.SpaceBeforePt = *eff.SpaceBeforePt
@@ -1927,6 +2325,12 @@ func parsePPTXParagraph(dec *xml.Decoder, ctx *pptxParseCtx, isTitlePh bool, lay
 		}
 		if eff.LineSpacingMult != nil {
 			p.LineSpacingMult = *eff.LineSpacingMult
+		}
+		if eff.RTL != nil {
+			p.RTL = *eff.RTL
+		}
+		if len(eff.Tabs) > 0 {
+			p.Tabs = append([]TabStop(nil), eff.Tabs...)
 		}
 	}
 
@@ -1960,6 +2364,18 @@ func parsePPTXParagraph(dec *xml.Decoder, ctx *pptxParseCtx, isTitlePh bool, lay
 				r.FontFamily = defaultFont
 			}
 		}
+		if r.FontEA == "" && eff != nil && eff.FontEA != "" {
+			r.FontEA = eff.FontEA
+		}
+		if r.FontCS == "" && eff != nil && eff.FontCS != "" {
+			r.FontCS = eff.FontCS
+		}
+		if r.FontSym == "" && eff != nil && eff.FontSym != "" {
+			r.FontSym = eff.FontSym
+		}
+		if r.Hyperlink == "" && eff != nil && eff.Hyperlink != "" {
+			r.Hyperlink = eff.Hyperlink
+		}
 		if r.FontSizePt == 0 {
 			if eff != nil && eff.FontSizePt != nil && *eff.FontSizePt > 0 {
 				r.FontSizePt = *eff.FontSizePt
@@ -1970,7 +2386,13 @@ func parsePPTXParagraph(dec *xml.Decoder, ctx *pptxParseCtx, isTitlePh bool, lay
 			}
 		}
 		if r.Color == "" {
-			if eff != nil && eff.Color != "" {
+			if r.Hyperlink != "" {
+				hlinkHex, _ := ResolveThemeColor("schemeClr", "hlink", "", ctx.theme, ctx.clrMap, nil)
+				if hlinkHex == "" {
+					hlinkHex = "#0563C1"
+				}
+				r.Color = hlinkHex
+			} else if eff != nil && eff.Color != "" {
 				r.Color = eff.Color
 			} else {
 				r.Color = defaultColor
@@ -1990,10 +2412,14 @@ func parsePPTXParagraph(dec *xml.Decoder, ctx *pptxParseCtx, isTitlePh bool, lay
 				r.Italic = *fontRef.Italic
 			}
 		}
-		if eff != nil {
-			if !pr.underlineSet && eff.Underline != nil {
+		if !pr.underlineSet {
+			if r.Hyperlink != "" && (eff == nil || eff.Underline == nil) {
+				r.Underline = true
+			} else if eff != nil && eff.Underline != nil {
 				r.Underline = *eff.Underline
 			}
+		}
+		if eff != nil {
 			if !pr.strikeSet && eff.Strike != nil {
 				r.Strike = *eff.Strike
 			}
@@ -2008,6 +2434,8 @@ func parsePPTXParagraph(dec *xml.Decoder, ctx *pptxParseCtx, isTitlePh bool, lay
 
 func parsePPTXRun(dec *xml.Decoder, ctx *pptxParseCtx, fldType string) pptxRunParsed {
 	var parsed pptxRunParsed
+	parsed.run.FieldType = fldType
+	var lang string
 	depth := 1
 	for depth > 0 {
 		tok, err := dec.Token()
@@ -2018,6 +2446,7 @@ func parsePPTXRun(dec *xml.Decoder, ctx *pptxParseCtx, fldType string) pptxRunPa
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "rPr":
+				lang = xAttr(t.Attr, "lang")
 				parseRunDirectProps(dec, t, &parsed, ctx)
 			case "t":
 				parsed.run.Text += readCharText(dec)
@@ -2033,8 +2462,99 @@ func parsePPTXRun(dec *xml.Decoder, ctx *pptxParseCtx, fldType string) pptxRunPa
 		if trimmed == "" || trimmed == "‹#›" || trimmed == "<#>" {
 			parsed.run.Text = strconv.Itoa(ctx.slideNum)
 		}
+	} else if (fldType == "datetime" || fldType == "datetimeFigureOut" || strings.HasPrefix(fldType, "datetime")) && strings.TrimSpace(parsed.run.Text) == "" {
+		parsed.run.Text = formatPPTXDateTimeField(fldType, lang, time.Now())
+	}
+	if parsed.run.FontSym != "" {
+		parsed.run.Text = normalizeSymbolText(parsed.run.Text, parsed.run.FontSym, false)
 	}
 	return parsed
+}
+
+func parsePPTXMathRun(dec *xml.Decoder, ctx *pptxParseCtx) pptxRunParsed {
+	var parsed pptxRunParsed
+	parsed.run.FieldType = "math"
+	var sb strings.Builder
+	depth := 1
+	inText := 0
+	for depth > 0 {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "t":
+				if inText == 0 {
+					sb.WriteString(readCharText(dec))
+					continue
+				}
+				inText++
+				depth++
+			case "rPr":
+				if t.Name.Space == "" || strings.Contains(t.Name.Space, "drawingml") {
+					parseRunDirectProps(dec, t, &parsed, ctx)
+					continue
+				}
+				depth++
+			default:
+				depth++
+			}
+		case xml.CharData:
+			if inText > 0 {
+				sb.Write(t)
+			}
+		case xml.EndElement:
+			if inText > 0 && t.Name.Local == "t" {
+				inText--
+			}
+			depth--
+		}
+	}
+	parsed.run.Text = sb.String()
+	return parsed
+}
+
+func formatPPTXDateTimeField(kind, lang string, t time.Time) string {
+	lowLang := strings.ToLower(strings.TrimSpace(lang))
+	usDate := lowLang == "" || strings.HasPrefix(lowLang, "en-us")
+	shortDate := func() string {
+		if usDate {
+			return fmt.Sprintf("%d/%d/%d", int(t.Month()), t.Day(), t.Year())
+		}
+		return fmt.Sprintf("%02d/%02d/%d", t.Day(), int(t.Month()), t.Year())
+	}
+	switch kind {
+	case "datetime", "datetimeFigureOut", "datetime1":
+		return shortDate()
+	case "datetime2":
+		return t.Format("Monday, January 2, 2006")
+	case "datetime3":
+		return t.Format("2 January 2006")
+	case "datetime4":
+		return t.Format("January 2, 2006")
+	case "datetime5":
+		return t.Format("2-Jan-06")
+	case "datetime6":
+		return t.Format("Jan-06")
+	case "datetime7":
+		return t.Format("06-Jan")
+	case "datetime8":
+		return shortDate() + " " + t.Format("3:04 PM")
+	case "datetime9":
+		return shortDate() + " " + t.Format("3:04:05 PM")
+	case "datetime10":
+		return t.Format("15:04")
+	case "datetime11":
+		return t.Format("15:04:05")
+	case "datetime12":
+		return t.Format("3:04 PM")
+	case "datetime13":
+		return t.Format("3:04:05 PM")
+	default:
+		return shortDate()
+	}
 }
 
 func readCharText(dec *xml.Decoder) string {
@@ -2117,9 +2637,32 @@ func parseRunDirectProps(dec *xml.Decoder, start xml.StartElement, parsed *pptxR
 					run.FontFamily = tf
 				}
 				skipXMLElement(dec)
-			case "ea", "cs":
-				if run.FontFamily == "" {
-					if tf := resolveFontAlias(xAttr(t.Attr, "typeface"), ctx.theme); tf != "" {
+			case "ea":
+				if tf := resolveFontAlias(xAttr(t.Attr, "typeface"), ctx.theme); tf != "" {
+					if run.FontEA == "" {
+						run.FontEA = tf
+					}
+					if run.FontFamily == "" {
+						run.FontFamily = tf
+					}
+				}
+				skipXMLElement(dec)
+			case "cs":
+				if tf := resolveFontAlias(xAttr(t.Attr, "typeface"), ctx.theme); tf != "" {
+					if run.FontCS == "" {
+						run.FontCS = tf
+					}
+					if run.FontFamily == "" {
+						run.FontFamily = tf
+					}
+				}
+				skipXMLElement(dec)
+			case "sym":
+				if tf := resolveFontAlias(xAttr(t.Attr, "typeface"), ctx.theme); tf != "" {
+					if run.FontSym == "" {
+						run.FontSym = tf
+					}
+					if run.FontFamily == "" {
 						run.FontFamily = tf
 					}
 				}
@@ -2213,7 +2756,7 @@ func parsePPTXPic(dec *xml.Decoder, ctx *pptxParseCtx) (Element, bool) {
 					rid = xAttr(t.Attr, "link")
 				}
 				if rel, ok := ctx.rels[rid]; ok && !strings.EqualFold(rel.TargetMode, "External") {
-					if el.Kind != ElementMedia && !strings.EqualFold(path.Ext(rel.Target), ".svg") {
+					if el.Kind != ElementMedia {
 						el.AssetPath = rel.Target
 						el.MediaKind = ClassifyMediaExt(rel.Target)
 						ctx.recordAsset(rel.Target)
@@ -2227,9 +2770,20 @@ func parsePPTXPic(dec *xml.Decoder, ctx *pptxParseCtx) (Element, bool) {
 					}
 					switch be := bt.(type) {
 					case xml.StartElement:
-						if be.Name.Local == "alphaModFix" {
+						switch be.Name.Local {
+						case "alphaModFix":
 							if amt, ok := xAttrInt(be.Attr, "amt"); ok && amt >= 0 {
 								el.Opacity = clamp01(el.Opacity * float64(amt) / 100000.0)
+							}
+						case "svgBlip":
+							svgRID := xAttr(be.Attr, "embed")
+							if svgRID == "" {
+								svgRID = xAttr(be.Attr, "link")
+							}
+							if svgRel, ok := ctx.rels[svgRID]; ok && !strings.EqualFold(svgRel.TargetMode, "External") && el.Kind != ElementMedia {
+								el.AssetPath = svgRel.Target
+								el.MediaKind = ClassifyMediaExt(svgRel.Target)
+								ctx.recordAsset(svgRel.Target)
 							}
 						}
 						bDepth++
@@ -2252,7 +2806,7 @@ func parsePPTXPic(dec *xml.Decoder, ctx *pptxParseCtx) (Element, bool) {
 				}
 				skipXMLElement(dec)
 			case "spPr":
-				parseSpPrElement(dec, ctx, &el, &dummyTpl, &hasXfrm, &custGeomAst, &avs, nil)
+				parseSpPrElement(dec, ctx, &el, &dummyTpl, &hasXfrm, &custGeomAst, &avs, nil, nil)
 			default:
 				depth++
 			}
@@ -2336,6 +2890,55 @@ func parsePPTXGraphicFrame(dec *xml.Decoder, ctx *pptxParseCtx) ([]Element, bool
 				el.Kind = ElementTable
 				el.Table = parsePPTXTable(dec, ctx)
 				hasTbl = true
+			case "oleObj":
+				spid := xAttr(t.Attr, "spid")
+				oleName := xAttr(t.Attr, "name")
+				var olePic Element
+				var hasOlePic bool
+				oDepth := 1
+				for oDepth > 0 {
+					ot, oErr := dec.Token()
+					if oErr != nil {
+						break
+					}
+					switch oe := ot.(type) {
+					case xml.StartElement:
+						if oe.Name.Local == "pic" && !hasOlePic {
+							if picEl, pok := parsePPTXPic(dec, ctx); pok {
+								olePic = picEl
+								hasOlePic = true
+							}
+						} else {
+							oDepth++
+						}
+					case xml.EndElement:
+						oDepth--
+					}
+				}
+				if hasOlePic && olePic.AssetPath != "" {
+					el.Kind = ElementPicture
+					el.AssetPath = olePic.AssetPath
+					el.MediaKind = olePic.MediaKind
+					el.CropLeft, el.CropTop, el.CropRight, el.CropBottom = olePic.CropLeft, olePic.CropTop, olePic.CropRight, olePic.CropBottom
+					if el.AltText == "" {
+						el.AltText = olePic.AltText
+					}
+					if el.Name == "" {
+						el.Name = oleName
+					}
+					hasChart = true
+				} else if spid != "" && ctx.vmlImages != nil {
+					if vmlTgt := ctx.vmlImages[spid]; vmlTgt != "" {
+						el.Kind = ElementPicture
+						el.AssetPath = vmlTgt
+						el.MediaKind = ClassifyMediaExt(vmlTgt)
+						if el.Name == "" {
+							el.Name = oleName
+						}
+						ctx.recordAsset(vmlTgt)
+						hasChart = true
+					}
+				}
 			case "chart":
 				rid := xAttr(t.Attr, "id")
 				if rel, ok := ctx.rels[rid]; ok {
@@ -2430,8 +3033,25 @@ func parsePPTXGraphicFrame(dec *xml.Decoder, ctx *pptxParseCtx) ([]Element, bool
 }
 
 func findSmartArtDrawingPath(ctx *pptxParseCtx, dmRid string) string {
-	// First pair diagram dataN.xml -> drawingN.xml so slides with multiple SmartArt frames stay separated.
+	// First check dataN.xml for <dsp:dataModelExt relId="..."/> resolved against the slide's rels.
 	if rel, ok := ctx.rels[dmRid]; ok && rel.Target != "" {
+		if db, dok := readZipEntry(ctx.files, rel.Target); dok {
+			dec := xml.NewDecoder(bytes.NewReader(db))
+			for {
+				tok, err := dec.Token()
+				if err != nil {
+					break
+				}
+				if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "dataModelExt" {
+					if drawRid := xAttr(se.Attr, "relId"); drawRid != "" {
+						if dRel, ok := ctx.rels[drawRid]; ok && dRel.Target != "" {
+							return dRel.Target
+						}
+					}
+				}
+			}
+		}
+		// Fallback: pair diagram dataN.xml -> drawingN.xml so slides with multiple SmartArt frames stay separated.
 		base := path.Base(rel.Target)
 		if strings.HasPrefix(strings.ToLower(base), "data") {
 			candidate := path.Join(path.Dir(rel.Target), "drawing"+base[4:])
@@ -3347,6 +3967,11 @@ func parseOOXMLChartWithClrMap(data []byte, theme Theme, clrMap map[string]strin
 	if len(data) == 0 {
 		return nil
 	}
+	if bytes.Contains(data, []byte("chartSpace")) && (bytes.Contains(data, []byte("plotAreaRegion")) || bytes.Contains(data, []byte("chartData"))) {
+		if ex := parseChartExXML(data); ex != nil {
+			return ex
+		}
+	}
 	if clrMap == nil {
 		clrMap = theme.ColorMap
 	}
@@ -3354,6 +3979,7 @@ func parseOOXMLChartWithClrMap(data []byte, theme Theme, clrMap map[string]strin
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var inTitle, inLegend, inPlotArea bool
 	var curSer *ChartSeries
+	var curPlotType string
 	var serBucket string // "tx" | "cat" | "val"
 	curPtIdx := -1
 	var hasPtIdx bool
@@ -3425,20 +4051,25 @@ func parseOOXMLChartWithClrMap(data []byte, theme Theme, clrMap map[string]strin
 				inLegend = true
 				chart.ShowLegend = true
 			case "barChart", "bar3DChart":
+				curPlotType = "col"
 				if chart.ChartType == "" {
 					chart.ChartType = "col"
 				}
 			case "barDir":
 				if xAttr(t.Attr, "val") == "bar" {
+					curPlotType = "bar"
 					chart.ChartType = "bar"
 				} else {
+					curPlotType = "col"
 					chart.ChartType = "col"
 				}
 			case "radarChart":
+				curPlotType = "radar"
 				if chart.ChartType == "" {
 					chart.ChartType = "radar"
 				}
 			case "lineChart", "line3DChart", "stockChart":
+				curPlotType = "line"
 				if chart.ChartType == "" {
 					chart.ChartType = "line"
 				}
@@ -3447,6 +4078,7 @@ func parseOOXMLChartWithClrMap(data []byte, theme Theme, clrMap map[string]strin
 					chart.Grouping = g
 				}
 			case "pieChart", "pie3DChart", "ofPieChart":
+				curPlotType = "pie"
 				if chart.ChartType == "" {
 					chart.ChartType = "pie"
 				}
@@ -3455,6 +4087,7 @@ func parseOOXMLChartWithClrMap(data []byte, theme Theme, clrMap map[string]strin
 					chart.FirstSliceAngle = int(a)
 				}
 			case "doughnutChart":
+				curPlotType = "doughnut"
 				if chart.ChartType == "" {
 					chart.ChartType = "doughnut"
 				}
@@ -3463,15 +4096,21 @@ func parseOOXMLChartWithClrMap(data []byte, theme Theme, clrMap map[string]strin
 					chart.HoleSizePct = int(hs)
 				}
 			case "areaChart", "area3DChart", "surfaceChart", "surface3DChart":
+				curPlotType = "area"
 				if chart.ChartType == "" {
 					chart.ChartType = "area"
 				}
 			case "scatterChart", "bubbleChart":
+				curPlotType = "scatter"
 				if chart.ChartType == "" {
 					chart.ChartType = "scatter"
 				}
+			case "varyColors":
+				if v, ok := xAttrBool(t.Attr, "val"); !ok || v {
+					chart.VaryColors = true
+				}
 			case "ser":
-				curSer = &ChartSeries{}
+				curSer = &ChartSeries{SeriesType: curPlotType}
 			case "dPt":
 				if curSer != nil {
 					inDPt = true
@@ -3687,7 +4326,7 @@ func parsePPTXNotesXML(raw []byte, theme Theme, clrMap map[string]string, rels m
 		if !ok || se.Name.Local != "sp" {
 			continue
 		}
-		el, _, _, hidden := parsePPTXShape(dec, ctx, ElementShape, nil)
+		el, _, _, _, hidden := parsePPTXShape(dec, ctx, ElementShape, nil)
 		if hidden || el.PlaceholderType == "sldNum" || el.PlaceholderType == "hdr" || el.PlaceholderType == "ftr" || el.PlaceholderType == "dt" || el.PlaceholderType == "sldImg" {
 			continue
 		}

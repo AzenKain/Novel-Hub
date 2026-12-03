@@ -238,7 +238,17 @@ func decompileBIFFFormula(rgce, rgcb []byte, baseRow, baseCol int, shared bool, 
 		return ""
 	}
 	pos := 0
+	extraPos := 0
 	var stack []biffExprNode
+
+	takeExtra := func(n int) ([]byte, bool) {
+		if n < 0 || extraPos+n > len(rgcb) {
+			return nil, false
+		}
+		b := rgcb[extraPos : extraPos+n]
+		extraPos += n
+		return b, true
+	}
 
 	take := func(n int) ([]byte, bool) {
 		if n < 0 || pos+n > len(rgce) {
@@ -458,11 +468,21 @@ func decompileBIFFFormula(rgce, rgcb []byte, baseRow, baseCol int, shared bool, 
 			if !biffPushExpr(&stack, kids, formatGeneralFloat(n), 100) {
 				return ""
 			}
-		case id == 0x20: // PtgArray (skip 7 fixed bytes, omit complex rgcb parsing if empty)
-			if _, ok := take(7); !ok {
+		case id == 0x20: // PtgArray (BIFF12: 14B placeholder + rgcb; BIFF8: 7B placeholder + rgcb)
+			skip := 7
+			if isBIFF12 {
+				skip = 14
+			}
+			if _, ok := take(skip); !ok {
 				return ""
 			}
-			return ""
+			arrTxt, ok := parseBiffArrayLiteral(takeExtra, isBIFF12)
+			if !ok {
+				return ""
+			}
+			if !biffPushExpr(&stack, kids, arrTxt, 100) {
+				return ""
+			}
 		case id == 0x21: // PtgFunc
 			iftab, ok := takeU16()
 			if !ok {
@@ -528,7 +548,7 @@ func decompileBIFFFormula(rgce, rgcb []byte, baseRow, baseCol int, shared bool, 
 			if !ok1 || !ok2 {
 				return ""
 			}
-			rel := id == 0x2C || shared
+			rel := id == 0x2C || (!isBIFF12 && shared)
 			row, col, ra, ca := biffDecodeAnchor(r, c, baseRow, baseCol, rel, isBIFF12)
 			if !biffPushExpr(&stack, kids, biffFormatAnchor(row, col, ra, ca), 100) {
 				return ""
@@ -541,11 +561,32 @@ func decompileBIFFFormula(rgce, rgcb []byte, baseRow, baseCol int, shared bool, 
 			if !ok1 || !ok2 || !ok3 || !ok4 {
 				return ""
 			}
-			rel := id == 0x2D || shared
+			rel := id == 0x2D || (!isBIFF12 && shared)
 			if !biffPushExpr(&stack, kids, biffFormatArea(r0, r1, c0, c1, baseRow, baseCol, rel, isBIFF12), 100) {
 				return ""
 			}
-		case id == 0x26 || id == 0x27 || id == 0x28: // PtgMemArea / PtgMemErr / PtgMemNoMem
+		case id == 0x26: // PtgMemArea
+			if _, ok := take(6); !ok {
+				return ""
+			}
+			if len(rgcb) > 0 {
+				if isBIFF12 {
+					if cb, ok := takeExtra(4); ok {
+						n := int(binary.LittleEndian.Uint32(cb))
+						if n > 0 && n <= 1024 {
+							_, _ = takeExtra(n * 16)
+						}
+					}
+				} else {
+					if cb, ok := takeExtra(2); ok {
+						n := int(binary.LittleEndian.Uint16(cb))
+						if n > 0 {
+							_, _ = takeExtra(n * 8)
+						}
+					}
+				}
+			}
+		case id == 0x27 || id == 0x28: // PtgMemErr / PtgMemNoMem
 			if _, ok := take(6); !ok {
 				return ""
 			}
@@ -632,25 +673,39 @@ func decompileBIFFFormula(rgce, rgcb []byte, baseRow, baseCol int, shared bool, 
 				return ""
 			}
 		case id == 0x3C: // PtgRefErr3d
-			skip := 6
+			ixti, ok1 := takeU16()
+			skip := 4
 			if isBIFF12 {
-				skip = 8
+				skip = 6
 			}
-			if _, ok := take(skip); !ok {
+			if _, ok2 := take(skip); !ok1 || !ok2 {
 				return ""
 			}
-			if !biffPushExpr(&stack, kids, "#REF!", 100) {
+			txt := "#REF!"
+			if prefix, deleted, ok := links.sheetPrefix(ixti); !ok {
+				return ""
+			} else if !deleted {
+				txt = prefix + "#REF!"
+			}
+			if !biffPushExpr(&stack, kids, txt, 100) {
 				return ""
 			}
 		case id == 0x3D: // PtgAreaErr3d
-			skip := 10
+			ixti, ok1 := takeU16()
+			skip := 8
 			if isBIFF12 {
-				skip = 14
+				skip = 12
 			}
-			if _, ok := take(skip); !ok {
+			if _, ok2 := take(skip); !ok1 || !ok2 {
 				return ""
 			}
-			if !biffPushExpr(&stack, kids, "#REF!", 100) {
+			txt := "#REF!"
+			if prefix, deleted, ok := links.sheetPrefix(ixti); !ok {
+				return ""
+			} else if !deleted {
+				txt = prefix + "#REF!"
+			}
+			if !biffPushExpr(&stack, kids, txt, 100) {
 				return ""
 			}
 		default:
@@ -662,6 +717,168 @@ func decompileBIFFFormula(rgce, rgcb []byte, baseRow, baseCol int, shared bool, 
 		return ""
 	}
 	return stack[0].text
+}
+
+func parseBiffArrayLiteral(takeExtra func(int) ([]byte, bool), isBIFF12 bool) (string, bool) {
+	var rows, cols int
+	if isBIFF12 {
+		hdr, ok := takeExtra(8)
+		if !ok {
+			return "", false
+		}
+		rows = int(binary.LittleEndian.Uint32(hdr[0:4]))
+		cols = int(binary.LittleEndian.Uint32(hdr[4:8]))
+	} else {
+		hdr, ok := takeExtra(3)
+		if !ok {
+			return "", false
+		}
+		cols = int(hdr[0]) + 1
+		rows = int(binary.LittleEndian.Uint16(hdr[1:3])) + 1
+	}
+	if rows <= 0 || cols <= 0 || rows*cols > 1024 {
+		return "", false
+	}
+	var out strings.Builder
+	out.WriteByte('{')
+	for r := 0; r < rows; r++ {
+		if r > 0 {
+			out.WriteByte(';')
+		}
+		for c := 0; c < cols; c++ {
+			if c > 0 {
+				out.WriteByte(',')
+			}
+			tp, ok := takeExtra(1)
+			if !ok {
+				return "", false
+			}
+			k := tp[0]
+			if isBIFF12 {
+				switch k {
+				case 0x00:
+					raw, ok := takeExtra(8)
+					if !ok {
+						return "", false
+					}
+					n := math.Float64frombits(binary.LittleEndian.Uint64(raw))
+					if !isFiniteFloat(n) {
+						return "", false
+					}
+					out.WriteString(formatGeneralFloat(n))
+				case 0x01:
+					cchB, ok := takeExtra(2)
+					if !ok {
+						return "", false
+					}
+					cch := int(binary.LittleEndian.Uint16(cchB))
+					if cch > 255 {
+						return "", false
+					}
+					raw, ok := takeExtra(cch * 2)
+					if !ok {
+						return "", false
+					}
+					u := make([]uint16, cch)
+					for i := 0; i < cch; i++ {
+						u[i] = binary.LittleEndian.Uint16(raw[i*2 : i*2+2])
+					}
+					s := strings.ReplaceAll(string(utf16.Decode(u)), `"`, `""`)
+					out.WriteByte('"')
+					out.WriteString(s)
+					out.WriteByte('"')
+				case 0x02:
+					vb, ok := takeExtra(1)
+					if !ok {
+						return "", false
+					}
+					if vb[0] != 0 {
+						out.WriteString("TRUE")
+					} else {
+						out.WriteString("FALSE")
+					}
+				case 0x04:
+					eb, ok := takeExtra(4)
+					if !ok {
+						return "", false
+					}
+					out.WriteString(biffErrorText(eb[0]))
+				default:
+					return "", false
+				}
+			} else {
+				switch k {
+				case 0x00:
+					if _, ok := takeExtra(8); !ok {
+						return "", false
+					}
+					out.WriteString(`""`)
+				case 0x01:
+					raw, ok := takeExtra(8)
+					if !ok {
+						return "", false
+					}
+					n := math.Float64frombits(binary.LittleEndian.Uint64(raw))
+					if !isFiniteFloat(n) {
+						return "", false
+					}
+					out.WriteString(formatGeneralFloat(n))
+				case 0x02:
+					hdrS, ok := takeExtra(3)
+					if !ok {
+						return "", false
+					}
+					cch := int(binary.LittleEndian.Uint16(hdrS[0:2]))
+					high := (hdrS[2] & 1) != 0
+					byteLen := cch
+					if high {
+						byteLen *= 2
+					}
+					raw, ok := takeExtra(byteLen)
+					if !ok {
+						return "", false
+					}
+					var s string
+					if high {
+						u := make([]uint16, cch)
+						for i := 0; i < cch; i++ {
+							u[i] = binary.LittleEndian.Uint16(raw[i*2 : i*2+2])
+						}
+						s = string(utf16.Decode(u))
+					} else {
+						runes := make([]rune, cch)
+						for i, b := range raw {
+							runes[i] = rune(b)
+						}
+						s = string(runes)
+					}
+					out.WriteByte('"')
+					out.WriteString(strings.ReplaceAll(s, `"`, `""`))
+					out.WriteByte('"')
+				case 0x04:
+					vb, ok := takeExtra(8)
+					if !ok {
+						return "", false
+					}
+					if vb[0] != 0 {
+						out.WriteString("TRUE")
+					} else {
+						out.WriteString("FALSE")
+					}
+				case 0x10:
+					eb, ok := takeExtra(8)
+					if !ok {
+						return "", false
+					}
+					out.WriteString(biffErrorText(eb[0]))
+				default:
+					return "", false
+				}
+			}
+		}
+	}
+	out.WriteByte('}')
+	return out.String(), true
 }
 
 func biffFormatCall(name string, args []biffExprNode) string {

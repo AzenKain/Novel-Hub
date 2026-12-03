@@ -9,7 +9,12 @@ import (
 	"unicode/utf16"
 
 	"github.com/richardlehane/mscfb"
+	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/korean"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 )
 
 // FIB offsets and constants matching craft-libs/crates/doc-binary/src/fib.rs.
@@ -17,10 +22,12 @@ const (
 	fibIdentWord97 = 0xA5EC
 	fibIdentWord6  = 0xA5DC
 
-	fibOffFlags      = 0x0A
-	fibFlagEncrypted = 0x0100
-	fibFlagTable1    = 0x0200
-	fibFlagExtChar   = 0x1000 // Word 6/95 fExtChar
+	fibOffFlags       = 0x0A
+	fibFlagComplex    = 0x0004
+	fibFlagEncrypted  = 0x0100
+	fibFlagTable1     = 0x0200
+	fibFlagExtChar    = 0x1000 // Word 6/95 fExtChar
+	fibFlagObfuscated = 0x8000
 
 	fibOffCSW  = 0x20
 	fibOffCSLW = 0x3E
@@ -29,25 +36,30 @@ const (
 
 // FibRgFcLcb97 pair indices (0-based, 8 bytes per pair: fc u32 + lcb u32).
 const (
-	fibPairSTSHF      = 1
-	fibPairPlcfFndRef = 2
-	fibPairPlcfFndTxt = 3
-	fibPairPlcfSed    = 6
-	fibPairPlcfHdd    = 11
-	fibPairPlcfBteChp = 12
-	fibPairPlcfBtePap = 13
-	fibPairSttbfFfn   = 15
-	fibPairSttbfBkmk  = 21
-	fibPairPlcfBkf    = 22
-	fibPairPlcfBkl    = 23
-	fibPairClx        = 33
-	fibPairPlcSpaMom  = 40
-	fibPairPlcfEndRef = 46
-	fibPairPlcfEndTxt = 47
-	fibPairDggInfo    = 50
-	fibPairPlcfTxbx   = 56
-	fibPairPlfLst     = 73
-	fibPairPlfLfo     = 74
+	fibPairSTSHF           = 1
+	fibPairPlcfFndRef      = 2
+	fibPairPlcfFndTxt      = 3
+	fibPairPlcfAndRef      = 4
+	fibPairPlcfAndTxt      = 5
+	fibPairPlcfSed         = 6
+	fibPairPlcfHdd         = 11
+	fibPairPlcfBteChp      = 12
+	fibPairPlcfBtePap      = 13
+	fibPairSttbfFfn        = 15
+	fibPairGrpXstAtnOwners = 18
+	fibPairSttbfBkmk       = 21
+	fibPairPlcfBkf         = 22
+	fibPairPlcfBkl         = 23
+	fibPairClx             = 33
+	fibPairPlcSpaMom       = 40
+	fibPairPlcSpaHdr       = 41
+	fibPairPlcfEndRef      = 46
+	fibPairPlcfEndTxt      = 47
+	fibPairDggInfo         = 50
+	fibPairPlcfTxbx        = 56
+	fibPairPlcfHdrTxbx     = 58
+	fibPairPlfLst          = 73
+	fibPairPlfLfo          = 74
 )
 
 type fibPair struct {
@@ -66,6 +78,8 @@ type docSubDocs struct {
 }
 
 func (s docSubDocs) ftnStart() uint32 { return s.ccpText }
+func (s docSubDocs) hddStart() uint32 { return s.ccpText + s.ccpFtn }
+func (s docSubDocs) atnStart() uint32 { return s.ccpText + s.ccpFtn + s.ccpHdd }
 
 // In [MS-DOC], subdocument CP starts:
 // main: 0 .. ccpText
@@ -78,11 +92,20 @@ func (s docSubDocs) endnoteBaseCP() uint32 {
 	return s.ccpText + s.ccpFtn + s.ccpHdd + s.ccpAtn
 }
 
+func (s docSubDocs) txbxStart() uint32 {
+	return s.endnoteBaseCP() + s.ccpEdn
+}
+
+func (s docSubDocs) hdrTxbxStart() uint32 {
+	return s.txbxStart() + s.ccpTxbx
+}
+
 type docFib struct {
 	wIdent    uint16
 	nFib      uint16
 	lid       uint16
 	flags     uint16
+	lKey      uint32
 	tableName string
 	encrypted bool
 	isWord6   bool
@@ -103,6 +126,10 @@ func (f *docFib) pair(idx int) (uint32, uint32, bool) {
 }
 
 func parseFib(word []byte) (*docFib, error) {
+	return parseFibMode(word, false)
+}
+
+func parseFibMode(word []byte, afterDecrypt bool) (*docFib, error) {
 	if len(word) < 0x44 {
 		return nil, fmt.Errorf("WordDocument stream too small (%d bytes)", len(word))
 	}
@@ -114,8 +141,11 @@ func parseFib(word []byte) (*docFib, error) {
 	if wIdent != fibIdentWord97 && wIdent != fibIdentWord6 {
 		return nil, fmt.Errorf("unexpected MS-DOC wIdent 0x%04X", wIdent)
 	}
-	if flags&fibFlagEncrypted != 0 {
-		return nil, fmt.Errorf("encrypted MS-DOC files are not supported")
+
+	encrypted := !afterDecrypt && (flags&fibFlagEncrypted != 0)
+	isWord6 := wIdent == fibIdentWord6 || (nFib > 0 && nFib < 0x00C0)
+	if isWord6 && flags&fibFlagEncrypted != 0 {
+		return nil, fmt.Errorf("password-protected Word 6.0/95 files are not supported")
 	}
 
 	fib := &docFib{
@@ -123,12 +153,19 @@ func parseFib(word []byte) (*docFib, error) {
 		nFib:      nFib,
 		lid:       lid,
 		flags:     flags,
+		lKey:      binary.LittleEndian.Uint32(word[0x0E:0x12]),
 		tableName: "0Table",
-		isWord6:   wIdent == fibIdentWord6 || nFib < 0x0065,
+		encrypted: encrypted,
+		isWord6:   isWord6,
 		extChar:   flags&fibFlagExtChar != 0,
 	}
 	if flags&fibFlagTable1 != 0 {
 		fib.tableName = "1Table"
+	}
+
+	if fib.encrypted {
+		// Wait for caller to decrypt WordDocument/Table/Data before reading encrypted FIB tables.
+		return fib, nil
 	}
 
 	if fib.isWord6 {
@@ -192,12 +229,49 @@ type docPiece struct {
 	byteOffset uint32
 	compressed bool
 	prm        uint16
+	codePage   uint16 // optional per-piece single-byte codepage (Word 6.0/95)
+}
+
+type docCodePageRun struct {
+	lo       uint32
+	hi       uint32
+	codePage uint16
 }
 
 type docPieceTable struct {
-	pieces     []docPiece
-	prcGrpprls [][]byte
-	totalCP    uint32
+	pieces          []docPiece
+	prcGrpprls      [][]byte
+	totalCP         uint32
+	word6           bool
+	defaultCodePage uint16
+	codePages       []docCodePageRun
+}
+
+func (pt *docPieceTable) codePageAt(fc uint32) uint16 {
+	if len(pt.codePages) > 0 {
+		lo, hi := 0, len(pt.codePages)
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if pt.codePages[mid].lo <= fc {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 {
+			r := pt.codePages[lo-1]
+			if fc < r.hi {
+				return r.codePage
+			}
+		}
+	}
+	if pt.word6 {
+		return pt.defaultCodePage
+	}
+	if pt.defaultCodePage != 0 {
+		return pt.defaultCodePage
+	}
+	return 1252
 }
 
 const maxDocPieces = 1_000_000
@@ -295,7 +369,16 @@ func (pt *docPieceTable) decodeCPRange(word []byte, cpFrom uint32, cpTo uint32) 
 			if p.compressed {
 				off := int(p.byteOffset + delta)
 				if off >= 0 && off < len(word) {
-					r := decodeCP1252Byte(word[off])
+					var r rune
+					if pt.word6 {
+						cpNum := p.codePage
+						if cpNum == 0 {
+							cpNum = pt.codePageAt(uint32(off))
+						}
+						r = decodeCodePageByte(word[off], cpNum)
+					} else {
+						r = decodeCP1252Byte(word[off])
+					}
 					runes = append(runes, r)
 					fcs = append(fcs, uint32(off))
 					prms = append(prms, p.prm)
@@ -328,15 +411,34 @@ func decodeCP1252Byte(b byte) rune {
 	return rune(b)
 }
 
-func decodeSingleByteCodepage(b []byte, cp uint16) string {
+const wordSymbolCodePage uint16 = 42
+
+func decodeCodePageByte(b byte, cp uint16) rune {
+	if cp == wordSymbolCodePage {
+		if b >= 0x20 {
+			return rune(0xF000 + uint16(b))
+		}
+		return rune(b)
+	}
+	if b < 0x80 {
+		return rune(b)
+	}
 	var cm *charmap.Charmap
 	switch cp {
+	case 0:
+		return '\uFFFD'
+	case 437:
+		cm = charmap.CodePage437
+	case 850:
+		cm = charmap.CodePage850
+	case 874:
+		cm = charmap.Windows874
 	case 1250:
 		cm = charmap.Windows1250
 	case 1251:
 		cm = charmap.Windows1251
 	case 1252:
-		cm = charmap.Windows1252
+		return decodeCP1252Byte(b)
 	case 1253:
 		cm = charmap.Windows1253
 	case 1254:
@@ -349,10 +451,56 @@ func decodeSingleByteCodepage(b []byte, cp uint16) string {
 		cm = charmap.Windows1257
 	case 1258:
 		cm = charmap.Windows1258
+	case 10000:
+		cm = charmap.Macintosh
 	default:
-		cm = charmap.Windows1252
+		return decodeCP1252Byte(b)
 	}
-	dec := cm.NewDecoder()
+	r := cm.DecodeByte(b)
+	return r
+}
+
+func decodeSingleByteCodepage(b []byte, cp uint16) string {
+	var enc encoding.Encoding
+	switch cp {
+	case 437:
+		enc = charmap.CodePage437
+	case 850:
+		enc = charmap.CodePage850
+	case 874:
+		enc = charmap.Windows874
+	case 932:
+		enc = japanese.ShiftJIS
+	case 936:
+		enc = simplifiedchinese.GBK
+	case 949:
+		enc = korean.EUCKR
+	case 950:
+		enc = traditionalchinese.Big5
+	case 1250:
+		enc = charmap.Windows1250
+	case 1251:
+		enc = charmap.Windows1251
+	case 1252:
+		enc = charmap.Windows1252
+	case 1253:
+		enc = charmap.Windows1253
+	case 1254:
+		enc = charmap.Windows1254
+	case 1255:
+		enc = charmap.Windows1255
+	case 1256:
+		enc = charmap.Windows1256
+	case 1257:
+		enc = charmap.Windows1257
+	case 1258:
+		enc = charmap.Windows1258
+	case 10000:
+		enc = charmap.Macintosh
+	default:
+		enc = charmap.Windows1252
+	}
+	dec := enc.NewDecoder()
 	out, err := dec.Bytes(b)
 	if err != nil {
 		return string(b)

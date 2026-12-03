@@ -1,6 +1,7 @@
 package worddoc
 
 import (
+	"fmt"
 	"strings"
 )
 
@@ -134,6 +135,30 @@ type StyleDefaults struct {
 	BodyFontSizePt float64
 }
 
+// Comment stores an out-of-band review annotation/comment.
+type Comment struct {
+	ID       string
+	Author   string
+	Initials string
+	Date     string
+	ParentID string
+	Resolved bool
+	Blocks   []Block
+}
+
+// HeaderFooterSet holds section headers or footers broken out by page slot.
+type HeaderFooterSet struct {
+	Default []Block
+	First   []Block
+	Even    []Block
+}
+
+// TextBox represents a block-structured floating or inline text box story.
+type TextBox struct {
+	ID     string
+	Blocks []Block
+}
+
 // Document is the unified Word Document intermediate representation (IR).
 type Document struct {
 	Format       Format
@@ -145,6 +170,11 @@ type Document struct {
 	Blocks       []Block
 	Footnotes    map[string][]Block
 	Endnotes     map[string][]Block
+	Comments     map[string]*Comment
+	CommentOrder []string
+	Headers      []HeaderFooterSet
+	Footers      []HeaderFooterSet
+	TextBoxes    map[string][]Block
 	Images       []EmbeddedImage
 	imageIdx     map[string]struct{}
 }
@@ -161,7 +191,42 @@ func NewDocument(format Format) *Document {
 		Numbering:    NewNumbering(),
 		Footnotes:    make(map[string][]Block),
 		Endnotes:     make(map[string][]Block),
+		Comments:     make(map[string]*Comment),
+		TextBoxes:    make(map[string][]Block),
 	}
+}
+
+// AddComment registers an out-of-band Comment if unique/within bounds.
+func (d *Document) AddComment(c *Comment) {
+	if d == nil || c == nil || c.ID == "" {
+		return
+	}
+	if d.Comments == nil {
+		d.Comments = make(map[string]*Comment)
+	}
+	if len(d.Comments) >= 50000 {
+		return
+	}
+	if _, exists := d.Comments[c.ID]; !exists {
+		d.CommentOrder = append(d.CommentOrder, c.ID)
+	}
+	d.Comments[c.ID] = c
+}
+
+// AddTextBox registers a structured TextBox block story and returns its ID.
+func (d *Document) AddTextBox(blocks []Block) string {
+	if d == nil || len(blocks) == 0 {
+		return ""
+	}
+	if d.TextBoxes == nil {
+		d.TextBoxes = make(map[string][]Block)
+	}
+	if len(d.TextBoxes) >= 50000 {
+		return ""
+	}
+	id := fmt.Sprintf("tb-%d", len(d.TextBoxes)+1)
+	d.TextBoxes[id] = blocks
+	return id
 }
 
 // AddStyle registers a style if within MaxStyles.
@@ -205,6 +270,32 @@ func (d *Document) AddImage(img EmbeddedImage) {
 	d.Images = append(d.Images, img)
 }
 
+// Border captures a single WordprocessingML/MS-DOC border side.
+type Border struct {
+	Style    string // "none" | "single" | "thick" | "double" | "dotted" | "dashed" | "dotDash" | "wave"
+	WidthPt  float64
+	ColorHex string // "", "auto", or "RRGGBB"
+	SpacePt  float64
+}
+
+// BorderBox captures per-side and inner grid borders on paragraphs, tables, or cells.
+type BorderBox struct {
+	Top     *Border
+	Left    *Border
+	Bottom  *Border
+	Right   *Border
+	InsideH *Border
+	InsideV *Border
+	Between *Border
+}
+
+// TabStop records a paragraph tab stop.
+type TabStop struct {
+	PosPt  float64
+	Align  string // "left" | "center" | "right" | "decimal"
+	Leader string // "", "dot", "hyphen", "underscore", etc.
+}
+
 // TableStylePart captures conditional formatting inside a Word table style (<w:tblStylePr w:type="...">).
 type TableStylePart struct {
 	Type        string
@@ -213,6 +304,7 @@ type TableStylePart struct {
 	Align       Align
 	CellShading string
 	CellVAlign  string
+	CellBorders *BorderBox
 }
 
 // Style represents a named paragraph, character, table, or numbering style.
@@ -227,29 +319,40 @@ type Style struct {
 	Char             CharProps
 	TableCellShading string
 	TableCellVAlign  string
+	TableBorders     *BorderBox
 	TableStyleParts  map[string]*TableStylePart
 }
 
 // ParaProps captures inheritable paragraph-level properties.
 type ParaProps struct {
-	StyleID         string
-	Align           Align
-	OutlineLevel    *int // 0..8 => H1..H9; 9 => explicit body text
-	HeadingRole     string
-	IndentLeftPt    *float64
-	IndentRightPt   *float64
-	FirstLinePt     *float64 // negative indicates hanging indent
-	SpaceBeforePt   *float64
-	SpaceAfterPt    *float64
-	LineSpacingMult *float64
-	LineSpacingPt   *float64
-	ShadingHex      string
-	HasLeftBorder   bool
-	KeepNext        TriBool
-	PageBreakBefore TriBool
-	NumID           *int // 0 explicitly cancels list numbering
-	NumLevel        *int
-	SuppressNum     bool
+	StyleID          string
+	Align            Align
+	OutlineLevel     *int // 0..8 => H1..H9; 9 => explicit body text
+	HeadingRole      string
+	IndentLeftPt     *float64
+	IndentRightPt    *float64
+	FirstLinePt      *float64 // negative indicates hanging indent
+	IndentLeftChars  *float64
+	IndentRightChars *float64
+	FirstLineChars   *float64 // negative indicates hanging indent in chars (100ths -> char units)
+	SpaceBeforePt    *float64
+	SpaceAfterPt     *float64
+	LineSpacingMult  *float64
+	LineSpacingPt    *float64
+	ShadingHex       string
+	HasLeftBorder    bool
+	Borders          *BorderBox
+	Tabs             []TabStop
+	KeepLines        TriBool
+	KeepNext         TriBool
+	PageBreakBefore  TriBool
+	Bidi             TriBool
+	MarkHidden       TriBool // w:pPr/w:rPr/w:vanish hidden paragraph mark
+	DropCap          string  // "", "drop", "margin" (from w:framePr/@w:dropCap)
+	DropCapLines     int
+	NumID            *int // 0 explicitly cancels list numbering
+	NumLevel         *int
+	SuppressNum      bool
 }
 
 // CharProps captures inheritable character-level properties.
@@ -263,6 +366,7 @@ type CharProps struct {
 	Caps         TriBool
 	SmallCaps    TriBool
 	Hidden       TriBool
+	RTL          TriBool
 	Underline    string // "", "none", "single", "double", etc.
 	ColorHex     string // "", "auto", or "RRGGBB"
 	HighlightHex string // "", "none", or "RRGGBB"
@@ -275,13 +379,15 @@ type BlockKind uint8
 const (
 	BlockParagraph BlockKind = iota
 	BlockTable
+	BlockTextBox
 )
 
-// Block is either a Paragraph or a Table.
+// Block is either a Paragraph, a Table, or a TextBox.
 type Block struct {
 	Kind      BlockKind
 	Paragraph *Paragraph
 	Table     *Table
+	TextBox   *TextBox
 }
 
 // NewParaBlock wraps a Paragraph as a Block.
@@ -292,6 +398,11 @@ func NewParaBlock(p *Paragraph) Block {
 // NewTableBlock wraps a Table as a Block.
 func NewTableBlock(t *Table) Block {
 	return Block{Kind: BlockTable, Table: t}
+}
+
+// NewTextBoxBlock wraps a TextBox as a Block.
+func NewTextBoxBlock(tb *TextBox) Block {
+	return Block{Kind: BlockTextBox, TextBox: tb}
 }
 
 // Paragraph represents a single paragraph and its runs.
@@ -308,11 +419,17 @@ type Paragraph struct {
 type Run struct {
 	Props           CharProps
 	Text            string
+	RubyText        string
 	Hyperlink       string
 	ImagePath       string
 	ImageAlt        string
+	ImageClip       string // ODT fo:clip rect(...) or normalized CSS inset(...)
 	FootnoteID      string
 	EndnoteID       string
+	CommentStartID  string
+	CommentEndID    string
+	CommentID       string
+	TextBoxID       string
 	IsLineBreak     bool
 	IsTab           bool
 	IsPageBreak     bool
@@ -333,18 +450,26 @@ type TableLook struct {
 
 // Table represents a grid of rows and cells.
 type Table struct {
-	StyleID    string
-	Align      Align
-	Look       TableLook
-	ShadingHex string
-	Rows       []TableRow
+	StyleID     string
+	Align       Align
+	Look        TableLook
+	ShadingHex  string
+	WidthPt     float64
+	WidthPct    float64
+	IndentPt    float64
+	ColWidthsPt []float64
+	Borders     *BorderBox
+	Rows        []TableRow
 }
 
 // TableRow represents a single row in a Table.
 type TableRow struct {
-	IsHeader bool
-	CnfStyle string
-	Cells    []TableCell
+	IsHeader   bool
+	CantSplit  bool
+	HeightPt   float64
+	HeightRule string // "", "atLeast", "exact"
+	CnfStyle   string
+	Cells      []TableCell
 }
 
 // TableCell represents a single cell in a TableRow.
@@ -354,7 +479,10 @@ type TableCell struct {
 	VMerge     string // "", "restart", "continue"
 	Align      Align
 	VAlign     string // "", "top", "center", "bottom"
+	WidthPt    float64
+	WidthPct   float64
 	ShadingHex string
+	Borders    *BorderBox
 	CnfStyle   string
 	Blocks     []Block
 }
@@ -432,6 +560,12 @@ func MediaTypeForExt(name string) string {
 		return "image/svg+xml"
 	case strings.HasSuffix(lower, ".tif"), strings.HasSuffix(lower, ".tiff"):
 		return "image/tiff"
+	case strings.HasSuffix(lower, ".emf"):
+		return "image/emf"
+	case strings.HasSuffix(lower, ".wmf"):
+		return "image/wmf"
+	case strings.HasSuffix(lower, ".pict"), strings.HasSuffix(lower, ".pct"):
+		return "image/x-pict"
 	default:
 		return "application/octet-stream"
 	}

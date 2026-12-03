@@ -31,8 +31,10 @@ const (
 	pptRecTextCharsAtom          = 0x0FA0
 	pptRecStyleTextPropAtom      = 0x0FA1
 	pptRecTxMasterStyleAtom      = 0x0FA3
+	pptRecTextRulerAtom          = 0x0FA6
 	pptRecTextBytesAtom          = 0x0FA8
 	pptRecFontEntityAtom         = 0x0FB7
+	pptRecStyleTextProp9Atom     = 0x0FC0
 	pptRecSlideListWithText      = 0x0FF0
 	pptRecUserEditAtom           = 0x0FF5
 	pptRecCurrentUserAtom        = 0x0FF6
@@ -59,9 +61,10 @@ const (
 )
 
 type pptOutlineBlock struct {
-	textType  uint32
-	fullText  string
-	styleData []byte
+	textType   uint32
+	fullText   string
+	styleData  []byte
+	style9Data []byte
 }
 
 type pptRecHeader struct {
@@ -167,19 +170,28 @@ func resolveODrawColor(raw uint32, scheme [8]string) (string, bool) {
 }
 
 func parseODrawOptPropsInto(payload []byte, recInst uint16, out map[uint16]uint32) {
+	parseODrawOptPropsWithComplexInto(payload, recInst, out, nil)
+}
+
+func parseODrawOptPropsWithComplexInto(payload []byte, recInst uint16, out map[uint16]uint32, complexOut map[uint16][]byte) {
 	n := int(recInst)
 	if n*6 > len(payload) {
 		n = len(payload) / 6
 	}
+	complexOff := n * 6
 	for i := 0; i < n; i++ {
 		off := i * 6
 		pidFlag := binary.LittleEndian.Uint16(payload[off : off+2])
 		val := binary.LittleEndian.Uint32(payload[off+2 : off+6])
 		pid := pidFlag & 0x3FFF
 		isComplex := pidFlag&0x8000 != 0
-		// Complex properties store trailing byte length in `val`, NOT a scalar ID/color.
 		if !isComplex {
 			out[pid] = val
+		} else if complexOff+int(val) <= len(payload) && int(val) > 0 {
+			if complexOut != nil {
+				complexOut[pid] = payload[complexOff : complexOff+int(val)]
+			}
+			complexOff += int(val)
 		}
 	}
 }
@@ -539,7 +551,9 @@ type pptParaStyle struct {
 	bulletColorRaw uint32
 	hasBulletColor bool
 	marginLeftPt   float64
+	hasMarginLeft  bool
 	indentPt       float64
+	hasIndent      bool
 	spaceBefPt     float64
 	spaceAftPt     float64
 	lineMult       float64
@@ -555,6 +569,8 @@ type pptCharStyle struct {
 	fontFamily string
 	fontSizePt float64
 	color      string
+	pp9rt      int
+	hasPP9RT   bool
 }
 
 func readPPTPFProps(data []byte, off int, indentLvl int, cnt int) (pptParaStyle, int, bool) {
@@ -629,11 +645,13 @@ func readPPTPFProps(data []byte, off int, indentLvl int, cnt int) (pptParaStyle,
 	if masks&0x0100 != 0 && off+2 <= len(data) { // leftMargin
 		ml := int16(binary.LittleEndian.Uint16(data[off : off+2]))
 		ps.marginLeftPt = masterToPt(int64(ml))
+		ps.hasMarginLeft = true
 		off += 2
 	}
 	if masks&0x0400 != 0 && off+2 <= len(data) { // indent
 		ind := int16(binary.LittleEndian.Uint16(data[off : off+2]))
 		ps.indentPt = masterToPt(int64(ind))
+		ps.hasIndent = true
 		off += 2
 	}
 	if masks&0x8000 != 0 && off+2 <= len(data) { // defaultTabSize
@@ -669,6 +687,10 @@ func readPPTCFProps(data []byte, off int, cnt int, fonts []string, scheme [8]str
 		cs.bold = cf&0x0001 != 0
 		cs.italic = cf&0x0002 != 0
 		cs.underline = cf&0x0004 != 0
+		if masks&0x3C00 != 0 {
+			cs.pp9rt = int((cf >> 10) & 0xF)
+			cs.hasPP9RT = true
+		}
 	}
 	if masks&0x00010000 != 0 && off+2 <= len(data) { // bit 16: typeface
 		idx := int(binary.LittleEndian.Uint16(data[off : off+2]))
@@ -788,11 +810,237 @@ func parseTxMasterStyleAtomInst(payload []byte, recInst uint16, fonts []string, 
 	return root
 }
 
-// parsePPTClientTextbox extracts paragraphs from ClientTextbox atoms: TextHeaderAtom, OutlineTextRefAtom, TextCharsAtom/TextBytesAtom, StyleTextPropAtom.
+type pptPF9 struct {
+	hasAuto bool
+	scheme  string
+	startAt int
+}
+
+func pptAutoNumberSchemeName(v uint16) string {
+	switch v {
+	case 0:
+		return "alphaLcPeriod"
+	case 1:
+		return "alphaUcPeriod"
+	case 2:
+		return "arabicParenR"
+	case 3:
+		return "arabicPeriod"
+	case 4:
+		return "romanLcParenBoth"
+	case 5:
+		return "romanLcParenR"
+	case 6:
+		return "romanLcPeriod"
+	case 7:
+		return "romanUcPeriod"
+	case 8:
+		return "alphaLcParenBoth"
+	case 9:
+		return "alphaLcParenR"
+	case 10:
+		return "alphaUcParenBoth"
+	case 11:
+		return "alphaUcParenR"
+	case 12:
+		return "arabicParenBoth"
+	case 13:
+		return "arabicPlain"
+	case 14:
+		return "romanUcParenBoth"
+	case 15:
+		return "romanUcParenR"
+	default:
+		return "arabicPeriod"
+	}
+}
+
+func parseStyleTextProp9Atom(data []byte) []pptPF9 {
+	var out []pptPF9
+	off := 0
+	for len(out) < 16 && off+4 <= len(data) {
+		mPF := binary.LittleEndian.Uint32(data[off : off+4])
+		off += 4
+		var entry pptPF9
+		if mPF&(1<<23) != 0 {
+			if off+2 > len(data) {
+				break
+			}
+			off += 2 // bulletBlipRef
+		}
+		hasAuto := false
+		if mPF&(1<<25) != 0 {
+			if off+2 > len(data) {
+				break
+			}
+			hasAuto = binary.LittleEndian.Uint16(data[off:off+2]) != 0
+			off += 2
+		}
+		schemeVal := uint16(3)
+		startAt := 1
+		if mPF&(1<<24) != 0 {
+			if off+4 > len(data) {
+				break
+			}
+			schemeVal = binary.LittleEndian.Uint16(data[off : off+2])
+			startAt = int(int16(binary.LittleEndian.Uint16(data[off+2 : off+4])))
+			off += 4
+		}
+		if mPF&(1<<26) != 0 {
+			if off+4 > len(data) {
+				break
+			}
+			off += 4 // pp10ext
+		}
+		if hasAuto {
+			entry.hasAuto = true
+			entry.scheme = pptAutoNumberSchemeName(schemeVal)
+			if startAt <= 0 {
+				startAt = 1
+			}
+			entry.startAt = startAt
+		}
+		out = append(out, entry)
+
+		// TextCFException9
+		if off+4 > len(data) {
+			break
+		}
+		mCF := binary.LittleEndian.Uint32(data[off : off+4])
+		off += 4
+		if mCF&^uint32((1<<20)|(1<<24)|(1<<25)|(1<<26)) != 0 {
+			break
+		}
+		if mCF&(1<<20) != 0 {
+			if off+4 > len(data) {
+				break
+			}
+			off += 4
+		}
+		if mCF&(1<<24) != 0 {
+			if off+2 > len(data) {
+				break
+			}
+			off += 2
+		}
+		if mCF&(1<<25) != 0 {
+			if off+2 > len(data) {
+				break
+			}
+			off += 2
+		}
+		if mCF&(1<<26) != 0 {
+			if off+4 > len(data) {
+				break
+			}
+			off += 4
+		}
+
+		// TextSIException
+		if off+4 > len(data) {
+			break
+		}
+		mSI := binary.LittleEndian.Uint32(data[off : off+4])
+		off += 4
+		if mSI&^uint32(0x027F) != 0 {
+			break
+		}
+		for _, bitIdx := range []uint32{0, 1, 2, 6} {
+			if mSI&(1<<bitIdx) != 0 {
+				if off+2 > len(data) {
+					return out
+				}
+				off += 2
+			}
+		}
+		if mSI&(1<<5) != 0 {
+			if off+4 > len(data) {
+				return out
+			}
+			off += 4
+		}
+		if mSI&(1<<9) != 0 {
+			if off+4 > len(data) {
+				return out
+			}
+			n := int(binary.LittleEndian.Uint32(data[off : off+4]))
+			off += 4
+			if n < 0 || off+n*4 > len(data) {
+				return out
+			}
+			off += n * 4
+		}
+	}
+	return out
+}
+
+type pptRulerLevel struct {
+	hasLeft   bool
+	leftPt    float64
+	hasIndent bool
+	indentPt  float64
+}
+
+func parsePPTTextRulerAtom(data []byte) [5]pptRulerLevel {
+	var out [5]pptRulerLevel
+	if len(data) < 4 {
+		return out
+	}
+	m := binary.LittleEndian.Uint32(data[0:4])
+	off := 4
+	if m&(1<<1) != 0 { // defaultTabSize
+		if off+2 > len(data) {
+			return out
+		}
+		off += 2
+	}
+	if m&(1<<0) != 0 { // cLevels
+		if off+2 > len(data) {
+			return out
+		}
+		off += 2
+	}
+	if m&(1<<2) != 0 { // tabStops
+		if off+2 > len(data) {
+			return out
+		}
+		n := int(binary.LittleEndian.Uint16(data[off : off+2]))
+		off += 2
+		if n < 0 || off+n*4 > len(data) {
+			return out
+		}
+		off += n * 4
+	}
+	for l := 0; l < 5; l++ {
+		if m&(1<<uint(3+l)) != 0 {
+			if off+2 > len(data) {
+				return out
+			}
+			v := int16(binary.LittleEndian.Uint16(data[off : off+2]))
+			out[l].hasLeft = true
+			out[l].leftPt = masterToPt(int64(v))
+			off += 2
+		}
+		if m&(1<<uint(8+l)) != 0 {
+			if off+2 > len(data) {
+				return out
+			}
+			v := int16(binary.LittleEndian.Uint16(data[off : off+2]))
+			out[l].hasIndent = true
+			out[l].indentPt = masterToPt(int64(v))
+			off += 2
+		}
+	}
+	return out
+}
+
+// parsePPTClientTextbox extracts paragraphs from ClientTextbox atoms: TextHeaderAtom, OutlineTextRefAtom, TextCharsAtom/TextBytesAtom, StyleTextPropAtom, TextRulerAtom, StyleTextProp9Atom.
 func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txMasters map[uint16]*TextLevelProps, outlineBlocks []pptOutlineBlock) (*TextBody, uint32) {
 	var textType uint32 = 4 // Other by default
 	var fullText string
 	var styleData []byte
+	var style9Data []byte
+	var rulerData []byte
 	var outlineIdx int = -1
 
 	iterPPTRecords(payload, func(h pptRecHeader) bool {
@@ -811,6 +1059,10 @@ func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txM
 			fullText = decodePPTCP1252(h.payload)
 		case pptRecStyleTextPropAtom:
 			styleData = h.payload
+		case pptRecStyleTextProp9Atom:
+			style9Data = h.payload
+		case pptRecTextRulerAtom:
+			rulerData = h.payload
 		}
 		return true
 	})
@@ -822,6 +1074,18 @@ func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txM
 		if len(styleData) == 0 {
 			styleData = blk.styleData
 		}
+		if len(style9Data) == 0 {
+			style9Data = blk.style9Data
+		}
+	}
+
+	var ruler [5]pptRulerLevel
+	if len(rulerData) > 0 {
+		ruler = parsePPTTextRulerAtom(rulerData)
+	}
+	var pf9s []pptPF9
+	if len(style9Data) > 0 {
+		pf9s = parseStyleTextProp9Atom(style9Data)
 	}
 
 	if strings.TrimSpace(fullText) == "" {
@@ -977,7 +1241,21 @@ func parsePPTClientTextbox(payload []byte, fonts []string, scheme [8]string, txM
 				SpaceAfterPt:    ps.spaceAftPt,
 				LineSpacingMult: ps.lineMult,
 			}
-			if ps.hasBulSet {
+			if ps.level >= 0 && ps.level < 5 {
+				rl := ruler[ps.level]
+				if !ps.hasMarginLeft && rl.hasLeft {
+					tp.MarginLeftPt = rl.leftPt
+				}
+				if !ps.hasIndent && rl.hasIndent {
+					tp.IndentPt = rl.indentPt
+				}
+			}
+			csStart := charAt(start)
+			if len(pf9s) > 0 && csStart.hasPP9RT && csStart.pp9rt >= 0 && csStart.pp9rt < len(pf9s) && pf9s[csStart.pp9rt].hasAuto {
+				tp.BulletType = "auto"
+				tp.AutoNumType = pf9s[csStart.pp9rt].scheme
+				tp.AutoNumStart = pf9s[csStart.pp9rt].startAt
+			} else if ps.hasBulSet {
 				if ps.hasBullet {
 					tp.BulletType = "char"
 					if ps.bulletChar != "" {
@@ -1250,7 +1528,8 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 	el := Element{Kind: ElementShape, Opacity: 1}
 	var spFlags uint32
 	var spType uint16
-	var props = make(map[uint16]uint32)
+	props := make(map[uint16]uint32)
+	complexProps := make(map[uint16][]byte)
 	var hasClientAnchor bool
 	var hasChildAnchor bool
 
@@ -1264,7 +1543,7 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 				spType = h.recInst
 			}
 		case odrawRecOpt, odrawRecTertiaryOpt:
-			parseODrawOptPropsInto(h.payload, h.recInst, props)
+			parseODrawOptPropsWithComplexInto(h.payload, h.recInst, props, complexProps)
 		case odrawRecClientAnchor:
 			if x, y, w, hi, ok := parsePPTClientAnchor(h.payload); ok {
 				el.X, el.Y, el.Width, el.Height = x, y, w, hi
@@ -1488,15 +1767,218 @@ func parseODrawSp(payload []byte, assets []EmbeddedAsset, fonts []string, scheme
 	}
 	el.PresetGeom = msosptToPreset(spType)
 	if el.Kind == ElementShape || el.Kind == ElementConnector {
-		geomName := el.PresetGeom
-		if spType == 8 {
-			geomName = "officeTrapezoid"
+		if spType == 0 {
+			if freeSVG := parseODrawFreeformSVG(props, complexProps, el.Width, el.Height); freeSVG != "" {
+				el.PresetGeom = ""
+				el.SVGPath = freeSVG
+			}
 		}
-		el.SVGPath = PresetGeomSVGPath(geomName, el.Width, el.Height, nil)
+		if el.SVGPath == "" {
+			geomName := el.PresetGeom
+			var avs map[string]float64
+			if spType == 8 {
+				geomName = "officeTrapezoid"
+				if adjRaw, ok := props[0x0147]; ok {
+					a := clampRange(float64(int32(adjRaw)), 0, 10800.0) / 21600.0 * 100000.0
+					avs = map[string]float64{"adj": a}
+				}
+			} else if spType == 2 {
+				if adjRaw, ok := props[0x0147]; ok {
+					a := clampRange(float64(int32(adjRaw)), 0, 10800.0) / 21600.0 * 100000.0
+					avs = map[string]float64{"adj": a}
+				}
+			}
+			el.SVGPath = PresetGeomSVGPath(geomName, el.Width, el.Height, avs)
+		}
 		el.ViewBoxW = math.Max(1, el.Width)
 		el.ViewBoxH = math.Max(1, el.Height)
 	}
 	return nil, el, true
+}
+
+// parseODrawFreeformSVG decodes MS-ODRAW pVertices (0x0145) & pSegmentInfo (0x0146)
+// into a scaled SVG path inside [0..w] x [0..h].
+func parseODrawFreeformSVG(props map[uint16]uint32, complexProps map[uint16][]byte, w, h float64) string {
+	vertsRaw, ok := complexProps[0x0145]
+	if !ok || len(vertsRaw) < 6 {
+		return ""
+	}
+	cbVert := int(binary.LittleEndian.Uint16(vertsRaw[4:6]))
+	if cbVert != 4 && cbVert != 8 {
+		return ""
+	}
+	vBody := vertsRaw[6:]
+	nPts := len(vBody) / cbVert
+	if nPts <= 0 {
+		return ""
+	}
+	if nPts > 8192 {
+		nPts = 8192
+	}
+	type pt2 struct{ x, y float64 }
+	pts := make([]pt2, nPts)
+	for i := 0; i < nPts; i++ {
+		off := i * cbVert
+		if cbVert == 8 {
+			pts[i] = pt2{
+				float64(int32(binary.LittleEndian.Uint32(vBody[off : off+4]))),
+				float64(int32(binary.LittleEndian.Uint32(vBody[off+4 : off+8]))),
+			}
+		} else {
+			pts[i] = pt2{
+				float64(int16(binary.LittleEndian.Uint16(vBody[off : off+2]))),
+				float64(int16(binary.LittleEndian.Uint16(vBody[off+2 : off+4]))),
+			}
+		}
+	}
+
+	gLeft := 0.0
+	if v, ok := props[0x0140]; ok {
+		gLeft = float64(int32(v))
+	}
+	gTop := 0.0
+	if v, ok := props[0x0141]; ok {
+		gTop = float64(int32(v))
+	}
+	gRight := 21600.0
+	if v, ok := props[0x0142]; ok {
+		gRight = float64(int32(v))
+	}
+	gBottom := 21600.0
+	if v, ok := props[0x0143]; ok {
+		gBottom = float64(int32(v))
+	}
+	gw := math.Max(1.0, math.Abs(gRight-gLeft))
+	gh := math.Max(1.0, math.Abs(gBottom-gTop))
+	if w <= 0 {
+		w = gw
+	}
+	if h <= 0 {
+		h = gh
+	}
+	sx, sy := w/gw, h/gh
+	mapPt := func(p pt2) (float64, float64) {
+		return (p.x - gLeft) * sx, (p.y - gTop) * sy
+	}
+
+	var sb strings.Builder
+	ptIdx := 0
+	nextPt := func() (pt2, bool) {
+		if ptIdx >= len(pts) {
+			return pt2{}, false
+		}
+		p := pts[ptIdx]
+		ptIdx++
+		return p, true
+	}
+
+	if segsRaw, hasSeg := complexProps[0x0146]; hasSeg && len(segsRaw) >= 6 && binary.LittleEndian.Uint16(segsRaw[4:6]) == 2 && len(segsRaw) > 6 {
+		sBody := segsRaw[6:]
+		nSegs := len(sBody) / 2
+		if nSegs > 65536 {
+			nSegs = 65536
+		}
+		for i := 0; i < nSegs; i++ {
+			seg := binary.LittleEndian.Uint16(sBody[i*2 : i*2+2])
+			cnt := int(seg & 0x1FFF)
+			op := seg >> 13
+			switch op {
+			case 0: // lineTo
+				if cnt < 1 {
+					cnt = 1
+				}
+				for j := 0; j < cnt; j++ {
+					p, pok := nextPt()
+					if !pok {
+						break
+					}
+					x, y := mapPt(p)
+					fmt.Fprintf(&sb, "L %.2f %.2f ", x, y)
+				}
+			case 1: // curveTo (3 points per cubic)
+				if cnt < 1 {
+					cnt = 1
+				}
+				for j := 0; j < cnt; j++ {
+					p1, ok1 := nextPt()
+					p2, ok2 := nextPt()
+					p3, ok3 := nextPt()
+					if !ok1 || !ok2 || !ok3 {
+						break
+					}
+					x1, y1 := mapPt(p1)
+					x2, y2 := mapPt(p2)
+					x3, y3 := mapPt(p3)
+					fmt.Fprintf(&sb, "C %.2f %.2f %.2f %.2f %.2f %.2f ", x1, y1, x2, y2, x3, y3)
+				}
+			case 2: // moveTo
+				if p, pok := nextPt(); pok {
+					x, y := mapPt(p)
+					fmt.Fprintf(&sb, "M %.2f %.2f ", x, y)
+				}
+			case 3: // close
+				sb.WriteString("Z ")
+			case 4: // end
+				i = nSegs
+			case 5: // escape
+				escPts := int(seg & 0xFF)
+				escCode := (seg >> 8) & 0x1F
+				var last pt2
+				var hasLast bool
+				for j := 0; j < escPts; j++ {
+					if p, pok := nextPt(); pok {
+						last = p
+						hasLast = true
+					}
+				}
+				if escCode >= 0x07 && escCode <= 0x09 && hasLast {
+					x, y := mapPt(last)
+					fmt.Fprintf(&sb, "L %.2f %.2f ", x, y)
+				} else if escCode != 0 && (escCode < 0x0A || escCode > 0x16) {
+					i = nSegs
+				}
+			case 6: // client escape
+				if seg&0xFF != 0 {
+					i = nSegs
+				}
+			}
+		}
+	} else {
+		shapePath := uint32(1)
+		if v, ok := props[0x0144]; ok {
+			shapePath = v
+		}
+		if p0, pok := nextPt(); pok {
+			x0, y0 := mapPt(p0)
+			fmt.Fprintf(&sb, "M %.2f %.2f ", x0, y0)
+		}
+		if shapePath == 2 || shapePath == 3 {
+			for ptIdx+2 < len(pts) {
+				p1, _ := nextPt()
+				p2, _ := nextPt()
+				p3, _ := nextPt()
+				x1, y1 := mapPt(p1)
+				x2, y2 := mapPt(p2)
+				x3, y3 := mapPt(p3)
+				fmt.Fprintf(&sb, "C %.2f %.2f %.2f %.2f %.2f %.2f ", x1, y1, x2, y2, x3, y3)
+			}
+		} else {
+			for ptIdx < len(pts) {
+				p, _ := nextPt()
+				x, y := mapPt(p)
+				fmt.Fprintf(&sb, "L %.2f %.2f ", x, y)
+			}
+		}
+		if shapePath == 1 || shapePath == 3 {
+			sb.WriteString("Z ")
+		}
+	}
+
+	res := strings.TrimSpace(sb.String())
+	if !strings.HasPrefix(res, "M") {
+		return ""
+	}
+	return res
 }
 
 func decodePPTUTF16LE(b []byte) string {
