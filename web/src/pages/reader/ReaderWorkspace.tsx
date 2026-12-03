@@ -74,6 +74,8 @@ const ReaderWorkspaceInner = () => {
     snippet?: string;
   } | null>(null);
   const lastFocusedControlRef = useRef<HTMLElement | null>(null);
+  const lastAudioTimeRef = useRef<number>(0);
+  const appliedInitialChapterRef = useRef(false);
 
   const handleNextRef = useRef<() => void>(() => {});
   const handlePrevRef = useRef<(startAtEnd?: boolean) => void>(() => {});
@@ -544,6 +546,36 @@ const ReaderWorkspaceInner = () => {
     closeSearch();
   };
 
+  useEffect(() => {
+    if (
+      reader.loading ||
+      !reader.book ||
+      appliedInitialChapterRef.current ||
+      initialChapterIndexParam === null ||
+      reader.chapters.length === 0
+    ) {
+      return;
+    }
+    const idx = parseInt(initialChapterIndexParam, 10);
+    if (!Number.isFinite(idx) || idx < 0) return;
+    const match =
+      reader.chapters.find((c) => c.chapter_index === idx) ||
+      reader.chapters[Math.min(idx, reader.chapters.length - 1)];
+    if (match && match.id !== reader.currentChapter?.id) {
+      appliedInitialChapterRef.current = true;
+      void session.loadChapter(match);
+    } else {
+      appliedInitialChapterRef.current = true;
+    }
+  }, [
+    reader.loading,
+    reader.book,
+    initialChapterIndexParam,
+    reader.chapters,
+    reader.currentChapter?.id,
+    session.loadChapter,
+  ]);
+
   if (reader.loading) {
     return (
       <div className="flex h-screen items-center justify-center bg-base-100 text-base-content">
@@ -563,29 +595,6 @@ const ReaderWorkspaceInner = () => {
     : pendingFragmentRef.current?.startsWith("audio:")
       ? parseFloat(pendingFragmentRef.current.slice(6))
       : 0;
-  const lastAudioTimeRef = useRef<number>(audioInitialTime);
-  const appliedInitialChapterRef = useRef(false);
-
-  useEffect(() => {
-    if (
-      appliedInitialChapterRef.current ||
-      initialChapterIndexParam === null ||
-      reader.chapters.length === 0
-    ) {
-      return;
-    }
-    const idx = parseInt(initialChapterIndexParam, 10);
-    if (!Number.isFinite(idx) || idx < 0) return;
-    const match =
-      reader.chapters.find((c) => c.chapter_index === idx) ||
-      reader.chapters[Math.min(idx, reader.chapters.length - 1)];
-    if (match && match.id !== reader.currentChapter?.id) {
-      appliedInitialChapterRef.current = true;
-      void session.loadChapter(match);
-    } else {
-      appliedInitialChapterRef.current = true;
-    }
-  }, [initialChapterIndexParam, reader.chapters, reader.currentChapter?.id, session.loadChapter]);
   const selectedText =
     savedSelectionRef.current?.selectedText ||
     (selection.selectionRange
@@ -880,7 +889,7 @@ const ReaderWorkspaceInner = () => {
           totalChapters={reader.chapters.length}
           isAudioMode={isAudio}
           audioChapters={audiobookChapters ?? undefined}
-          currentAudioTimeSec={lastAudioTimeRef.current}
+          currentAudioTimeSec={lastAudioTimeRef.current || audioInitialTime}
           hasSmilCapable={!isAudio && !isPdf && !isComicFormat && !isPresentation && !isSpreadsheet}
           htmlContent={reader.htmlContent}
           contentRef={contentRef}
