@@ -88,11 +88,15 @@ func (r *readListRepository) InvalidateReadListCache(ctx context.Context, readLi
 		return
 	}
 	_ = r.c.Del(ctx, cache.BuildKey("read_list", "items", readListID), cache.BuildKey("read_list", "id", readListID))
-	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListCountsPattern)
-	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListUserPattern)
-	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListOwnedPattern)
-	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadListAccessPattern)
-	_ = r.c.DelByPattern(context.Background(), constants.CacheKeyHighlightPattern)
+	_ = cache.DelPatterns(
+		context.Background(),
+		r.c,
+		constants.CacheKeyReadListCountsPattern,
+		constants.CacheKeyReadListUserPattern,
+		constants.CacheKeyReadListOwnedPattern,
+		constants.CacheKeyReadListAccessPattern,
+		constants.CacheKeyHighlightPattern,
+	)
 }
 
 func (r *readListRepository) CreateReadList(ctx context.Context, id, userID, name, description string) (*models.ReadListEntity, error) {

@@ -174,3 +174,77 @@ func TestMergeBooksSelfMergeRejected(t *testing.T) {
 func convertStrToNull(s string) sql.NullString {
 	return sql.NullString{String: s, Valid: true}
 }
+
+func TestMergeOptimizationEquivalence(t *testing.T) {
+	titles := []string{
+		"Harry Potter and the Philosopher's Stone",
+		"Harry Potter and the Philosophers Stone",
+		"  Solo   Leveling!! (Vol. 1) ",
+		"Đấu Phá Thương Khung - Chương 1",
+		"Dau Pha Thuong Khung Chuong 1",
+		"",
+		"Dune",
+		"Dune Messiah",
+	}
+
+	var aBuf, bBuf []bool
+	for i := range titles {
+		na := normalizeTitle(titles[i])
+		bgA := sortedByteBigrams(na)
+		for j := range titles {
+			nb := normalizeTitle(titles[j])
+			bgB := sortedByteBigrams(nb)
+
+			wantDice := bigramDice(na, nb)
+			gotDice := bigramDiceSorted(na, nb, bgA, bgB)
+			if wantDice != gotDice {
+				t.Fatalf("bigramDice(%q, %q): want %v, got %v", na, nb, wantDice, gotDice)
+			}
+
+			wantJW := jaroWinkler(na, nb)
+			gotJW := jaroWinklerScratch(na, nb, &aBuf, &bBuf)
+			if wantJW != gotJW {
+				t.Fatalf("jaroWinkler(%q, %q): want %v, got %v", na, nb, wantJW, gotJW)
+			}
+
+			wantMax := similarityMax(na, nb)
+			gotMax := similarityMaxFast(na, nb, bgA, bgB, &aBuf, &bBuf)
+			if wantMax != gotMax {
+				t.Fatalf("similarityMax(%q, %q): want %v, got %v", na, nb, wantMax, gotMax)
+			}
+
+			wantAuth := sameAuthor(titles[i], titles[j])
+			gotAuth := sameAuthorNormalized(titles[i], titles[j], na, nb, &aBuf, &bBuf)
+			if wantAuth != gotAuth {
+				t.Fatalf("sameAuthor(%q, %q): want %v, got %v", titles[i], titles[j], wantAuth, gotAuth)
+			}
+		}
+	}
+}
+
+func BenchmarkPotentialDuplicateSimilarityLoop(b *testing.B) {
+	titles := []string{
+		"Harry Potter and the Philosopher's Stone",
+		"Harry Potter and the Philosophers Stone",
+		"Solo Leveling",
+		"The Great Gatsby",
+		"Dune",
+		"Dune Messiah",
+	}
+	normTitles := make([]string, len(titles))
+	bgs := make([][]uint16, len(titles))
+	for i, t := range titles {
+		normTitles[i] = normalizeTitle(t)
+		bgs[i] = sortedByteBigrams(normTitles[i])
+	}
+	var aBuf, bBuf []bool
+	b.ReportAllocs()
+	
+	for b.Loop() {
+		for i := 0; i < len(titles); i++ {
+			for j := i + 1; j < len(titles); j++ {
+				_ = similarityMaxFast(normTitles[i], normTitles[j], bgs[i], bgs[j], &aBuf, &bBuf)
+			}
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"novelhub/pkg/constants"
 	"novelhub/pkg/ebookparse"
@@ -29,7 +30,6 @@ var (
 	texInputRegex    = regexp.MustCompile(`\\(?:input|include)\s*\{([^}]+)\}`)
 	texPkgInputEnc   = regexp.MustCompile(`\\usepackage(?:\[([^\]]+)\])?\{inputenc\}`)
 	texVerbatimRegex = regexp.MustCompile(`(?is)\\begin\{(verbatim|lstlisting|minted)(?:\*?)\}(?:\[[^\]]*\])?(.*?)\\end\{(verbatim|lstlisting|minted)(?:\*?)\}`)
-	texVerbInlineRe  = regexp.MustCompile(`\\verb\*?(.)(.*?)`)
 	texTabularRegex  = regexp.MustCompile(`(?is)\\begin\{tabular\*?\}(?:\{[^}]*\})?(?:\{([^}]*)\})?(.*?)\\end\{tabular\*?\}`)
 	texMathEnvRegex  = regexp.MustCompile(`(?is)\\begin\{(equation|align|gather|multline|eqnarray)\*?\}(.*?)\\end\{(equation|align|gather|multline|eqnarray)\*?\}`)
 	texDisplayMathRe = regexp.MustCompile(`(?is)\\\[(.*?)\\\]|\$\$(.*?)\$\$`)
@@ -396,6 +396,8 @@ func stripTeXComments(src string) string {
 	return out.String()
 }
 
+var texCmdRegexCache sync.Map
+
 // extractTeXCommandArg finds \cmd{...} and returns balanced brace content, supporting nested braces.
 func extractTeXCommandArg(src, cmd string) string {
 	var pattern *regexp.Regexp
@@ -407,7 +409,13 @@ func extractTeXCommandArg(src, cmd string) string {
 	case "date":
 		pattern = texDateCmdRe
 	default:
-		pattern = regexp.MustCompile(`\\` + regexp.QuoteMeta(cmd) + `\*?\s*(?:\[[^\]]*\])?\s*\{`)
+		if cached, ok := texCmdRegexCache.Load(cmd); ok {
+			pattern = cached.(*regexp.Regexp)
+		} else {
+			compiled := regexp.MustCompile(`\\` + regexp.QuoteMeta(cmd) + `\*?\s*(?:\[[^\]]*\])?\s*\{`)
+			actual, _ := texCmdRegexCache.LoadOrStore(cmd, compiled)
+			pattern = actual.(*regexp.Regexp)
+		}
 	}
 	loc := pattern.FindStringIndex(src)
 	if loc == nil {

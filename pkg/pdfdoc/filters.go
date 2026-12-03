@@ -217,23 +217,6 @@ func checkStreamOutLimit(budget *budgetTracker, curLen, maxOut int64, label stri
 	return fmt.Errorf("%w: %s exceeded %d bytes", ErrDecodeBudget, label, maxOut)
 }
 
-func readLimited(r io.Reader, budget *budgetTracker) ([]byte, error) {
-	maxBytes := maxStreamBytesFor(budget)
-	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if err := checkStreamOutLimit(budget, int64(len(data)), maxBytes, "decompressed stream"); err != nil {
-		return nil, err
-	}
-	if budget != nil {
-		if err := budget.reserveStreamBytes(int64(len(data))); err != nil {
-			return nil, err
-		}
-	}
-	return data, nil
-}
-
 func readLimitedTolerant(r io.Reader, budget *budgetTracker) ([]byte, error) {
 	maxBytes := maxStreamBytesFor(budget)
 	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
@@ -452,10 +435,6 @@ func applyTIFFPredictor2(data []byte, cols, colors, bpc int) []byte {
 		}
 	}
 	return out
-}
-
-func applyPNGPredictor(data []byte, cols, colors, bpc int, budget *budgetTracker) ([]byte, error) {
-	return applyPNGPredictorWithRows(data, cols, colors, bpc, budget, 0)
 }
 
 func applyPNGPredictorWithRows(data []byte, cols, colors, bpc int, budget *budgetTracker, rows int64) ([]byte, error) {
@@ -762,10 +741,6 @@ func decodeRunLength(raw []byte, budget *budgetTracker) ([]byte, error) {
 		}
 	}
 	return out, nil
-}
-
-func decodeLZW(raw []byte, parms Dict, budget *budgetTracker) ([]byte, error) {
-	return decodeLZWWithRows(raw, parms, budget, 0)
 }
 
 func decodeLZWWithRows(raw []byte, parms Dict, budget *budgetTracker, rows int64) ([]byte, error) {

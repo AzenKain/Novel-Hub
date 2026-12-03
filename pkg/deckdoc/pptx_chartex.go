@@ -321,18 +321,6 @@ func mapChartExLayout(layoutID string) string {
 	}
 }
 
-func isMetafileOrPictureExt(p string) bool {
-	if ClassifyMediaExt(p) == "image" {
-		return true
-	}
-	switch strings.ToLower(path.Ext(p)) {
-	case ".emf", ".wmf", ".emz", ".wmz", ".pict", ".pct":
-		return true
-	default:
-		return false
-	}
-}
-
 // decompressMetafileIfGzip inflates OOXML compressed metafiles (.emz -> .emf, .wmz -> .wmf)
 // safely bounded by MaxAssetSize.
 func decompressMetafileIfGzip(assetPath string, raw []byte) (string, []byte) {

@@ -125,10 +125,6 @@ func (f *docFib) pair(idx int) (uint32, uint32, bool) {
 	return p.fc, p.lcb, true
 }
 
-func parseFib(word []byte) (*docFib, error) {
-	return parseFibMode(word, false)
-}
-
 func parseFibMode(word []byte, afterDecrypt bool) (*docFib, error) {
 	if len(word) < 0x44 {
 		return nil, fmt.Errorf("WordDocument stream too small (%d bytes)", len(word))

@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -48,5 +49,91 @@ func TestBuildKeyIsValueStableForCursors(t *testing.T) {
 	}
 	if BuildKey("k", &first) == BuildKey("k", (*time.Time)(nil)) {
 		t.Error("a real cursor collided with the nil cursor, so page 2 could serve page 1")
+	}
+}
+
+func TestDelPatternsMatchesSequentialDelByPattern(t *testing.T) {
+	ctx := context.Background()
+	seq := NewRamCache()
+	batch := NewRamCache()
+
+	entries := []string{
+		"books:search:q1",
+		"books:search:q2",
+		"book_ids:all:1",
+		"book:id:keep-1",
+		"user:token:keep-2",
+		"metadata:authors:1",
+	}
+	for _, k := range entries {
+		_ = seq.Set(ctx, k, "v", time.Minute)
+		_ = batch.Set(ctx, k, "v", time.Minute)
+	}
+
+	patterns := []string{"books:search:*", "book_ids:*", "metadata:*"}
+	for _, pat := range patterns {
+		if err := seq.DelByPattern(ctx, pat); err != nil {
+			t.Fatalf("seq DelByPattern(%q): %v", pat, err)
+		}
+	}
+	if err := DelPatterns(ctx, batch, patterns...); err != nil {
+		t.Fatalf("DelPatterns: %v", err)
+	}
+
+	for _, k := range entries {
+		var sv, bv string
+		sErr := seq.Get(ctx, k, &sv)
+		bErr := batch.Get(ctx, k, &bv)
+		if (sErr == nil) != (bErr == nil) {
+			t.Fatalf("key %q mismatch: seqErr=%v batchErr=%v", k, sErr, bErr)
+		}
+	}
+}
+
+func BenchmarkBuildKey(b *testing.B) {
+	ts := time.Date(2026, 8, 5, 10, 0, 0, 0, time.UTC)
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = BuildKey("books", "search", "lib-1", &ts, "cursor-123", int64(20))
+	}
+}
+
+func BenchmarkQueryKeyParts(b *testing.B) {
+	params := struct {
+		LibraryID string
+		Limit     int64
+		Cursor    string
+	}{"lib-1", 20, "cur-99"}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = QueryKeyParts(params, "metadata_count", "author", "all")
+	}
+}
+
+func BenchmarkRamCacheGetInt32Object(b *testing.B) {
+	ctx := context.Background()
+	c := NewRamCache()
+	key := BuildKey("user", "token", "u-1")
+	_ = c.SetObject(ctx, key, int32(7), time.Minute)
+	var out int32
+	b.ReportAllocs()
+	
+	for b.Loop() {
+		if err := c.Get(ctx, key, &out); err != nil || out != 7 {
+			b.Fatalf("Get = (%d, %v)", out, err)
+		}
+	}
+}
+
+func BenchmarkRamCacheDelPatterns(b *testing.B) {
+	ctx := context.Background()
+	c := NewRamCache()
+	for i := 0; i < 500; i++ {
+		_ = c.SetObject(ctx, BuildKey("books", "search", i), i, time.Minute)
+	}
+	b.ReportAllocs()
+	
+	for b.Loop() {
+		_ = DelPatterns(ctx, c, "books:search:*", "book_ids:*", "metadata:*", "komga:series:*")
 	}
 }

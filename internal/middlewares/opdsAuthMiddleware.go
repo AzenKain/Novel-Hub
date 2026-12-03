@@ -15,6 +15,10 @@ import (
 )
 
 func OPDSAuth(authService services.AuthService, settingsService services.SettingsService, userRepo repositories.UserRepository) fiber.Handler {
+	var jwtHandler fiber.Handler
+	if userRepo != nil {
+		jwtHandler = lazyJwtHandler(userRepo, false)
+	}
 	return func(c fiber.Ctx) error {
 		authHeader := c.Get("Authorization")
 		tokenQuery := strings.TrimSpace(c.Query("token"))
@@ -43,11 +47,11 @@ func OPDSAuth(authService services.AuthService, settingsService services.Setting
 		}
 
 		hasToken := strings.HasPrefix(authHeader, "Bearer ") || tokenQuery != "" || c.Cookies("access_token") != ""
-		if hasToken && userRepo != nil {
+		if hasToken && jwtHandler != nil {
 			if !strings.HasPrefix(authHeader, "Bearer ") && tokenQuery != "" {
 				c.Request().Header.Set("Authorization", "Bearer "+tokenQuery)
 			}
-			return JwtAccess(userRepo)(c)
+			return jwtHandler(c)
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

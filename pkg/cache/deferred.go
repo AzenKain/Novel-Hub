@@ -54,7 +54,7 @@ func (d *DeferredCache) Flush(ctx context.Context) {
 	if len(keys) > 0 {
 		_ = d.Cache.Del(ctx, keys...)
 	}
-	for _, p := range patterns {
-		_ = d.Cache.DelByPattern(ctx, p)
+	if len(patterns) > 0 {
+		_ = DelPatterns(ctx, d.Cache, patterns...)
 	}
 }

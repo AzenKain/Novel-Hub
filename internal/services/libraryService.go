@@ -428,17 +428,23 @@ func (s *libraryService) StreamLibraryZip(ctx context.Context, libraryID string,
 			return nil
 		}
 
-		bookIDs := make([]string, len(books))
-		for i, book := range books {
-			bookIDs[i] = book.ID
-		}
-		allFiles, filesErr := s.bookRepo.GetFilesByBookIDs(ctx, bookIDs)
-		if filesErr != nil {
-			return fmt.Errorf("get files for %d books: %w", len(bookIDs), filesErr)
-		}
+		bookIDs := make([]string, 0, len(books))
 		filesByBook := make(map[string][]*models.BookFileEntity, len(books))
-		for _, f := range allFiles {
-			filesByBook[f.BookID] = append(filesByBook[f.BookID], f)
+		for _, book := range books {
+			if book.Files != nil {
+				filesByBook[book.ID] = book.Files
+			} else {
+				bookIDs = append(bookIDs, book.ID)
+			}
+		}
+		if len(bookIDs) > 0 {
+			allFiles, filesErr := s.bookRepo.GetFilesByBookIDs(ctx, bookIDs)
+			if filesErr != nil {
+				return fmt.Errorf("get files for %d books: %w", len(bookIDs), filesErr)
+			}
+			for _, f := range allFiles {
+				filesByBook[f.BookID] = append(filesByBook[f.BookID], f)
+			}
 		}
 
 		for _, book := range books {

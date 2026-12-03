@@ -13,9 +13,12 @@ import (
 
 func BuildKey(parts ...any) string {
 	var sb strings.Builder
+	if len(parts) > 0 {
+		sb.Grow(len(parts) * 16)
+	}
 	for i, p := range parts {
 		if i > 0 {
-			sb.WriteString(":")
+			sb.WriteByte(':')
 		}
 		appendPart(&sb, p)
 	}
@@ -32,23 +35,30 @@ func appendPart(sb *strings.Builder, p any) {
 	case string:
 		sb.WriteString(v)
 	case int64:
-		sb.WriteString(strconv.FormatInt(v, 10))
+		var buf [20]byte
+		sb.Write(strconv.AppendInt(buf[:0], v, 10))
 	case int:
-		sb.WriteString(strconv.Itoa(v))
+		var buf [20]byte
+		sb.Write(strconv.AppendInt(buf[:0], int64(v), 10))
 	case uint64:
-		sb.WriteString(strconv.FormatUint(v, 10))
+		var buf [20]byte
+		sb.Write(strconv.AppendUint(buf[:0], v, 10))
 	case bool:
 		if v {
 			sb.WriteString("true")
 		} else {
 			sb.WriteString("false")
 		}
+	case time.Time:
+		var buf [40]byte
+		sb.Write(v.AppendFormat(buf[:0], time.RFC3339Nano))
 	case *time.Time:
 		if v == nil {
 			sb.WriteString("nil")
 			return
 		}
-		sb.WriteString(v.Format(time.RFC3339Nano))
+		var buf [40]byte
+		sb.Write(v.AppendFormat(buf[:0], time.RFC3339Nano))
 	case *string:
 		if v == nil {
 			sb.WriteString("nil")
@@ -64,7 +74,14 @@ func appendPart(sb *strings.Builder, p any) {
 
 func QueryKey(prefix string, params any) string {
 	data, _ := jsonx.Marshal(params)
-	return prefix + ":" + strconv.FormatUint(xxhash.Sum64(data), 16)
+	var buf [16]byte
+	hexSum := strconv.AppendUint(buf[:0], xxhash.Sum64(data), 16)
+	var sb strings.Builder
+	sb.Grow(len(prefix) + 1 + len(hexSum))
+	sb.WriteString(prefix)
+	sb.WriteByte(':')
+	sb.Write(hexSum)
+	return sb.String()
 }
 
 func QueryKeyParts(params any, prefixParts ...any) string {

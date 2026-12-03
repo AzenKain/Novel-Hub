@@ -819,10 +819,6 @@ type odsStyleNode struct {
 	style     Style
 }
 
-func parseODSStylesXML(data []byte, rawStyles map[string]odsStyleNode, colWidths map[string]float64, rowHeights map[string]float64) {
-	parseODSStylesXMLWithData(data, rawStyles, nil, colWidths, rowHeights)
-}
-
 func parseODSStylesXMLWithData(data []byte, rawStyles map[string]odsStyleNode, dataStyles map[string]string, colWidths map[string]float64, rowHeights map[string]float64) {
 	dec := newBoundedXMLDecoder(data)
 	var curName, curParent, curFamily, curDataStyle string

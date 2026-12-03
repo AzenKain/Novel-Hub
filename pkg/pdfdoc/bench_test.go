@@ -75,3 +75,20 @@ func BenchmarkOpenAndExtractPages(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkPDFLayoutHelpers(b *testing.B) {
+	runs := []TextRun{
+		{Text: "Chapter", FontSize: 18, Bold: true, Rect: [4]float64{72, 740, 130, 758}},
+		{Text: "One:", FontSize: 18, Bold: true, Rect: [4]float64{136, 740, 175, 758}},
+		{Text: "Overview", FontSize: 18, Bold: true, Rect: [4]float64{181, 740, 260, 758}},
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		blk, ok := buildBlockFromRuns(runs)
+		if !ok || blk.Text == "" {
+			b.Fatal("unexpected empty block")
+		}
+		_ = startsWithBullet("• First bullet item")
+		_ = isStandaloneBulletText("•")
+	}
+}

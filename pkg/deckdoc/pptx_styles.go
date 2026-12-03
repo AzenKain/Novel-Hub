@@ -326,7 +326,7 @@ func isColorNodeName(name string) bool {
 }
 
 // parseColorContainer reads until `endName` and returns the first resolved DrawingML color inside.
-func parseColorContainer(dec *xml.Decoder, endName string, phClr string, theme Theme, clrMap map[string]string) (string, float64) {
+func parseColorContainer(dec *xml.Decoder, _ string, phClr string, theme Theme, clrMap map[string]string) (string, float64) {
 	var col string
 	var alpha float64 = 1
 	depth := 1
@@ -714,10 +714,6 @@ func parseFillElement(dec *xml.Decoder, start xml.StartElement, phClr string, th
 		skipXMLElement(dec)
 		return nil
 	}
-}
-
-func parseLineElement(dec *xml.Decoder, start xml.StartElement, phClr string, theme Theme, clrMap map[string]string) *Stroke {
-	return parseLineElementOpt(dec, start, phClr, theme, clrMap, false)
 }
 
 func parseTableBorderLine(dec *xml.Decoder, start xml.StartElement, phClr string, theme Theme, clrMap map[string]string) *Stroke {
@@ -1849,7 +1845,7 @@ func clampRange(v, minV, maxV float64) float64 {
 	return v
 }
 
-func parseSpacingValue(dec *xml.Decoder, endTag string) (float64, bool) {
+func parseSpacingValue(dec *xml.Decoder, _ string) (float64, bool) {
 	var val float64
 	var isPct bool
 	depth := 1
@@ -2726,8 +2722,4 @@ func parseCustGeomSVGBytes(raw []byte, w, h float64) string {
 			return evalCustGeomAst(parseCustGeomAst(dec), w, h)
 		}
 	}
-}
-
-func parseCustGeomSVG(dec *xml.Decoder, w, h float64) string {
-	return evalCustGeomAst(parseCustGeomAst(dec), w, h)
 }

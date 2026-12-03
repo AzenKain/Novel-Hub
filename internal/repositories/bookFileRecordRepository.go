@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	"novelhub/internal/gen/sqlc"
 	"novelhub/internal/models"
@@ -27,12 +28,16 @@ func (r *bookDBRepository) CreateBookFile(ctx context.Context, params sqlc.Creat
 			cache.BuildKey("book_file", "count", file.BookID),
 			cache.BuildKey("book", "id", file.BookID),
 		)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyBookFileAllPattern,
+			constants.CacheKeyBookFileDupesPattern,
+			constants.CacheKeyBookFileKOReaderMD5Pattern,
+			constants.CacheKeyMetadataPattern,
+			constants.CacheKeyMetadataCountPattern,
+			constants.CacheKeyBookSearchPattern,
+		)
 	}
 	return nil
 }
@@ -50,12 +55,16 @@ func (r *bookDBRepository) UpsertBookFile(ctx context.Context, params sqlc.Upser
 			cache.BuildKey("book_file", "count", file.BookID),
 			cache.BuildKey("book", "id", file.BookID),
 		)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyBookFileAllPattern,
+			constants.CacheKeyBookFileDupesPattern,
+			constants.CacheKeyBookFileKOReaderMD5Pattern,
+			constants.CacheKeyMetadataPattern,
+			constants.CacheKeyMetadataCountPattern,
+			constants.CacheKeyBookSearchPattern,
+		)
 	}
 	return nil
 }
@@ -134,18 +143,67 @@ func (r *bookDBRepository) GetFilesByBookIDs(ctx context.Context, bookIDs []stri
 
 	if r.c != nil && !r.inTx {
 		cachedBytes := r.c.MGet(ctx, keys...)
+		parsedIDs := make([][]string, len(bookIDs))
+		hasList := make([]bool, len(bookIDs))
+		cachedFileIDs := make([]string, 0)
+		seenFileIDs := make(map[string]struct{})
 		for i, bytes := range cachedBytes {
 			if len(bytes) > 0 {
 				var ids []string
 				if err := jsonx.Unmarshal(bytes, &ids); err == nil {
-					if result, ok := r.getBookFilesByIDs(ctx, ids); ok {
-						allFiles = append(allFiles, result...)
-						continue
+					parsedIDs[i] = ids
+					hasList[i] = true
+					for _, fid := range ids {
+						if _, ok := seenFileIDs[fid]; !ok {
+							seenFileIDs[fid] = struct{}{}
+							cachedFileIDs = append(cachedFileIDs, fid)
+						}
 					}
+					continue
 				}
 			}
 			missingIds = append(missingIds, bookIDs[i])
 			missingKeys = append(missingKeys, keys[i])
+		}
+
+		var fileByID map[string]*models.BookFileEntity
+		if len(cachedFileIDs) > 0 {
+			fileByID = make(map[string]*models.BookFileEntity, len(cachedFileIDs))
+			fKeys := make([]string, len(cachedFileIDs))
+			for i, fid := range cachedFileIDs {
+				fKeys[i] = cache.BuildKey("book_file", "id", fid)
+			}
+			fBytes := r.c.MGet(ctx, fKeys...)
+			for _, raw := range fBytes {
+				if len(raw) > 0 {
+					var entity models.BookFileEntity
+					if err := jsonx.Unmarshal(raw, &entity); err == nil {
+						fileByID[entity.ID] = &entity
+					}
+				}
+			}
+		}
+
+		for i, ok := range hasList {
+			if !ok {
+				continue
+			}
+			ids := parsedIDs[i]
+			allPresent := true
+			for _, fid := range ids {
+				if _, exists := fileByID[fid]; !exists {
+					allPresent = false
+					break
+				}
+			}
+			if allPresent {
+				for _, fid := range ids {
+					allFiles = append(allFiles, fileByID[fid])
+				}
+			} else {
+				missingIds = append(missingIds, bookIDs[i])
+				missingKeys = append(missingKeys, keys[i])
+			}
 		}
 	} else {
 		missingIds = bookIDs
@@ -153,34 +211,40 @@ func (r *bookDBRepository) GetFilesByBookIDs(ctx context.Context, bookIDs []stri
 	}
 
 	if len(missingIds) > 0 {
-		rows, err := queryInChunks(missingIds, func(chunk []string) ([]sqlc.BookFile, error) {
-			return r.queries.GetFilesByBookIDs(ctx, chunk)
+		sfKey := "files:books:" + strings.Join(missingIds, ",")
+		v, err, _ := r.sfg.Do(sfKey, func() (any, error) {
+			rows, err := queryInChunks(missingIds, func(chunk []string) ([]sqlc.BookFile, error) {
+				return r.queries.GetFilesByBookIDs(ctx, chunk)
+			})
+			if err != nil {
+				return nil, err
+			}
+
+			missingFiles := (&models.BookFileEntities{}).FromSqlc(rows)
+			if r.c != nil && !r.inTx {
+				missingMap := make(map[string][]string, len(missingIds))
+				for _, id := range missingIds {
+					missingMap[id] = []string{}
+				}
+				for _, file := range missingFiles {
+					missingMap[file.BookID] = append(missingMap[file.BookID], file.ID)
+				}
+
+				missingToCache := make(map[string]any, len(missingIds))
+				for i, missingId := range missingIds {
+					missingToCache[missingKeys[i]] = missingMap[missingId]
+				}
+				if len(missingToCache) > 0 {
+					_ = r.c.MSet(ctx, missingToCache, constants.ListCacheDuration)
+				}
+				r.cacheBookFileEntities(ctx, missingFiles)
+			}
+			return missingFiles, nil
 		})
 		if err != nil {
 			return nil, err
 		}
-
-		missingFiles := (&models.BookFileEntities{}).FromSqlc(rows)
-		allFiles = append(allFiles, missingFiles...)
-
-		if r.c != nil && !r.inTx {
-			missingMap := make(map[string][]string)
-			for _, id := range missingIds {
-				missingMap[id] = []string{}
-			}
-			for _, file := range missingFiles {
-				missingMap[file.BookID] = append(missingMap[file.BookID], file.ID)
-			}
-
-			missingToCache := make(map[string]any)
-			for i, missingId := range missingIds {
-				missingToCache[missingKeys[i]] = missingMap[missingId]
-			}
-			if len(missingToCache) > 0 {
-				_ = r.c.MSet(ctx, missingToCache, constants.ListCacheDuration)
-			}
-			r.cacheBookFileEntities(ctx, missingFiles)
-		}
+		allFiles = append(allFiles, v.([]*models.BookFileEntity)...)
 	}
 
 	return allFiles, nil
@@ -289,12 +353,23 @@ func (r *bookDBRepository) UpdateBookFileHash(ctx context.Context, id string, ha
 				cache.BuildKey("book_file", "count", file.BookID),
 				cache.BuildKey("book", "id", file.BookID),
 			)
+			_ = cache.DelPatterns(
+				context.Background(),
+				r.c,
+				constants.CacheKeyBookFileAllPattern,
+				constants.CacheKeyBookFileDupesPattern,
+				constants.CacheKeyBookFileKOReaderMD5Pattern,
+			)
 		} else {
-			_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileNamespacePattern)
+			_ = cache.DelPatterns(
+				context.Background(),
+				r.c,
+				constants.CacheKeyBookFileNamespacePattern,
+				constants.CacheKeyBookFileAllPattern,
+				constants.CacheKeyBookFileDupesPattern,
+				constants.CacheKeyBookFileKOReaderMD5Pattern,
+			)
 		}
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
 	}
 	return nil
 }
@@ -346,11 +421,21 @@ func (r *bookDBRepository) UpdateBookFileKOReaderMD5(ctx context.Context, id str
 				cache.BuildKey("book_file", "count", file.BookID),
 				cache.BuildKey("book", "id", file.BookID),
 			)
+			_ = cache.DelPatterns(
+				context.Background(),
+				r.c,
+				constants.CacheKeyBookFileAllPattern,
+				constants.CacheKeyBookFileKOReaderMD5Pattern,
+			)
 		} else {
-			_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileNamespacePattern)
+			_ = cache.DelPatterns(
+				context.Background(),
+				r.c,
+				constants.CacheKeyBookFileNamespacePattern,
+				constants.CacheKeyBookFileAllPattern,
+				constants.CacheKeyBookFileKOReaderMD5Pattern,
+			)
 		}
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
 	}
 	return nil
 }
@@ -373,12 +458,23 @@ func (r *bookDBRepository) UpdateBookFileHashes(ctx context.Context, id string, 
 				cache.BuildKey("book_file", "count", file.BookID),
 				cache.BuildKey("book", "id", file.BookID),
 			)
+			_ = cache.DelPatterns(
+				context.Background(),
+				r.c,
+				constants.CacheKeyBookFileAllPattern,
+				constants.CacheKeyBookFileDupesPattern,
+				constants.CacheKeyBookFileKOReaderMD5Pattern,
+			)
 		} else {
-			_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileNamespacePattern)
+			_ = cache.DelPatterns(
+				context.Background(),
+				r.c,
+				constants.CacheKeyBookFileNamespacePattern,
+				constants.CacheKeyBookFileAllPattern,
+				constants.CacheKeyBookFileDupesPattern,
+				constants.CacheKeyBookFileKOReaderMD5Pattern,
+			)
 		}
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
 	}
 	return nil
 }
@@ -484,15 +580,29 @@ func (r *bookDBRepository) DeleteFile(ctx context.Context, id string) error {
 				cache.BuildKey("book_file", "count", file.BookID),
 				cache.BuildKey("book", "id", file.BookID),
 			)
+			_ = cache.DelPatterns(
+				context.Background(),
+				r.c,
+				constants.CacheKeyBookFileAllPattern,
+				constants.CacheKeyBookFileDupesPattern,
+				constants.CacheKeyBookFileKOReaderMD5Pattern,
+				constants.CacheKeyMetadataPattern,
+				constants.CacheKeyMetadataCountPattern,
+				constants.CacheKeyBookSearchPattern,
+			)
 		} else {
-			_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileNamespacePattern)
+			_ = cache.DelPatterns(
+				context.Background(),
+				r.c,
+				constants.CacheKeyBookFileNamespacePattern,
+				constants.CacheKeyBookFileAllPattern,
+				constants.CacheKeyBookFileDupesPattern,
+				constants.CacheKeyBookFileKOReaderMD5Pattern,
+				constants.CacheKeyMetadataPattern,
+				constants.CacheKeyMetadataCountPattern,
+				constants.CacheKeyBookSearchPattern,
+			)
 		}
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileKOReaderMD5Pattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -511,8 +621,7 @@ func (r *bookDBRepository) RepointFileUserData(ctx context.Context, oldFileID st
 		return err
 	}
 	if r.c != nil {
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyReadingProgressPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyHighlightPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyReadingProgressPattern, constants.CacheKeyHighlightPattern)
 	}
 	return nil
 }

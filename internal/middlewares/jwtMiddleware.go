@@ -3,6 +3,7 @@ package middlewares
 import (
 	"errors"
 	"slices"
+	"sync"
 
 	jwtware "github.com/gofiber/contrib/v3/jwt"
 	"github.com/gofiber/fiber/v3"
@@ -133,6 +134,43 @@ func jwtSuccess(userRepo repositories.UserRepository, optional bool, expectedTyp
 		c.Locals("uid", claims.UId)
 		c.Locals("user_claims", claims)
 		return c.Next()
+	}
+}
+
+func lazyJwtHandler(userRepo repositories.UserRepository, optional bool) fiber.Handler {
+	var (
+		mu         sync.RWMutex
+		lastSecret string
+		cached     fiber.Handler
+	)
+	return func(c fiber.Ctx) error {
+		secret, err := config.GetConfig("JWT_SECRET")
+		if err != nil {
+			if optional {
+				return continueAsGuest(c)
+			}
+			return c.Status(fiber.StatusInternalServerError).JSON(response.CommonResponse{Status: false, Message: "JWT_SECRET is missing"})
+		}
+
+		mu.RLock()
+		h := cached
+		match := h != nil && lastSecret == secret
+		mu.RUnlock()
+
+		if !match {
+			mu.Lock()
+			if cached == nil || lastSecret != secret {
+				if optional {
+					cached = OptionalJwtAccess(userRepo)
+				} else {
+					cached = JwtAccess(userRepo)
+				}
+				lastSecret = secret
+			}
+			h = cached
+			mu.Unlock()
+		}
+		return h(c)
 	}
 }
 

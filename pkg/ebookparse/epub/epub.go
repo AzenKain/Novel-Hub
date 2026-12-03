@@ -1083,7 +1083,51 @@ func (p *Parser) GetAsset(filePath, assetPath string) ([]byte, error) {
 		return nil, err
 	}
 	defer r.Close()
-	return getAssetFromIndex(newZipEntryIndex(r), assetPath)
+	assetPathClean, _, _ := strings.Cut(assetPath, "#")
+	assetPathClean, _, _ = strings.Cut(assetPathClean, "?")
+	f, err := lookupZIPFileDirect(r.File, assetPathClean)
+	if err != nil {
+		return nil, err
+	}
+	return ebookparse.ReadZIPFileLimit(f, constants.MaxArchiveAssetSize)
+}
+
+// lookupZIPFileDirect matches zipEntryIndex.lookup precedence without allocating archive-wide maps.
+func lookupZIPFileDirect(files []*zip.File, name string) (*zip.File, error) {
+	if decoded, err := url.PathUnescape(name); err == nil {
+		name = decoded
+	}
+	for _, f := range files {
+		if f.Name == name {
+			return f, nil
+		}
+	}
+	if normTarget, ok := ebookparse.NormalizeArchiveEntryPath(name); ok {
+		lowTarget := strings.ToLower(normTarget)
+		var firstNorm, firstNormLower *zip.File
+		for _, f := range files {
+			if f.Name == normTarget {
+				return f, nil
+			}
+			nf, nok := ebookparse.NormalizeArchiveEntryPath(f.Name)
+			if !nok {
+				continue
+			}
+			if firstNorm == nil && nf == normTarget {
+				firstNorm = f
+			}
+			if firstNormLower == nil && strings.ToLower(nf) == lowTarget {
+				firstNormLower = f
+			}
+		}
+		if firstNorm != nil {
+			return firstNorm, nil
+		}
+		if firstNormLower != nil {
+			return firstNormLower, nil
+		}
+	}
+	return nil, errors.New("file not found in zip: " + name)
 }
 
 func getAssetFromIndex(idx *zipEntryIndex, assetPath string) ([]byte, error) {
@@ -1182,10 +1226,6 @@ func findOPFPath(idx *zipEntryIndex) (string, error) {
 		}
 	}
 	return "", errors.New("no OPF file found")
-}
-
-func getZipFile(r *zip.ReadCloser, name string) (*zip.File, error) {
-	return newZipEntryIndex(r).lookup(name)
 }
 
 func looksLikeImagePath(href string) bool {

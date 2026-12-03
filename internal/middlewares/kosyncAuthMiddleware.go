@@ -4,6 +4,8 @@ import (
 	"crypto/subtle"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -21,6 +23,9 @@ func KosyncAuth(
 	userRepo repositories.UserRepository,
 	permissionCache services.PermissionCache,
 ) fiber.Handler {
+	var lastTouch sync.Map
+	const touchIntervalNano = int64(time.Minute)
+
 	return func(c fiber.Ctx) error {
 		username := strings.ToLower(strings.TrimSpace(c.Get("x-auth-user")))
 		authKey := strings.ToLower(strings.TrimSpace(c.Get("x-auth-key")))
@@ -61,7 +66,11 @@ func KosyncAuth(
 		c.Locals("user_claims", claims)
 		c.Locals(KosyncUsernameLocal, cred.Username)
 
-		_ = kosyncRepo.TouchCredential(c.Context(), user.ID)
+		now := time.Now().UnixNano()
+		if prev, ok := lastTouch.Load(user.ID); !ok || now-prev.(int64) >= touchIntervalNano {
+			lastTouch.Store(user.ID, now)
+			_ = kosyncRepo.TouchCredential(c.Context(), user.ID)
+		}
 		return c.Next()
 	}
 }

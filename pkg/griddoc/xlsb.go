@@ -456,10 +456,6 @@ type xlsbPendingShared struct {
 	anchor   [2]int
 }
 
-func parseXLSBSheet(data []byte, meta xlsxSheetEntry, wb *Workbook, sst []string, cellBudget int) (Sheet, int) {
-	return parseXLSBSheetWithLinks(data, meta, wb, sst, nil, cellBudget)
-}
-
 func parseXLSBSheetWithLinks(data []byte, meta xlsxSheetEntry, wb *Workbook, sst []string, links *biffFormulaLinks, cellBudget int) (Sheet, int) {
 	showGrid := true
 	sh := Sheet{
@@ -859,22 +855,6 @@ func parseXLSBFmlaCell(payload []byte, offsetAfterVal, row, col int, links *biff
 		}
 	}
 	return decompileBIFFFormula(rgce, rgcb, row, col, false, links, true), pending
-}
-
-func parseXLSBFmlaExpr(payload []byte, offsetAfterVal, row, col int) string {
-	if offsetAfterVal+6 > len(payload) {
-		return ""
-	}
-	cce := int(binary.LittleEndian.Uint32(payload[offsetAfterVal+2 : offsetAfterVal+6]))
-	start := offsetAfterVal + 6
-	if cce <= 0 || start+cce > len(payload) {
-		return ""
-	}
-	rgce := payload[start : start+cce]
-	if rgce[0] == 0x01 {
-		return ""
-	}
-	return decompileBIFFFormula(rgce, payload[start+cce:], row, col, false, nil, true)
 }
 
 func parseBIFF12ColorHex(b []byte, theme [12]uint32, idxPalette []uint32) string {

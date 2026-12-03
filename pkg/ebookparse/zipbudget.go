@@ -53,6 +53,9 @@ func NormalizeArchiveEntryPath(raw string) (string, bool) {
 	if p == "" {
 		return "", false
 	}
+	if isCleanArchivePath(p) {
+		return p, true
+	}
 	p = strings.ReplaceAll(p, "\\", "/")
 	for strings.HasPrefix(p, "./") {
 		p = strings.TrimPrefix(p, "./")
@@ -62,11 +65,42 @@ func NormalizeArchiveEntryPath(raw string) (string, bool) {
 	if cleaned == "" || cleaned == "." {
 		return "", false
 	}
-	// Detect explicit parent traversal in original normalized segments.
-	for _, seg := range strings.Split(p, "/") {
+	// Detect explicit parent traversal in original normalized segments without slice alloc.
+	for start := 0; start <= len(p); {
+		rel := strings.IndexByte(p[start:], '/')
+		var seg string
+		if rel < 0 {
+			seg = p[start:]
+			if seg == ".." {
+				return "", false
+			}
+			break
+		}
+		seg = p[start : start+rel]
 		if seg == ".." {
 			return "", false
 		}
+		start += rel + 1
 	}
 	return cleaned, true
+}
+
+func isCleanArchivePath(p string) bool {
+	if p[0] == '/' || p[len(p)-1] == '/' {
+		return false
+	}
+	segStart := 0
+	for i := 0; i <= len(p); i++ {
+		if i < len(p) && p[i] == '\\' {
+			return false
+		}
+		if i == len(p) || p[i] == '/' {
+			seg := p[segStart:i]
+			if seg == "" || seg == "." || seg == ".." {
+				return false
+			}
+			segStart = i + 1
+		}
+	}
+	return true
 }

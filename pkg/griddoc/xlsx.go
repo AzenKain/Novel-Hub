@@ -2,7 +2,6 @@ package griddoc
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -225,14 +224,6 @@ type xlsxSheetEntry struct {
 	name       string
 	visibility string
 	relID      string
-}
-
-func parseXLSXBytes(data []byte, format string) (*Workbook, error) {
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return nil, fmt.Errorf("open xlsx zip: %w", err)
-	}
-	return parseXLSXZip(zr, format)
 }
 
 func parseXLSXZip(zr *zip.Reader, format string) (*Workbook, error) {
@@ -2364,10 +2355,6 @@ func parseXLSXDrawing(data []byte, rels map[string]opcRel, idx zipIndex, wb *Wor
 			}
 		}
 	}
-}
-
-func parseXLSXChart(data []byte) (Chart, bool) {
-	return parseXLSXChartWithTheme(data, DefaultOfficeTheme)
 }
 
 func parseXLSXChartWithTheme(data []byte, theme [12]uint32) (Chart, bool) {

@@ -29,15 +29,48 @@ func (s *bookService) FilterReadableBooks(ctx context.Context, books []*models.B
 		return books, true
 	}
 	c := resolveClaims(claims)
-	if isGuestClaims(c) {
+	guest := isGuestClaims(c)
+	if guest {
 		settings, err := s.settings.Public(ctx)
 		if err == nil && settings.GuestLoginRequired {
 			return nil, false
 		}
 	}
+	isAdmin := s.permissions.IsAdmin(c.RoleIDs, c.Roles)
+
 	out := make([]*models.BookEntity, 0, len(books))
+	var hasLast bool
+	var lastLibID string
+	var lastAllowed bool
+	var byLib map[string]bool
+
 	for _, book := range books {
-		if book != nil && s.CanReadBook(ctx, book, c) {
+		if book == nil {
+			continue
+		}
+		libID := book.LibraryID
+		var ok bool
+		if hasLast && libID == lastLibID {
+			ok = lastAllowed
+		} else if byLib != nil {
+			var cached bool
+			if ok, cached = byLib[libID]; !cached {
+				ok = !(guest && !s.settings.GuestAllows(libID)) &&
+					(isAdmin || s.permissions.CanRoles(c.RoleIDs, c.Roles, constants.PermBookRead, map[string]any{"library_id": libID}))
+				byLib[libID] = ok
+			}
+			lastLibID, lastAllowed = libID, ok
+		} else {
+			ok = !(guest && !s.settings.GuestAllows(libID)) &&
+				(isAdmin || s.permissions.CanRoles(c.RoleIDs, c.Roles, constants.PermBookRead, map[string]any{"library_id": libID}))
+			if !hasLast {
+				hasLast, lastLibID, lastAllowed = true, libID, ok
+			} else {
+				byLib = map[string]bool{lastLibID: lastAllowed, libID: ok}
+				lastLibID, lastAllowed = libID, ok
+			}
+		}
+		if ok {
 			out = append(out, book)
 		}
 	}

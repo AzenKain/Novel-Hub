@@ -171,8 +171,14 @@ func (s *webdavService) ResolvePath(ctx context.Context, relativePath string, cl
 				continue
 			}
 
-			files, err := s.bookService.ListBookFiles(ctx, book.ID)
-			if err != nil || len(files) == 0 {
+			files := book.Files
+			if files == nil {
+				files, err = s.bookService.ListBookFiles(ctx, book.ID)
+				if err != nil {
+					continue
+				}
+			}
+			if len(files) == 0 {
 				continue
 			}
 
@@ -216,9 +222,12 @@ func (s *webdavService) ResolvePath(ctx context.Context, relativePath string, cl
 			continue
 		}
 
-		files, err := s.bookService.ListBookFiles(ctx, book.ID)
-		if err != nil {
-			continue
+		files := book.Files
+		if files == nil {
+			files, err = s.bookService.ListBookFiles(ctx, book.ID)
+			if err != nil {
+				continue
+			}
 		}
 
 		for _, file := range files {
@@ -295,9 +304,12 @@ func (s *webdavService) GetBookFile(ctx context.Context, relativePath string, cl
 			continue
 		}
 
-		files, err := s.bookService.ListBookFiles(ctx, book.ID)
-		if err != nil {
-			continue
+		files := book.Files
+		if files == nil {
+			files, err = s.bookService.ListBookFiles(ctx, book.ID)
+			if err != nil {
+				continue
+			}
 		}
 
 		for _, file := range files {

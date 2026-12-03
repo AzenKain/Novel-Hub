@@ -22,10 +22,11 @@ import (
 	"novelhub/internal/models"
 	"novelhub/internal/repositories"
 	"novelhub/pkg/apperrors"
-	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/cache"
+	"novelhub/pkg/config"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/convert"
+	"novelhub/pkg/ebookparse"
 	"novelhub/pkg/griddoc"
 	"novelhub/pkg/jsonx"
 	"novelhub/pkg/worker"
@@ -107,6 +108,11 @@ type cachedGridWorkbook struct {
 	wb  *griddoc.Workbook
 }
 
+type cachedGridDTO struct {
+	key string
+	dto *response.GridDocumentResponse
+}
+
 type cachedPresentationDeck struct {
 	key string
 	dto *response.DeckDocumentResponse
@@ -132,6 +138,8 @@ type bookService struct {
 	gridWbMu       sync.Mutex
 	gridWbLRU      []cachedGridWorkbook
 	gridWbSFG      singleflight.Group
+	gridDTOMu      sync.Mutex
+	gridDTOLRU     []cachedGridDTO
 	deckMu         sync.Mutex
 	deckLRU        []cachedPresentationDeck
 	deckSFG        singleflight.Group
@@ -1064,16 +1072,22 @@ func (s *bookService) GetChapterHTML(ctx context.Context, bookID string, chapter
 			}
 		}
 	} else {
-		chapters, err := s.ListChapters(ctx, bookID)
-		if err != nil {
-			return "", err
-		}
-		for _, ch := range chapters {
-			if ch.ID == chapterID {
-				if ch.ContentPath != nil {
-					contentPath = *ch.ContentPath
+		if ch, cErr := s.bookRepo.GetChapter(ctx, chapterID); cErr == nil && ch != nil && ch.BookID == bookID {
+			if ch.ContentPath != nil {
+				contentPath = *ch.ContentPath
+			}
+		} else {
+			chapters, err := s.ListChapters(ctx, bookID)
+			if err != nil {
+				return "", err
+			}
+			for _, ch := range chapters {
+				if ch.ID == chapterID {
+					if ch.ContentPath != nil {
+						contentPath = *ch.ContentPath
+					}
+					break
 				}
-				break
 			}
 		}
 		if contentPath == "" && s.isReadableFile(file) {
@@ -1096,6 +1110,21 @@ func (s *bookService) GetChapterHTML(ctx context.Context, bookID string, chapter
 
 	if contentPath == ebookparse.RawFileContentPath {
 		return rawFileReaderHTML(bookID, file.ID, file.Path), nil
+	}
+
+	if s.assetCache != nil {
+		htmlKey := cache.BuildKey("reader", "chapter_html", config.GetBasePath(), bookID, file.ID, file.ModTime, contentPath, fileID)
+		data, cacheErr := s.assetCache.GetOrLoad(htmlKey, func() ([]byte, error) {
+			content, cerr := parser.GetChapterContent(filePath, contentPath)
+			if cerr != nil {
+				return nil, cerr
+			}
+			return []byte(rewriteReaderHTML(content, bookID, contentPath, fileID)), nil
+		})
+		if cacheErr != nil {
+			return "", cacheErr
+		}
+		return string(data), nil
 	}
 
 	content, err := parser.GetChapterContent(filePath, contentPath)
@@ -1145,11 +1174,29 @@ func (s *bookService) GetAsset(ctx context.Context, bookID string, assetPath str
 	var data []byte
 	if s.assetCache != nil && strings.HasPrefix(contentType, "image/") {
 		data, err = s.assetCache.GetOrLoad(cache.BuildKey("asset", file.ID, file.ModTime, assetPath), load)
+		if err != nil {
+			return nil, err
+		}
+	} else if s.assetCache != nil && contentType == "text/css" {
+		data, err = s.assetCache.GetOrLoad(cache.BuildKey("asset_css", file.ID, file.ModTime, assetPath), func() ([]byte, error) {
+			raw, lerr := load()
+			if lerr != nil {
+				return nil, lerr
+			}
+			return []byte(scopeReaderCSS(string(raw))), nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &models.ReaderAssetEntity{
+			Data:        data,
+			ContentType: contentType,
+		}, nil
 	} else {
 		data, err = load()
-	}
-	if err != nil {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if contentType == "application/octet-stream" {

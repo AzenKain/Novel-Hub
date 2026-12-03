@@ -21,10 +21,6 @@ var (
 	bodyCloseRegex  = regexp.MustCompile(`(?i)</body>`)
 )
 
-func writeKEPUB(book *ebookparse.BookData, images []Image) ([]byte, error) {
-	return writeEPUBWithKobo(book, images, true)
-}
-
 func isSafeZipEntryName(name string) bool {
 	if name == "" || strings.HasPrefix(name, "/") || strings.HasPrefix(name, `\`) || strings.Contains(name, "\x00") {
 		return false

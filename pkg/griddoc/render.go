@@ -497,7 +497,7 @@ func (wb *Workbook) RenderCoverSVGWithTitle(fallbackTitle string) []byte {
 				// Full or multi-column merged banner cell starting at col 0
 				if endMergeCol, isMerged := mergeMap[[2]int{r.Index, 0}]; isMerged && endMergeCol >= 1 {
 					c0 := cellByCol[0]
-					bg, fg, fw := resolveCoverCellPalette(wb, c0, ri == 0, ri%2 == 1, false)
+					bg, fg, fw := resolveCoverCellPalette(wb, c0, ri == 0, ri%2 == 1)
 					fmt.Fprintf(&previewRows, `<rect x="44" y="%d" width="312" height="%d" fill="%s" stroke="#E2E8F0" stroke-width="1"/>`, y, rowH, bg)
 					bannerText := defaultcover.TruncateRunes(c0.Display, 44)
 					if bannerText != "" {
@@ -520,7 +520,7 @@ func (wb *Workbook) RenderCoverSVGWithTitle(fallbackTitle string) []byte {
 				for vi, cIdx := range visCols {
 					cw := colWidths[vi]
 					cell := cellByCol[cIdx]
-					bg, fg, fw := resolveCoverCellPalette(wb, cell, isHeaderRow, ri%2 == 1, cell.Type == CellNumber)
+					bg, fg, fw := resolveCoverCellPalette(wb, cell, isHeaderRow, ri%2 == 1)
 					if bg != rowDefaultBg {
 						fmt.Fprintf(&previewRows, `<rect x="%d" y="%d" width="%d" height="%d" fill="%s" stroke="#E2E8F0" stroke-width="0.8"/>`, curX, y, cw, rowH, bg)
 					}
@@ -666,7 +666,7 @@ func buildCoverRowMergeMap(sh Sheet) map[[2]int]int {
 	return m
 }
 
-func resolveCoverCellPalette(wb *Workbook, cell Cell, isHeader, isAlt, isNumeric bool) (bg, fg, fw string) {
+func resolveCoverCellPalette(wb *Workbook, cell Cell, isHeader, isAlt bool) (bg, fg, fw string) {
 	bg = "#FFFFFF"
 	if isAlt {
 		bg = "#F8FAFC"

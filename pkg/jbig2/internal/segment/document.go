@@ -2034,7 +2034,7 @@ func (d *Document) parseGenericRefinementRegion(segment *Segment) Result {
 // parsePageInfo parses a page-information segment.
 // Parameters: segment the segment.
 // Returns: Result the parse result.
-func (d *Document) parsePageInfo(segment *Segment) Result {
+func (d *Document) parsePageInfo(_ *Segment) Result {
 	pi := &PageInfo{}
 	if val, err := d.stream.ReadInteger(); err != nil {
 		return ResultFailure

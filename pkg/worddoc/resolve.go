@@ -716,11 +716,6 @@ func newListTracker(doc *Document) *listTracker {
 	}
 }
 
-func (lt *listTracker) nextMarker(numID int, lvlIdx int) string {
-	m, _ := lt.nextMarkerWithCount(numID, lvlIdx)
-	return m
-}
-
 func (lt *listTracker) nextMarkerWithCount(numID int, lvlIdx int) (string, int) {
 	if lvlIdx < 0 {
 		lvlIdx = 0

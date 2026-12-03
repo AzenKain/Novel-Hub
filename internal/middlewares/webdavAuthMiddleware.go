@@ -26,6 +26,10 @@ func WebDAVAuth(
 	if len(userRepo) > 0 {
 		repo = userRepo[0]
 	}
+	var jwtHandler fiber.Handler
+	if repo != nil {
+		jwtHandler = lazyJwtHandler(repo, false)
+	}
 
 	return func(c fiber.Ctx) error {
 		// OPTIONS discovery must never require authentication (RFC 4918 §10.1)
@@ -67,11 +71,11 @@ func WebDAVAuth(
 		}
 
 		hasToken := strings.HasPrefix(authHeader, "Bearer ") || tokenQuery != "" || c.Cookies("access_token") != ""
-		if hasToken && repo != nil {
+		if hasToken && jwtHandler != nil {
 			if !strings.HasPrefix(authHeader, "Bearer ") && tokenQuery != "" {
 				c.Request().Header.Set("Authorization", "Bearer "+tokenQuery)
 			}
-			return JwtAccess(repo)(c)
+			return jwtHandler(c)
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

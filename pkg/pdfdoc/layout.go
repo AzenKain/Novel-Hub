@@ -619,8 +619,9 @@ func groupQuarterRuns(sorted []TextRun, pageWidth float64, skipColumns bool) []B
 }
 
 func isStandaloneBulletText(s string) bool {
-	runes := []rune(strings.TrimSpace(s))
-	return len(runes) == 1 && bulletRunes[runes[0]]
+	t := strings.TrimSpace(s)
+	r, size := utf8.DecodeRuneInString(t)
+	return size > 0 && size == len(t) && bulletRunes[r]
 }
 
 func startsWithCombiningMark(s string) bool {
@@ -703,6 +704,7 @@ func buildBlockFromRuns(runs []TextRun) (Block, bool) {
 		}
 	}
 
+	var lastByte byte
 	for idx, r := range runs {
 		if idx > 0 {
 			prev := runs[idx-1]
@@ -722,12 +724,16 @@ func buildBlockFromRuns(runs []TextRun) (Block, bool) {
 					spaceThresh = 0.85 * avgSize
 				}
 			}
-			if !startsWithCombiningMark(r.Text) && gap > spaceThresh && !strings.HasSuffix(text.String(), " ") && !strings.HasPrefix(r.Text, " ") {
+			if !startsWithCombiningMark(r.Text) && gap > spaceThresh && lastByte != ' ' && !strings.HasPrefix(r.Text, " ") {
 				text.WriteByte(' ')
+				lastByte = ' '
 				appendSpan(" ", prev.Bold, prev.Italic)
 			}
 		}
 		text.WriteString(r.Text)
+		if len(r.Text) > 0 {
+			lastByte = r.Text[len(r.Text)-1]
+		}
 		appendSpan(r.Text, r.Bold, r.Italic)
 
 		nRunes := utf8.RuneCountInString(strings.TrimSpace(r.Text))
@@ -1006,8 +1012,12 @@ func startsWithBullet(text string) bool {
 	if t == "" {
 		return false
 	}
-	runes := []rune(t)
-	return len(runes) >= 2 && bulletRunes[runes[0]] && unicode.IsSpace(runes[1])
+	r0, w0 := utf8.DecodeRuneInString(t)
+	if w0 <= 0 || w0 >= len(t) || !bulletRunes[r0] {
+		return false
+	}
+	r1, w1 := utf8.DecodeRuneInString(t[w0:])
+	return w1 > 0 && unicode.IsSpace(r1)
 }
 
 func stripRunningHeadersFooters(pages [][]Block, heights []float64, bodySize float64) {
@@ -1027,7 +1037,7 @@ func stripRunningHeadersFooters(pages [][]Block, heights []float64, bodySize flo
 		seenKey := make(map[marginKey]bool)
 		seenNorm := make(map[string]bool)
 		for _, b := range blocks {
-			if len([]rune(b.Text)) > 80 || (bodySize > 0 && b.FontSize >= bodySize*1.25) {
+			if utf8.RuneCountInString(b.Text) > 80 || (bodySize > 0 && b.FontSize >= bodySize*1.25) {
 				continue
 			}
 			isTop := b.Rect[1] > h*0.91
@@ -1065,7 +1075,7 @@ func stripRunningHeadersFooters(pages [][]Block, heights []float64, bodySize flo
 		for _, b := range blocks {
 			isTop := b.Rect[1] > h*0.91
 			isBot := b.Rect[3] < h*0.09
-			if (isTop || isBot) && len([]rune(b.Text)) <= 80 && !(bodySize > 0 && b.FontSize >= bodySize*1.25) {
+			if (isTop || isBot) && utf8.RuneCountInString(b.Text) <= 80 && !(bodySize > 0 && b.FontSize >= bodySize*1.25) {
 				norm := normalizeMarginText(b.Text)
 				yb := int(math.Round(b.Rect[1] / 12.0))
 				mk := marginKey{top: isTop, yBucket: yb, norm: norm}
@@ -1126,7 +1136,7 @@ func classifyHeadings(blocks []Block, bodySize float64) {
 	}
 	for i := range blocks {
 		b := &blocks[i]
-		if b.IsBullet || len([]rune(b.Text)) > 140 {
+		if b.IsBullet || utf8.RuneCountInString(b.Text) > 140 {
 			continue
 		}
 		ratio := b.FontSize / bodySize
@@ -1135,7 +1145,7 @@ func classifyHeadings(blocks []Block, bodySize float64) {
 			b.Heading = 1
 		case ratio >= 1.25:
 			b.Heading = 2
-		case ratio >= 1.12 || (b.Bold && len([]rune(b.Text)) <= 70 && !endsWithSentencePunct(b.Text)):
+		case ratio >= 1.12 || (b.Bold && utf8.RuneCountInString(b.Text) <= 70 && !endsWithSentencePunct(b.Text)):
 			b.Heading = 3
 		}
 	}
@@ -1351,45 +1361,6 @@ func joinSeparator(a, b string) (trimmedA, sep, trimmedB string, strippedHyphen 
 func joinDeHyphenated(a, b string) string {
 	ta, sep, tb, _ := joinSeparator(a, b)
 	return ta + sep + tb
-}
-
-func joinBlocksTextAndSpans(cur, next Block) (string, []InlineSpan) {
-	ta, sep, tb, stripped := joinSeparator(cur.Text, next.Text)
-	joinedText := ta + sep + tb
-
-	spans := append([]InlineSpan(nil), cur.Spans...)
-	if len(spans) == 0 {
-		spans = []InlineSpan{{Text: cur.Text, Bold: cur.Bold, Italic: cur.Italic}}
-	}
-	if stripped && len(spans) > 0 {
-		last := &spans[len(spans)-1]
-		last.Text = strings.TrimRightFunc(last.Text, unicode.IsSpace)
-		for _, hyph := range []string{"\u00AD", "\u2010", "-"} {
-			if strings.HasSuffix(last.Text, hyph) {
-				last.Text = strings.TrimSuffix(last.Text, hyph)
-				break
-			}
-		}
-	} else if len(spans) > 0 {
-		spans[len(spans)-1].Text = strings.TrimRightFunc(spans[len(spans)-1].Text, unicode.IsSpace)
-	}
-
-	nextSpans := next.Spans
-	if len(nextSpans) == 0 {
-		nextSpans = []InlineSpan{{Text: next.Text, Bold: next.Bold, Italic: next.Italic}}
-	}
-	for i, sp := range nextSpans {
-		txt := sp.Text
-		if i == 0 {
-			txt = sep + strings.TrimLeftFunc(txt, unicode.IsSpace)
-		}
-		if n := len(spans); n > 0 && spans[n-1].Bold == sp.Bold && spans[n-1].Italic == sp.Italic {
-			spans[n-1].Text += txt
-		} else {
-			spans = append(spans, InlineSpan{Text: txt, Bold: sp.Bold, Italic: sp.Italic})
-		}
-	}
-	return joinedText, spans
 }
 
 func blocksToPlainText(blocks []Block) string {

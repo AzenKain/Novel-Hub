@@ -88,9 +88,7 @@ func (r *bookDBRepository) CreateAuthor(ctx context.Context, author *models.Auth
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -180,30 +178,39 @@ func (r *bookDBRepository) GetAuthorsByIDs(ctx context.Context, ids []string) ([
 	}
 
 	if len(missingIds) > 0 {
-		rows, err := queryInChunks(missingIds, func(chunk []string) ([]sqlc.Author, error) {
-			return r.queries.GetAuthorsByIDs(ctx, chunk)
+		sfKey := "authors:ids:" + strings.Join(missingIds, ",")
+		v, err, _ := r.sfg.Do(sfKey, func() (any, error) {
+			rows, err := queryInChunks(missingIds, func(chunk []string) ([]sqlc.Author, error) {
+				return r.queries.GetAuthorsByIDs(ctx, chunk)
+			})
+			if err != nil {
+				return nil, err
+			}
+			fetched := make([]*models.AuthorEntity, 0, len(rows))
+			missingMap := make(map[string]*models.AuthorEntity, len(rows))
+			for _, row := range rows {
+				author := (&models.AuthorEntity{}).FromSqlc(row)
+				missingMap[author.ID] = author
+				fetched = append(fetched, author)
+			}
+
+			if r.c != nil && !r.inTx {
+				missingToCache := make(map[string]any, len(missingMap))
+				for i, missingId := range missingIds {
+					if a, ok := missingMap[missingId]; ok {
+						missingToCache[missingKeys[i]] = a
+					}
+				}
+				if len(missingToCache) > 0 {
+					_ = r.c.MSet(ctx, missingToCache, constants.NormalCacheDuration)
+				}
+			}
+			return fetched, nil
 		})
 		if err != nil {
 			return nil, err
 		}
-		missingMap := make(map[string]*models.AuthorEntity)
-		for _, row := range rows {
-			author := (&models.AuthorEntity{}).FromSqlc(row)
-			missingMap[author.ID] = author
-			authors = append(authors, author)
-		}
-
-		if r.c != nil && !r.inTx {
-			missingToCache := make(map[string]any)
-			for i, missingId := range missingIds {
-				if a, ok := missingMap[missingId]; ok {
-					missingToCache[missingKeys[i]] = a
-				}
-			}
-			if len(missingToCache) > 0 {
-				_ = r.c.MSet(ctx, missingToCache, constants.NormalCacheDuration)
-			}
-		}
+		authors = append(authors, v.([]*models.AuthorEntity)...)
 	}
 
 	authorMap := make(map[string]*models.AuthorEntity)
@@ -235,9 +242,7 @@ func (r *bookDBRepository) CreateTag(ctx context.Context, tag *models.TagEntity)
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -273,9 +278,7 @@ func (r *bookDBRepository) AddBookTag(ctx context.Context, bookID, tagID string)
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", bookID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -320,9 +323,7 @@ func (r *bookDBRepository) CreateSeries(ctx context.Context, series *models.Seri
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -337,12 +338,16 @@ func (r *bookDBRepository) LinkBookSeries(ctx context.Context, bookID, seriesID 
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", bookID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaBookSeriesPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyMetadataPattern,
+			constants.CacheKeyMetadataCountPattern,
+			constants.CacheKeyBookSearchPattern,
+			constants.CacheKeyBookSeriesPattern,
+			constants.CacheKeyKomgaSeriesPattern,
+			constants.CacheKeyKomgaBookSeriesPattern,
+		)
 	}
 	return nil
 }
@@ -353,12 +358,16 @@ func (r *bookDBRepository) ClearBookSeries(ctx context.Context, bookID string) e
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", bookID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaBookSeriesPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyMetadataPattern,
+			constants.CacheKeyMetadataCountPattern,
+			constants.CacheKeyBookSearchPattern,
+			constants.CacheKeyBookSeriesPattern,
+			constants.CacheKeyKomgaSeriesPattern,
+			constants.CacheKeyKomgaBookSeriesPattern,
+		)
 	}
 	return nil
 }
@@ -465,9 +474,7 @@ func (r *bookDBRepository) CreatePublisher(ctx context.Context, publisher *model
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -481,9 +488,7 @@ func (r *bookDBRepository) LinkBookPublisher(ctx context.Context, bookID, publis
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", bookID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -494,9 +499,7 @@ func (r *bookDBRepository) ClearBookPublishers(ctx context.Context, bookID strin
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", bookID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -541,9 +544,7 @@ func (r *bookDBRepository) CreateLanguage(ctx context.Context, language *models.
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -557,9 +558,7 @@ func (r *bookDBRepository) LinkBookLanguage(ctx context.Context, bookID, languag
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", bookID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -570,9 +569,7 @@ func (r *bookDBRepository) ClearBookLanguages(ctx context.Context, bookID string
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", bookID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -583,9 +580,7 @@ func (r *bookDBRepository) ClearBookTags(ctx context.Context, bookID string) err
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", bookID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }
@@ -596,9 +591,7 @@ func (r *bookDBRepository) RemoveBookTag(ctx context.Context, bookID, tagID stri
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", bookID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyMetadataPattern, constants.CacheKeyMetadataCountPattern, constants.CacheKeyBookSearchPattern)
 	}
 	return nil
 }

@@ -219,7 +219,7 @@ type docFieldFrame struct {
 }
 
 func buildDocBlocks(
-	doc *Document,
+	_ *Document,
 	word []byte,
 	pt *docPieceTable,
 	cpFrom uint32,

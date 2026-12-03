@@ -111,11 +111,6 @@ func findMatchingRefreshToken(storedTokens []string, token string) int {
 	return -1
 }
 
-func refreshTokenMatches(stored, token string) bool {
-	tokens := parseRefreshTokens(stored)
-	return findMatchingRefreshToken(tokens, token) >= 0
-}
-
 func addRefreshToken(rawStored string, newDigest string) string {
 	tokens := parseRefreshTokens(rawStored)
 	if len(tokens) >= maxActiveRefreshTokens {

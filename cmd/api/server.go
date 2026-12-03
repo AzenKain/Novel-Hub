@@ -122,7 +122,6 @@ func NewHTTPServer() *FiberServer {
 		Concurrency:        config.GetIntConfigWithDefault("FIBER_CONCURRENCY", 0),
 		ReadBufferSize:     config.GetIntConfigWithDefault("FIBER_READ_BUFFER_SIZE", 0),
 		WriteBufferSize:    config.GetIntConfigWithDefault("FIBER_WRITE_BUFFER_SIZE", 0),
-		ReduceMemoryUsage:  true,
 		JSONEncoder:        jsonx.Marshal,
 		JSONDecoder:        jsonx.Unmarshal,
 		TrustProxy:         trustProxy,
@@ -793,12 +792,41 @@ func serveEmbeddedFrontend(app *fiber.App, baseRouter fiber.Router, basePath str
 	if err != nil {
 		return
 	}
+	prebasedIndex := applyRuntimeBasePathToHTML(string(rawIndex), basePath)
+
+	var (
+		cachedManifest    []byte
+		hasCachedManifest bool
+	)
+	if rawManifest, merr := fs.ReadFile(dist, "manifest.webmanifest"); merr == nil {
+		if basePath != "" {
+			var doc map[string]any
+			if uerr := jsonx.Unmarshal(rawManifest, &doc); uerr == nil {
+				doc["start_url"] = basePath + "/"
+				doc["scope"] = basePath + "/"
+				if icons, ok := doc["icons"].([]any); ok {
+					for _, rawIcon := range icons {
+						if iconMap, ok := rawIcon.(map[string]any); ok {
+							if src, ok := iconMap["src"].(string); ok && strings.HasPrefix(src, "/") && !strings.HasPrefix(src, basePath+"/") {
+								iconMap["src"] = basePath + src
+							}
+						}
+					}
+				}
+				if encoded, mErr := jsonx.Marshal(doc); mErr == nil {
+					rawManifest = encoded
+				}
+			}
+		}
+		cachedManifest = rawManifest
+		hasCachedManifest = true
+	}
 
 	serveIndex := func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 
-		htmlDoc := string(rawIndex)
+		htmlDoc := prebasedIndex
 
 		siteTitle := "NovelHub"
 		siteDescription := "A modern, local light novel library and reader."
@@ -1020,7 +1048,6 @@ func serveEmbeddedFrontend(app *fiber.App, baseRouter fiber.Router, basePath str
 			ReleaseDate: releaseDate,
 			Tags:        bookTags,
 		})
-		htmlDoc = applyRuntimeBasePathToHTML(htmlDoc, basePath)
 
 		c.Set(fiber.HeaderContentType, fiber.MIMETextHTMLCharsetUTF8)
 		c.Set(fiber.HeaderCacheControl, "no-cache")
@@ -1034,32 +1061,12 @@ func serveEmbeddedFrontend(app *fiber.App, baseRouter fiber.Router, basePath str
 	baseRouter.Get("/index.html", serveIndex)
 
 	baseRouter.Get("/manifest.webmanifest", func(c fiber.Ctx) error {
-		rawManifest, merr := fs.ReadFile(dist, "manifest.webmanifest")
-		if merr != nil {
+		if !hasCachedManifest {
 			return fiber.ErrNotFound
-		}
-		if basePath != "" {
-			var doc map[string]any
-			if uerr := jsonx.Unmarshal(rawManifest, &doc); uerr == nil {
-				doc["start_url"] = basePath + "/"
-				doc["scope"] = basePath + "/"
-				if icons, ok := doc["icons"].([]any); ok {
-					for _, rawIcon := range icons {
-						if iconMap, ok := rawIcon.(map[string]any); ok {
-							if src, ok := iconMap["src"].(string); ok && strings.HasPrefix(src, "/") && !strings.HasPrefix(src, basePath+"/") {
-								iconMap["src"] = basePath + src
-							}
-						}
-					}
-				}
-				if encoded, mErr := jsonx.Marshal(doc); mErr == nil {
-					rawManifest = encoded
-				}
-			}
 		}
 		c.Set(fiber.HeaderContentType, "application/manifest+json; charset=utf-8")
 		c.Set(fiber.HeaderCacheControl, "no-cache, no-store, must-revalidate")
-		return c.Send(rawManifest)
+		return c.Send(cachedManifest)
 	})
 
 	staticCfg := static.Config{

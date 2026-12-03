@@ -163,13 +163,12 @@ func (r *bookDBRepository) MergeBookData(ctx context.Context, sourceID string, t
 	}
 
 	if r.c != nil {
-		for _, key := range []string{
+		_ = r.c.Del(
+			ctx,
 			cache.BuildKey("book", "id", targetID),
 			cache.BuildKey("chapter", "book", targetID),
-		} {
-			_ = r.c.Del(ctx, key)
-		}
-		_ = r.c.Del(ctx, cache.BuildKey("book", "title_author_all"))
+			cache.BuildKey("book", "title_author_all"),
+		)
 		_ = r.c.DelByPattern(ctx, cache.BuildKey("book_file", "book", targetID))
 	}
 	return nil

@@ -894,10 +894,6 @@ func cameraAffine(cam *pptxCamera3D, w, h float64) (aff2D, bool) {
 	return aff2D{a, b, c, dm, tx, ty}, true
 }
 
-func composeGroupElement(el *Element, pX, pY, pW, pH, chX, chY, chW, chH, grpRot float64, grpFlipH, grpFlipV bool) {
-	composeGroupElementWithCamera(el, pX, pY, pW, pH, chX, chY, chW, chH, grpRot, grpFlipH, grpFlipV, nil, nil)
-}
-
 func composeGroupElementWithCamera(el *Element, pX, pY, pW, pH, chX, chY, chW, chH, grpRot float64, grpFlipH, grpFlipV bool, grpCam *pptxCamera3D, elCam *pptxCamera3D) {
 	if el == nil {
 		return

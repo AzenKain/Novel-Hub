@@ -94,7 +94,7 @@ func RequireAnyPermissionAttr(permissionCache services.PermissionCache, permissi
 			return apperrors.HandleError(c, errUnauthorized)
 		}
 
-		attrs := map[string]any{}
+		var attrs map[string]any
 		for _, resolver := range resolvers {
 			if resolver == nil {
 				continue
@@ -102,6 +102,9 @@ func RequireAnyPermissionAttr(permissionCache services.PermissionCache, permissi
 			resolved, err := resolver(c)
 			if err != nil {
 				return apperrors.HandleError(c, err)
+			}
+			if len(resolved) > 0 && attrs == nil {
+				attrs = make(map[string]any, len(resolved))
 			}
 			for key, value := range resolved {
 				attrs[key] = value
@@ -132,7 +135,7 @@ func RequirePermission(permissionCache services.PermissionCache, permission stri
 			return apperrors.HandleError(c, errUnauthorized)
 		}
 
-		attrs := map[string]any{}
+		var attrs map[string]any
 		for _, resolver := range resolvers {
 			if resolver == nil {
 				continue
@@ -140,6 +143,9 @@ func RequirePermission(permissionCache services.PermissionCache, permission stri
 			resolved, err := resolver(c)
 			if err != nil {
 				return apperrors.HandleError(c, err)
+			}
+			if len(resolved) > 0 && attrs == nil {
+				attrs = make(map[string]any, len(resolved))
 			}
 			for key, value := range resolved {
 				attrs[key] = value

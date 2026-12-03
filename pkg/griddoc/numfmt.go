@@ -446,14 +446,6 @@ func formatGeneralFloat(val float64) string {
 	return s
 }
 
-func firstNumSection(code string) string {
-	secs := splitFormatSections(code)
-	if len(secs) > 0 {
-		return secs[0]
-	}
-	return code
-}
-
 func splitFormatSections(code string) []string {
 	var sections []string
 	var cur strings.Builder

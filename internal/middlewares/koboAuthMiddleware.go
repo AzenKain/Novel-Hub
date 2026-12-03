@@ -3,6 +3,8 @@ package middlewares
 import (
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -17,6 +19,9 @@ const KoboAuthTokenLocal = "kobo_auth_token"
 
 // KoboAuth authenticates a Kobo device from a token in the URL path.
 func KoboAuth(koboRepo repositories.KoboRepository, userRepo repositories.UserRepository) fiber.Handler {
+	var lastTouch sync.Map
+	const touchIntervalNano = int64(time.Minute)
+
 	return func(c fiber.Ctx) error {
 		token := strings.TrimSpace(c.Params("kobo_token"))
 		if token == "" {
@@ -49,7 +54,11 @@ func KoboAuth(koboRepo repositories.KoboRepository, userRepo repositories.UserRe
 		c.Locals("user_claims", claims)
 		c.Locals(KoboAuthTokenLocal, token)
 
-		_ = koboRepo.TouchToken(c.Context(), token)
+		now := time.Now().UnixNano()
+		if prev, ok := lastTouch.Load(token); !ok || now-prev.(int64) >= touchIntervalNano {
+			lastTouch.Store(token, now)
+			_ = koboRepo.TouchToken(c.Context(), token)
+		}
 		return c.Next()
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,14 +72,33 @@ type SettingsService interface {
 }
 
 type settingsService struct {
-	repo        repositories.SettingsRepository
-	permissions PermissionCache
-	txManager   database.TxManager
-	updateMu    sync.Mutex
-	mu          sync.RWMutex
-	data        *models.PublicSettings
-	limits      models.RuntimeLimits
-	raw         map[string]any
+	repo             repositories.SettingsRepository
+	permissions      PermissionCache
+	txManager        database.TxManager
+	updateMu         sync.Mutex
+	mu               sync.RWMutex
+	data             *models.PublicSettings
+	limits           models.RuntimeLimits
+	raw              map[string]any
+	proxyAuth        models.ProxyAuthSettings
+	proxyTrustedIPs  map[string]struct{}
+	proxyTrustedNets []*net.IPNet
+}
+
+func compileProxyAuth(raw map[string]any) (models.ProxyAuthSettings, map[string]struct{}, []*net.IPNet) {
+	cfg := proxyAuthSettingsFromRaw(raw)
+	if !cfg.Enabled || len(cfg.TrustedProxies) == 0 {
+		return cfg, nil, nil
+	}
+	ips := make(map[string]struct{}, len(cfg.TrustedProxies))
+	var nets []*net.IPNet
+	for _, ipStr := range cfg.TrustedProxies {
+		ips[ipStr] = struct{}{}
+		if _, ipNet, err := net.ParseCIDR(ipStr); err == nil {
+			nets = append(nets, ipNet)
+		}
+	}
+	return cfg, ips, nets
 }
 
 func NewSettingsService(repo repositories.SettingsRepository, txManager database.TxManager, permissions ...PermissionCache) SettingsService {
@@ -192,11 +212,15 @@ func (s *settingsService) Reload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	proxyCfg, proxyIPs, proxyNets := compileProxyAuth(raw)
 
 	s.mu.Lock()
 	s.raw = raw
 	s.data = settings
 	s.limits = limits
+	s.proxyAuth = proxyCfg
+	s.proxyTrustedIPs = proxyIPs
+	s.proxyTrustedNets = proxyNets
 	s.mu.Unlock()
 	return nil
 }
@@ -290,6 +314,16 @@ func (s *settingsService) Limits() models.RuntimeLimits {
 	limits := s.limits
 	s.mu.RUnlock()
 	return limits
+}
+
+// ProxyAuthSnapshot returns pre-compiled proxy auth settings without building full AdminSettings.
+func (s *settingsService) ProxyAuthSnapshot() (models.ProxyAuthSettings, map[string]struct{}, []*net.IPNet) {
+	s.mu.RLock()
+	cfg := s.proxyAuth
+	ips := s.proxyTrustedIPs
+	nets := s.proxyTrustedNets
+	s.mu.RUnlock()
+	return cfg, ips, nets
 }
 
 // Read straight off the raw map rather than through Admin(), which composes every section: this runs on every OPDS and Kobo request.
@@ -409,10 +443,15 @@ func (s *settingsService) UpdateSettings(ctx context.Context, settings map[strin
 		return nil, apperrors.New(apperrors.ErrInternalError, "Failed to save settings")
 	}
 
+	proxyCfg, proxyIPs, proxyNets := compileProxyAuth(candidateRaw)
+
 	s.mu.Lock()
 	s.raw = candidateRaw
 	s.data = candidatePublic
 	s.limits = candidateLimits
+	s.proxyAuth = proxyCfg
+	s.proxyTrustedIPs = proxyIPs
+	s.proxyTrustedNets = proxyNets
 	s.mu.Unlock()
 	return s.Admin(ctx)
 }

@@ -156,6 +156,45 @@ func (s *bookService) GetSpreadsheet(ctx context.Context, bookID string, fileID 
 		rowLimit = griddoc.MaxRenderRowLimit
 	}
 
+	dtoKey := bookID + "|" + file.ID + "|" + strconv.FormatInt(file.ModTime.UnixNano(), 10) + "|" + sheetKey + "|" + strconv.Itoa(rowStart) + "|" + strconv.Itoa(rowLimit)
+	lookupDTOLRU := func() *response.GridDocumentResponse {
+		s.gridDTOMu.Lock()
+		defer s.gridDTOMu.Unlock()
+		for i, entry := range s.gridDTOLRU {
+			if entry.key == dtoKey {
+				if i > 0 {
+					copy(s.gridDTOLRU[1:i+1], s.gridDTOLRU[0:i])
+					s.gridDTOLRU[0] = entry
+				}
+				return entry.dto
+			}
+		}
+		return nil
+	}
+	storeDTOLRU := func(dto *response.GridDocumentResponse) {
+		if dto == nil {
+			return
+		}
+		s.gridDTOMu.Lock()
+		defer s.gridDTOMu.Unlock()
+		const maxCachedDTOs = 4
+		filtered := make([]cachedGridDTO, 0, len(s.gridDTOLRU)+1)
+		filtered = append(filtered, cachedGridDTO{key: dtoKey, dto: dto})
+		for _, entry := range s.gridDTOLRU {
+			if entry.key == dtoKey {
+				continue
+			}
+			filtered = append(filtered, entry)
+			if len(filtered) >= maxCachedDTOs {
+				break
+			}
+		}
+		s.gridDTOLRU = filtered
+	}
+	if cached := lookupDTOLRU(); cached != nil {
+		return cached, nil
+	}
+
 	buildDTO := func() (*response.GridDocumentResponse, error) {
 		wbKey := bookID + "|" + file.ID + "|" + strconv.FormatInt(file.ModTime.UnixNano(), 10)
 		lookupGridLRU := func() *griddoc.Workbook {
@@ -237,11 +276,16 @@ func (s *bookService) GetSpreadsheet(ctx context.Context, bookID string, fileID 
 		}
 		var out response.GridDocumentResponse
 		if uerr := jsonx.Unmarshal(raw, &out); uerr == nil {
+			storeDTOLRU(&out)
 			return &out, nil
 		}
 	}
 
-	return buildDTO()
+	dto, err := buildDTO()
+	if err == nil {
+		storeDTOLRU(dto)
+	}
+	return dto, err
 }
 
 func (s *bookService) GetWordDocument(ctx context.Context, bookID string, fileID string) (*response.WordDocumentResponse, error) {
@@ -435,6 +479,7 @@ func escapeAssetPath(assetPath string) string {
 
 func scopeReaderCSS(css string) string {
 	var out strings.Builder
+	out.Grow(len(css) + len(css)/8)
 	for i := 0; i < len(css); {
 		openRel := strings.IndexByte(css[i:], '{')
 		if openRel < 0 {
@@ -532,22 +577,6 @@ func readerCSSAtRuleScopesChildren(selector string) bool {
 		strings.HasPrefix(lower, "@container") ||
 		strings.HasPrefix(lower, "@layer") ||
 		strings.HasPrefix(lower, "@scope")
-}
-
-func normalizeCoverExt(ext string) string {
-	ext = strings.ToLower(ext)
-	if !strings.HasPrefix(ext, ".") {
-		ext = "." + ext
-	}
-	if ext == ".jpeg" {
-		return ".jpg"
-	}
-	switch ext {
-	case ".jpg", ".png", ".webp", ".gif", ".bmp", ".svg":
-		return ext
-	default:
-		return ".jpg"
-	}
 }
 
 func coverExtFromContent(contentType string, data []byte) string {
@@ -667,7 +696,11 @@ func (s *bookService) GetMediaOverlay(ctx context.Context, bookID string, chapte
 			}
 		}
 	} else {
-		if chapters, cErr := s.ListChapters(ctx, bookID); cErr == nil {
+		if ch, cErr := s.bookRepo.GetChapter(ctx, chapterID); cErr == nil && ch != nil && ch.BookID == bookID {
+			if ch.ContentPath != nil {
+				contentPath = *ch.ContentPath
+			}
+		} else if chapters, cErr := s.ListChapters(ctx, bookID); cErr == nil {
 			for _, ch := range chapters {
 				if ch.ID == chapterID && ch.ContentPath != nil {
 					contentPath = *ch.ContentPath

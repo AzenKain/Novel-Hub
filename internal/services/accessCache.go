@@ -37,14 +37,19 @@ type cachedRolePermission struct {
 	PermissionKey string
 	Effect        string
 	Conditions    map[string]any
+	HasConditions bool
+	ValidLibCond  bool
+	LibraryIDs    []string
 }
 
 type cachedRole struct {
-	ID          string
-	Name        string
-	IsAdmin     bool
-	Position    int64
-	Permissions []cachedRolePermission
+	ID               string
+	Name             string
+	IsAdmin          bool
+	IsBanned         bool
+	Position         int64
+	Permissions      []cachedRolePermission
+	PermissionsByKey map[string][]cachedRolePermission
 }
 
 type permissionCache struct {
@@ -79,10 +84,12 @@ func (p *permissionCache) Reload(ctx context.Context) error {
 			continue
 		}
 		nextRoles[role.ID] = &cachedRole{
-			ID:       role.ID,
-			Name:     role.Name,
-			IsAdmin:  role.IsAdmin,
-			Position: role.Position,
+			ID:               role.ID,
+			Name:             role.Name,
+			IsAdmin:          role.IsAdmin || strings.EqualFold(role.Name, string(constants.RoleTypeAdmin)),
+			IsBanned:         strings.EqualFold(role.Name, string(constants.RoleTypeBanned)),
+			Position:         role.Position,
+			PermissionsByKey: make(map[string][]cachedRolePermission),
 		}
 		nextNames[role.Name] = role.ID
 	}
@@ -95,11 +102,20 @@ func (p *permissionCache) Reload(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		role.Permissions = append(role.Permissions, cachedRolePermission{
+		perm := cachedRolePermission{
 			PermissionKey: permission.PermissionKey,
 			Effect:        permission.Effect,
 			Conditions:    permission.Conditions,
-		})
+			HasConditions: len(permission.Conditions) > 0,
+		}
+		if len(permission.Conditions) == 1 {
+			if libIDs, valid := strictLibraryIDs(permission.Conditions["library_ids"]); valid {
+				perm.ValidLibCond = true
+				perm.LibraryIDs = libIDs
+			}
+		}
+		role.Permissions = append(role.Permissions, perm)
+		role.PermissionsByKey[permission.PermissionKey] = append(role.PermissionsByKey[permission.PermissionKey], perm)
 	}
 
 	p.mu.Lock()
@@ -124,7 +140,8 @@ func (p *permissionCache) CanRoles(roleIDs []string, roles []constants.RoleType,
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	resolvedRoleIDs := p.resolveRoleIDs(roleIDs, roles)
+	var stackBuf [8]string
+	resolvedRoleIDs := p.resolveRoleIDsInto(stackBuf[:0], roleIDs, roles)
 
 	if p.hasBanned(resolvedRoleIDs) {
 		return false
@@ -134,32 +151,36 @@ func (p *permissionCache) CanRoles(roleIDs []string, roles []constants.RoleType,
 		return true
 	}
 
-	sortedIDs := append([]string(nil), resolvedRoleIDs...)
-	sort.Slice(sortedIDs, func(i, j int) bool {
-		rI := p.roles[sortedIDs[i]]
-		rJ := p.roles[sortedIDs[j]]
-		posI, posJ := int64(0), int64(0)
-		if rI != nil {
-			posI = rI.Position
-		}
-		if rJ != nil {
-			posJ = rJ.Position
-		}
-		return posI > posJ
-	})
+	if len(resolvedRoleIDs) > 1 {
+		sort.Slice(resolvedRoleIDs, func(i, j int) bool {
+			rI := p.roles[resolvedRoleIDs[i]]
+			rJ := p.roles[resolvedRoleIDs[j]]
+			posI, posJ := int64(0), int64(0)
+			if rI != nil {
+				posI = rI.Position
+			}
+			if rJ != nil {
+				posJ = rJ.Position
+			}
+			return posI > posJ
+		})
+	}
 
 	allowed := false
-	for _, roleID := range sortedIDs {
+	for _, roleID := range resolvedRoleIDs {
 		role, ok := p.roles[roleID]
 		if !ok || role == nil {
 			continue
 		}
-		for _, rolePermission := range role.Permissions {
-			if rolePermission.PermissionKey != permission {
-				continue
-			}
-			if !conditionsMatch(rolePermission.Conditions, attrs) {
-				continue
+		for _, rolePermission := range role.PermissionsByKey[permission] {
+			if rolePermission.HasConditions {
+				if !rolePermission.ValidLibCond {
+					continue
+				}
+				libraryID, ok := attrs["library_id"].(string)
+				if !ok || libraryID == "" || !slices.Contains(rolePermission.LibraryIDs, libraryID) {
+					continue
+				}
 			}
 			if rolePermission.Effect == "deny" {
 				return false
@@ -176,7 +197,8 @@ func (p *permissionCache) IsAdmin(roleIDs []string, roles []constants.RoleType) 
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	resolved := p.resolveRoleIDs(roleIDs, roles)
+	var stackBuf [8]string
+	resolved := p.resolveRoleIDsInto(stackBuf[:0], roleIDs, roles)
 	if p.hasBanned(resolved) {
 		return false
 	}
@@ -238,10 +260,8 @@ func (p *permissionCache) GetGuestPermissions() []string {
 
 func (p *permissionCache) hasBanned(roleIDs []string) bool {
 	for _, id := range roleIDs {
-		if role, ok := p.roles[id]; ok && role != nil {
-			if strings.EqualFold(role.Name, string(constants.RoleTypeBanned)) {
-				return true
-			}
+		if role, ok := p.roles[id]; ok && role != nil && role.IsBanned {
+			return true
 		}
 	}
 	return false
@@ -249,17 +269,14 @@ func (p *permissionCache) hasBanned(roleIDs []string) bool {
 
 func (p *permissionCache) hasAdmin(roleIDs []string) bool {
 	for _, id := range roleIDs {
-		if role, ok := p.roles[id]; ok && role != nil {
-			if role.IsAdmin || strings.EqualFold(role.Name, string(constants.RoleTypeAdmin)) {
-				return true
-			}
+		if role, ok := p.roles[id]; ok && role != nil && role.IsAdmin {
+			return true
 		}
 	}
 	return false
 }
 
-func (p *permissionCache) resolveRoleIDs(roleIDs []string, roles []constants.RoleType) []string {
-	out := make([]string, 0, len(roleIDs)+len(roles))
+func (p *permissionCache) resolveRoleIDsInto(out []string, roleIDs []string, roles []constants.RoleType) []string {
 	for _, id := range roleIDs {
 		if id != "" && !slices.Contains(out, id) {
 			out = append(out, id)

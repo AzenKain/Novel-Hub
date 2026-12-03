@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -13,6 +14,7 @@ import (
 	"novelhub/pkg/cache"
 	"novelhub/pkg/constants"
 	"novelhub/pkg/convert"
+	"novelhub/pkg/jsonx"
 )
 
 type DeviceRepository interface {
@@ -127,21 +129,33 @@ func (r *deviceRepository) ListByUserID(ctx context.Context, userID string, curs
 	missingIDs := make([]string, 0)
 	missingIndices := make([]int, 0)
 
-	for i, id := range ids {
-		key := cache.BuildKey("user_device", "id", id)
-		if r.c != nil && !r.inTx {
-			var cached models.UserDeviceEntity
-			if err := r.c.Get(ctx, key, &cached); err == nil {
-				entities[i] = &cached
-				continue
-			}
+	if r.c != nil && !r.inTx {
+		keys := make([]string, len(ids))
+		for i, id := range ids {
+			keys[i] = cache.BuildKey("user_device", "id", id)
 		}
-		missingIDs = append(missingIDs, id)
-		missingIndices = append(missingIndices, i)
+		cachedBytes := r.c.MGet(ctx, keys...)
+		for i, raw := range cachedBytes {
+			if len(raw) > 0 {
+				var cached models.UserDeviceEntity
+				if err := jsonx.Unmarshal(raw, &cached); err == nil {
+					entities[i] = &cached
+					continue
+				}
+			}
+			missingIDs = append(missingIDs, ids[i])
+			missingIndices = append(missingIndices, i)
+		}
+	} else {
+		missingIDs = ids
+		missingIndices = make([]int, len(ids))
+		for i := range ids {
+			missingIndices[i] = i
+		}
 	}
 
 	if len(missingIDs) > 0 {
-		sfKey := "mget_user_devices_" + userID
+		sfKey := "mget_user_devices_" + userID + "_" + strings.Join(missingIDs, ",")
 		v, err, _ := r.sf.Do(sfKey, func() (any, error) {
 			rows, err := r.q.GetUserDevicesByIDs(ctx, missingIDs)
 			if err != nil {

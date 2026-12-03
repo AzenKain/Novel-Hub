@@ -31,3 +31,38 @@ func TestExtractEmbeddedImageAssets(t *testing.T) {
 		t.Fatalf("found asset = %x, want %x", found, png)
 	}
 }
+
+func TestNormalizeArchiveEntryPathEquivalence(t *testing.T) {
+	cases := []struct {
+		raw    string
+		want   string
+		wantOK bool
+	}{
+		{"OEBPS/Images/cover.jpg", "OEBPS/Images/cover.jpg", true},
+		{"  ./OEBPS\\Images//cover.jpg  ", "OEBPS/Images/cover.jpg", true},
+		{"/chapter01.xhtml", "chapter01.xhtml", true},
+		{"", "", false},
+		{"   ", "", false},
+		{".", "", false},
+		{"./", "", false},
+		{"../secret.txt", "", false},
+		{"OEBPS/../../secret.txt", "", false},
+		{"OEBPS/./Text/ch1.xhtml", "OEBPS/Text/ch1.xhtml", true},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeArchiveEntryPath(tc.raw)
+		if ok != tc.wantOK || got != tc.want {
+			t.Errorf("NormalizeArchiveEntryPath(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func BenchmarkNormalizeArchiveEntryPath(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		p, ok := NormalizeArchiveEntryPath("OEBPS/Text/chapter012.xhtml")
+		if !ok || p == "" {
+			b.Fatal("unexpected invalid path")
+		}
+	}
+}

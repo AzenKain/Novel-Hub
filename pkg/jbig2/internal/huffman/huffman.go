@@ -125,7 +125,7 @@ func (h *Table) parseFromStandardTable(idx int) bool {
 		h.CODES[i].Val1 = def.Lines[i].RangeLen
 		h.CODES[i].Val2 = def.Lines[i].RangeLow
 	}
-	h.extendBuffers(false)
+	h.extendBuffers()
 	if err := AssignCode(h.CODES); err != nil {
 		h.Ok = false
 	} else {
@@ -259,7 +259,7 @@ func (h *Table) parseFromCodedBuffer(stream *bio.BitStream) bool {
 }
 
 // extendBuffers grows the internal buffers.
-func (h *Table) extendBuffers(increment bool) {
+func (h *Table) extendBuffers() {
 	h.RANGELEN = make([]int32, len(h.CODES))
 	h.RANGELOW = make([]int32, len(h.CODES))
 	for i := range h.CODES {

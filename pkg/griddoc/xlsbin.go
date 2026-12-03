@@ -66,11 +66,6 @@ const (
 	biffBOF              = 0x0809
 )
 
-type biffRecord struct {
-	id   uint16
-	data []byte
-}
-
 func readBIFFStream(data []byte) (map[string][]byte, error) {
 	reader, err := mscfb.New(bytes.NewReader(data))
 	if err != nil {

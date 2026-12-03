@@ -12,6 +12,13 @@ import (
 
 func RequestBodyLimit(settings services.SettingsService) fiber.Handler {
 	return func(c fiber.Ctx) error {
+		req := &c.RequestCtx().Request
+		headerLen := int64(req.Header.ContentLength())
+		// All configurable limits are >= 1 MiB, so an explicitly empty non-chunked request cannot exceed any limit.
+		if headerLen == 0 && len(req.Body()) == 0 {
+			return c.Next()
+		}
+
 		limit := int64(constants.MaxDefaultRequestBody)
 		path := config.StripBasePath(c.Path())
 		limits := settings.Limits()
@@ -27,11 +34,10 @@ func RequestBodyLimit(settings services.SettingsService) fiber.Handler {
 		case path == "/api/v1/fonts/upload":
 			limit = limits.FontBytes + constants.MultipartBodyOverhead
 		}
-		length := int64(c.RequestCtx().Request.Header.ContentLength())
-		if actual := int64(len(c.Body())); actual > length {
-			length = actual
+		if headerLen > limit {
+			return fiber.ErrRequestEntityTooLarge
 		}
-		if length > limit {
+		if actual := int64(len(c.Body())); actual > limit {
 			return fiber.ErrRequestEntityTooLarge
 		}
 		return c.Next()

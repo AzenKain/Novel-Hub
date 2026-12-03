@@ -23,6 +23,10 @@ import (
 	"novelhub/pkg/database"
 )
 
+type proxyAuthSnapshotProvider interface {
+	ProxyAuthSnapshot() (models.ProxyAuthSettings, map[string]struct{}, []*net.IPNet)
+}
+
 // ProxyAuth middleware extracts identity from HTTP headers forwarded by a trusted reverse proxy
 func ProxyAuth(
 	settingsService services.SettingsService,
@@ -31,10 +35,24 @@ func ProxyAuth(
 	roleRepo repositories.RoleRepository,
 	txManager database.TxManager,
 ) fiber.Handler {
+	snapshotProvider, hasFastSnapshot := settingsService.(proxyAuthSnapshotProvider)
 	return func(c fiber.Ctx) error {
-		settings, err := settingsService.Admin(c.Context())
-		if err != nil || !settings.ProxyAuth.Enabled {
-			return c.Next()
+		var (
+			proxyCfg    models.ProxyAuthSettings
+			trustedIPs  map[string]struct{}
+			trustedNets []*net.IPNet
+		)
+		if hasFastSnapshot {
+			proxyCfg, trustedIPs, trustedNets = snapshotProvider.ProxyAuthSnapshot()
+			if !proxyCfg.Enabled {
+				return c.Next()
+			}
+		} else {
+			settings, err := settingsService.Admin(c.Context())
+			if err != nil || !settings.ProxyAuth.Enabled {
+				return c.Next()
+			}
+			proxyCfg = settings.ProxyAuth
 		}
 
 		rawAddr := ""
@@ -46,15 +64,34 @@ func ProxyAuth(
 			clientIP = host
 		}
 		isTrusted := false
-		for _, ipStr := range settings.ProxyAuth.TrustedProxies {
-			if ipStr == clientIP {
+		if hasFastSnapshot {
+			if _, ok := trustedIPs[clientIP]; ok {
 				isTrusted = true
-				break
+			} else if len(trustedNets) > 0 {
+				if ip := net.ParseIP(clientIP); ip != nil {
+					for _, ipNet := range trustedNets {
+						if ipNet.Contains(ip) {
+							isTrusted = true
+							break
+						}
+					}
+				}
 			}
-			if _, ipNet, err := net.ParseCIDR(ipStr); err == nil {
-				if ip := net.ParseIP(clientIP); ip != nil && ipNet.Contains(ip) {
+		} else {
+			var parsedIP net.IP
+			for _, ipStr := range proxyCfg.TrustedProxies {
+				if ipStr == clientIP {
 					isTrusted = true
 					break
+				}
+				if _, ipNet, err := net.ParseCIDR(ipStr); err == nil {
+					if parsedIP == nil {
+						parsedIP = net.ParseIP(clientIP)
+					}
+					if parsedIP != nil && ipNet.Contains(parsedIP) {
+						isTrusted = true
+						break
+					}
 				}
 			}
 		}
@@ -65,7 +102,7 @@ func ProxyAuth(
 		}
 
 		var identityValue string
-		for _, headerName := range settings.ProxyAuth.HeaderNames {
+		for _, headerName := range proxyCfg.HeaderNames {
 			val := strings.TrimSpace(c.Get(headerName))
 			if val != "" {
 				identityValue = val
@@ -89,7 +126,7 @@ func ProxyAuth(
 		}
 
 		if user == nil {
-			if !settings.ProxyAuth.AutoCreate {
+			if !proxyCfg.AutoCreate {
 				log.Warn().Str("email", emailVal).Msg("ProxyAuth: User not found and auto_create is disabled")
 				return c.Status(fiber.StatusUnauthorized).JSON(response.CommonResponse{
 					Status:  false,

@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"strings"
 
 	"novelhub/internal/gen/sqlc"
 	"novelhub/internal/models"
@@ -116,29 +117,38 @@ func (r *bookDBRepository) GetChaptersByIDs(ctx context.Context, ids []string) (
 	}
 
 	if len(missingIDs) > 0 {
-		rows, err := queryInChunks(missingIDs, func(chunk []string) ([]sqlc.Chapter, error) {
-			return r.queries.GetChaptersByIDs(ctx, chunk)
+		sfKey := "chapters:ids:" + strings.Join(missingIDs, ",")
+		v, err, _ := r.sfg.Do(sfKey, func() (any, error) {
+			rows, err := queryInChunks(missingIDs, func(chunk []string) ([]sqlc.Chapter, error) {
+				return r.queries.GetChaptersByIDs(ctx, chunk)
+			})
+			if err != nil {
+				return nil, err
+			}
+			missingMap := make(map[string]*models.ChapterEntity, len(rows))
+			for _, row := range rows {
+				chapter := (&models.ChapterEntity{}).FromSqlc(row)
+				missingMap[chapter.ID] = chapter
+			}
+
+			if r.c != nil && !r.inTx {
+				missingToCache := make(map[string]any, len(missingMap))
+				for i, missingID := range missingIDs {
+					if chapter, ok := missingMap[missingID]; ok {
+						missingToCache[missingKeys[i]] = chapter
+					}
+				}
+				if len(missingToCache) > 0 {
+					_ = r.c.MSet(ctx, missingToCache, constants.NormalCacheDuration)
+				}
+			}
+			return missingMap, nil
 		})
 		if err != nil {
 			return nil, err
 		}
-		missingMap := make(map[string]*models.ChapterEntity, len(rows))
-		for _, row := range rows {
-			chapter := (&models.ChapterEntity{}).FromSqlc(row)
-			chaptersByID[chapter.ID] = chapter
-			missingMap[chapter.ID] = chapter
-		}
-
-		if r.c != nil && !r.inTx {
-			missingToCache := make(map[string]any, len(missingMap))
-			for i, missingID := range missingIDs {
-				if chapter, ok := missingMap[missingID]; ok {
-					missingToCache[missingKeys[i]] = chapter
-				}
-			}
-			if len(missingToCache) > 0 {
-				_ = r.c.MSet(ctx, missingToCache, constants.NormalCacheDuration)
-			}
+		for id, chapter := range v.(map[string]*models.ChapterEntity) {
+			chaptersByID[id] = chapter
 		}
 	}
 
@@ -157,13 +167,13 @@ func (r *bookDBRepository) DeleteChapter(ctx context.Context, id string) error {
 		return err
 	}
 	if r.c != nil {
-		_ = r.c.Del(ctx, cache.BuildKey("chapter", "id", id))
 		if preErr == nil {
-			_ = r.c.Del(ctx, cache.BuildKey("chapter", "book", chapter.BookID))
+			_ = r.c.Del(ctx, cache.BuildKey("chapter", "id", id), cache.BuildKey("chapter", "book", chapter.BookID))
+			_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyFTSBookSearchPattern)
 		} else {
-			_ = r.c.DelByPattern(context.Background(), constants.CacheKeyChapterByBookPattern)
+			_ = r.c.Del(ctx, cache.BuildKey("chapter", "id", id))
+			_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyChapterByBookPattern, constants.CacheKeyFTSBookSearchPattern)
 		}
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyFTSBookSearchPattern)
 	}
 	return nil
 }
@@ -174,8 +184,7 @@ func (r *bookDBRepository) DeleteChaptersByBook(ctx context.Context, bookID stri
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("chapter", "book", bookID))
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyChapterByBookPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyFTSBookSearchPattern)
+		_ = cache.DelPatterns(context.Background(), r.c, constants.CacheKeyChapterByBookPattern, constants.CacheKeyFTSBookSearchPattern)
 	}
 	return nil
 }

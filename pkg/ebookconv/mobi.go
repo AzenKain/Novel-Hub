@@ -17,14 +17,6 @@ const (
 	mobiHeaderLen     = 232
 )
 
-func writeMOBI(book *ebookparse.BookData, images []Image) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := writeMOBIToWriter(book, images, &buf); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
 func writeMOBIToWriter(book *ebookparse.BookData, images []Image, w io.Writer) error {
 	html := mobiHTML(book, images)
 	compressed := palmDOCCompress(html)
@@ -299,85 +291,6 @@ func renderMobiNodes(nodes []*nethtml.Node, b *strings.Builder) {
 		}
 		_ = nethtml.Render(b, n)
 	}
-}
-
-func rebaseImagesToKindle(content string, chapterPath string, images []Image, resolver imageResolver) string {
-	nodes := fragmentNodes(content)
-	if len(nodes) == 0 {
-		return ""
-	}
-	var rewrite func(n *nethtml.Node)
-	rewrite = func(n *nethtml.Node) {
-		if n.Type == nethtml.ElementNode {
-			switch strings.ToLower(n.Data) {
-			case "img":
-				for i, a := range n.Attr {
-					if a.Key == "src" {
-						if idx, ok := resolver.resolve(chapterPath, a.Val); ok {
-							// Standard MOBI6 recindex attribute; stripped of stale src so parsers rewrite cleanly without duplicates.
-							n.Attr[i] = nethtml.Attribute{Key: "recindex", Val: fmt.Sprintf("%05d", idx+1)}
-						}
-					}
-				}
-			case "image":
-				for i, a := range n.Attr {
-					if (a.Namespace == "xlink" && a.Key == "href") || a.Key == "xlink:href" {
-						if idx, ok := resolver.resolve(chapterPath, a.Val); ok {
-							n.Attr[i].Val = fmt.Sprintf("images/kindle-%04X.%s", idx+1, mobiImageExt(images[idx]))
-						}
-					}
-				}
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			rewrite(c)
-		}
-	}
-	for _, n := range nodes {
-		rewrite(n)
-	}
-	var b strings.Builder
-	for _, n := range nodes {
-		switch strings.ToLower(n.Data) {
-		case "html", "head", "body", "title", "meta", "link", "script", "style":
-			continue
-		}
-		_ = nethtml.Render(&b, n)
-	}
-	return b.String()
-}
-
-func demoteMobiHeadings(content string) string {
-	nodes := fragmentNodes(content)
-	if len(nodes) == 0 {
-		return ""
-	}
-	var rewrite func(n *nethtml.Node)
-	rewrite = func(n *nethtml.Node) {
-		if n.Type == nethtml.ElementNode {
-			switch strings.ToLower(n.Data) {
-			case "h1", "h2", "h3", "h4", "h5", "h6":
-				n.Data = "p"
-				n.DataAtom = 0
-				n.Attr = nil
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			rewrite(c)
-		}
-	}
-	for _, n := range nodes {
-		rewrite(n)
-	}
-	var b strings.Builder
-	for _, n := range nodes {
-		switch strings.ToLower(n.Data) {
-		case "html", "head", "body", "title", "meta", "link", "script", "style":
-			continue
-		}
-		_ = nethtml.Render(&b, n)
-	}
-	return b.String()
 }
 
 func mobiImageExt(img Image) string {

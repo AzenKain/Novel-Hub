@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"flag"
@@ -254,8 +253,4 @@ func (m *mockAuthService) ValidateCredentials(_ context.Context, dto *request.Si
 		return &response.JWTClaims{UId: "user-1", Roles: []constants.RoleType{constants.RoleTypeUser}}, nil
 	}
 	return nil, fmt.Errorf("invalid credentials")
-}
-
-func checkUnused() {
-	_ = bytes.Buffer{}
 }

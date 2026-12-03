@@ -2090,11 +2090,6 @@ func (sp *docxStoryParser) readTableRow(tableDepth int) TableRow {
 	return row
 }
 
-func (sp *docxStoryParser) readTableCell(tableDepth int) TableCell {
-	cell, _ := sp.readTableCellWithMerge(tableDepth)
-	return cell
-}
-
 func (sp *docxStoryParser) readTableCellWithMerge(tableDepth int) (TableCell, bool) {
 	cell := TableCell{ColSpan: 1}
 	hMergeCont := false
@@ -2288,10 +2283,10 @@ type mathPropsState struct {
 }
 
 func readMathText(dec *xml.Decoder, endLocal string) string {
-	return readMathNode(dec, endLocal, nil, 0)
+	return readMathNode(dec, endLocal, 0)
 }
 
-func readMathNode(dec *xml.Decoder, endLocal string, attrs []xml.Attr, nest int) string {
+func readMathNode(dec *xml.Decoder, endLocal string, nest int) string {
 	if nest > 32 {
 		skipElement(dec)
 		return ""
@@ -2327,20 +2322,20 @@ func readMathNode(dec *xml.Decoder, endLocal string, attrs []xml.Attr, nest int)
 				readMathProps(dec, ln, &mp)
 			case "f", "sSup", "sSub", "sSubSup", "rad", "d", "nary",
 				"m", "eqArr", "bar", "acc", "box", "borderBox", "func", "limLow", "limUpp", "groupChr", "phant", "sPre":
-				b.WriteString(readMathNode(dec, ln, t.Attr, nest+1))
+				b.WriteString(readMathNode(dec, ln, nest+1))
 			case "mr":
 				rowCells := readMathRow(dec, nest+1)
 				rows = append(rows, rowCells)
 			case "num":
-				numStr = readMathNode(dec, "num", t.Attr, nest+1)
+				numStr = readMathNode(dec, "num", nest+1)
 			case "den":
-				denStr = readMathNode(dec, "den", t.Attr, nest+1)
+				denStr = readMathNode(dec, "den", nest+1)
 			case "fName":
-				fNameStr = readMathNode(dec, "fName", t.Attr, nest+1)
+				fNameStr = readMathNode(dec, "fName", nest+1)
 			case "lim":
-				limStr = readMathNode(dec, "lim", t.Attr, nest+1)
+				limStr = readMathNode(dec, "lim", nest+1)
 			case "e":
-				child := readMathNode(dec, "e", t.Attr, nest+1)
+				child := readMathNode(dec, "e", nest+1)
 				switch endLocal {
 				case "sSup", "sSub", "sSubSup", "rad", "nary", "bar", "acc", "box", "borderBox", "limLow", "limUpp", "groupChr", "phant", "sPre", "func":
 					baseStr += child
@@ -2352,11 +2347,11 @@ func readMathNode(dec *xml.Decoder, endLocal string, attrs []xml.Attr, nest int)
 					b.WriteString(child)
 				}
 			case "sup":
-				supStr = readMathNode(dec, "sup", t.Attr, nest+1)
+				supStr = readMathNode(dec, "sup", nest+1)
 			case "sub":
-				subStr = readMathNode(dec, "sub", t.Attr, nest+1)
+				subStr = readMathNode(dec, "sub", nest+1)
 			case "deg":
-				degStr = readMathNode(dec, "deg", t.Attr, nest+1)
+				degStr = readMathNode(dec, "deg", nest+1)
 			}
 		case xml.CharData:
 			if inMT {
@@ -2508,7 +2503,7 @@ func readMathRow(dec *xml.Decoder, nest int) []string {
 		switch t := tok.(type) {
 		case xml.StartElement:
 			if t.Name.Local == "e" {
-				cells = append(cells, readMathNode(dec, "e", t.Attr, nest+1))
+				cells = append(cells, readMathNode(dec, "e", nest+1))
 			} else {
 				skipElement(dec)
 			}
@@ -2521,7 +2516,7 @@ func readMathRow(dec *xml.Decoder, nest int) []string {
 	return cells
 }
 
-func readMathProps(dec *xml.Decoder, endLocal string, mp *mathPropsState) {
+func readMathProps(dec *xml.Decoder, _ string, mp *mathPropsState) {
 	depth := 1
 	for depth > 0 {
 		tok, err := dec.Token()

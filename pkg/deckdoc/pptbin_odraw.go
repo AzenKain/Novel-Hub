@@ -99,10 +99,6 @@ func readPPTHeader(data []byte, off int) (pptRecHeader, bool) {
 	}, true
 }
 
-func isPPTContainer(h pptRecHeader) bool {
-	return h.recVer == 0x0F
-}
-
 func iterPPTRecords(data []byte, fn func(h pptRecHeader) bool) {
 	off := 0
 	for off+8 <= len(data) {

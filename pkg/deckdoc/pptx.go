@@ -43,10 +43,6 @@ func parsePPTXBytesWithOpts(data []byte, skipAssets bool) (*Deck, error) {
 	return parsePPTXZipWithOpts(zr, skipAssets)
 }
 
-func parsePPTXZip(zr *zip.Reader) (*Deck, error) {
-	return parsePPTXZipWithOpts(zr, false)
-}
-
 func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 	files := readZipFileMap(zr)
 	deck := NewDeck(FormatPPTX)
@@ -346,7 +342,7 @@ func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 	if workers <= 1 {
 		for jIdx, job := range jobs {
 			var localAssets []string
-			sl := parsePPTXSlideXML(job.idx, job.raw, job.slidePath, job.theme, job.clrMap, job.master, job.layout, job.rels, files, tableStyles, slidePathToNum, nil, &localAssets)
+			sl := parsePPTXSlideXML(job.idx, job.raw, job.theme, job.clrMap, job.master, job.layout, job.rels, files, tableStyles, slidePathToNum, nil, &localAssets)
 			if len(job.notesRaw) > 0 {
 				sl.Notes, sl.NotesParagraphs = parsePPTXNotesXML(job.notesRaw, job.theme, job.clrMap, job.notesRels)
 			}
@@ -367,7 +363,7 @@ func parsePPTXZipWithOpts(zr *zip.Reader, skipAssets bool) (*Deck, error) {
 				for jIdx := range jobCh {
 					job := jobs[jIdx]
 					var localAssets []string
-					sl := parsePPTXSlideXML(job.idx, job.raw, job.slidePath, job.theme, job.clrMap, job.master, job.layout, job.rels, files, tableStyles, slidePathToNum, nil, &localAssets)
+					sl := parsePPTXSlideXML(job.idx, job.raw, job.theme, job.clrMap, job.master, job.layout, job.rels, files, tableStyles, slidePathToNum, nil, &localAssets)
 					if len(job.notesRaw) > 0 {
 						sl.Notes, sl.NotesParagraphs = parsePPTXNotesXML(job.notesRaw, job.theme, job.clrMap, job.notesRels)
 					}
@@ -660,7 +656,7 @@ func parsePPTXLayoutXML(raw []byte, layoutPath, masterPath string, theme Theme, 
 	return l
 }
 
-func parsePPTXSlideXML(idx int, raw []byte, slidePath string, theme Theme, clrMap map[string]string, master *pptxMaster, layout *pptxLayout, rels map[string]pptxRel, files map[string]*zip.File, tableStyles map[string]*pptxTableStyleDef, slidePathToNum map[string]int, docAssets map[string]struct{}, assetOrder *[]string) Slide {
+func parsePPTXSlideXML(idx int, raw []byte, theme Theme, clrMap map[string]string, master *pptxMaster, layout *pptxLayout, rels map[string]pptxRel, files map[string]*zip.File, tableStyles map[string]*pptxTableStyleDef, slidePathToNum map[string]int, docAssets map[string]struct{}, assetOrder *[]string) Slide {
 	sl := Slide{
 		Index:  idx,
 		Number: idx + 1,

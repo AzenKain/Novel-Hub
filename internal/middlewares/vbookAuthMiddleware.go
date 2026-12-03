@@ -15,6 +15,7 @@ import (
 )
 
 func VBookAuth(authService services.AuthService, settingsService services.SettingsService, userRepo repositories.UserRepository) fiber.Handler {
+	jwtHandler := lazyJwtHandler(userRepo, true)
 	return func(c fiber.Ctx) error {
 		authHeader := c.Get("Authorization")
 		tokenQuery := strings.TrimSpace(c.Query("token"))
@@ -44,7 +45,7 @@ func VBookAuth(authService services.AuthService, settingsService services.Settin
 			if authHeader == "" && tokenQuery != "" {
 				c.Request().Header.Set("Authorization", "Bearer "+tokenQuery)
 			}
-			return OptionalJwtAccess(userRepo)(c)
+			return jwtHandler(c)
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

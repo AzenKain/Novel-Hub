@@ -564,7 +564,7 @@ func (r *userRepository) GetTokenVersion(ctx context.Context, id string) (int32,
 		}
 		version := int32(raw)
 		if r.c != nil && !r.inTx {
-			_ = r.c.Set(ctx, key, version, constants.NormalCacheDuration)
+			_ = r.c.SetObject(ctx, key, version, constants.NormalCacheDuration)
 		}
 		return version, nil
 	})

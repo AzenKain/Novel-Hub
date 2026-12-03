@@ -2,8 +2,10 @@ package services
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog/log"
 
@@ -19,25 +21,42 @@ func (s *bookService) PotentialDuplicateBooks(ctx context.Context) ([]*response.
 	}
 
 	normTitles := make([]string, len(rows))
+	normAuthors := make([]string, len(rows))
+	titleBigrams := make([][]uint16, len(rows))
 	for i, r := range rows {
-		normTitles[i] = normalizeTitle(r.Title)
+		nt := normalizeTitle(r.Title)
+		normTitles[i] = nt
+		normAuthors[i] = normalizeTitle(r.AuthorName)
+		titleBigrams[i] = sortedByteBigrams(nt)
 	}
 
+	var aMatchBuf, bMatchBuf []bool
 	out := make([]*response.PotentialDuplicateResponse, 0)
 	for i := 0; i < len(rows); i++ {
 		titleA := normTitles[i]
 		if titleA == "" {
 			continue
 		}
+		rawAuthorA := rows[i].AuthorName
+		normAuthorA := normAuthors[i]
+		bgA := titleBigrams[i]
 		for j := i + 1; j < len(rows); j++ {
 			titleB := normTitles[j]
 			if titleB == "" {
 				continue
 			}
-			if !titleMatches(titleA, titleB) {
+			shorter, longer := len(titleA), len(titleB)
+			if shorter > longer {
+				shorter, longer = longer, shorter
+			}
+			if shorter*2 < longer {
 				continue
 			}
-			if !sameAuthor(rows[i].AuthorName, rows[j].AuthorName) {
+			if !sameAuthorNormalized(rawAuthorA, rows[j].AuthorName, normAuthorA, normAuthors[j], &aMatchBuf, &bMatchBuf) {
+				continue
+			}
+			sim := similarityMaxFast(titleA, titleB, bgA, titleBigrams[j], &aMatchBuf, &bMatchBuf)
+			if sim < 0.85 {
 				continue
 			}
 			out = append(out, &response.PotentialDuplicateResponse{
@@ -45,8 +64,8 @@ func (s *bookService) PotentialDuplicateBooks(ctx context.Context) ([]*response.
 				SourceTitle: rows[i].Title,
 				TargetID:    rows[j].ID,
 				TargetTitle: rows[j].Title,
-				AuthorName:  rows[i].AuthorName,
-				Similarity:  similarityMax(titleA, titleB),
+				AuthorName:  rawAuthorA,
+				Similarity:  sim,
 			})
 		}
 	}
@@ -93,13 +112,111 @@ func (s *bookService) MergeBooks(ctx context.Context, sourceID string, targetID 
 }
 
 func normalizeTitle(s string) string {
+	if s == "" {
+		return ""
+	}
+	isASCII := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			isASCII = false
+			break
+		}
+	}
 	var b strings.Builder
+	b.Grow(len(s))
+	needSpace := false
+	if isASCII {
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			switch {
+			case c >= 'A' && c <= 'Z':
+				if needSpace {
+					b.WriteByte(' ')
+					needSpace = false
+				}
+				b.WriteByte(c + ('a' - 'A'))
+			case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
+				if needSpace {
+					b.WriteByte(' ')
+					needSpace = false
+				}
+				b.WriteByte(c)
+			case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f':
+				if b.Len() > 0 {
+					needSpace = true
+				}
+			}
+		}
+		return b.String()
+	}
 	for _, r := range strings.ToLower(s) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsSpace(r) {
+		if unicode.IsSpace(r) {
+			if b.Len() > 0 {
+				needSpace = true
+			}
+			continue
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if needSpace {
+				b.WriteByte(' ')
+				needSpace = false
+			}
 			b.WriteRune(r)
 		}
 	}
-	return strings.Join(strings.Fields(b.String()), " ")
+	return b.String()
+}
+
+func sortedByteBigrams(s string) []uint16 {
+	if len(s) < 2 {
+		return nil
+	}
+	out := make([]uint16, len(s)-1)
+	for i := 0; i < len(s)-1; i++ {
+		out[i] = uint16(s[i])<<8 | uint16(s[i+1])
+	}
+	slices.Sort(out)
+	return out
+}
+
+func bigramDiceSorted(a, b string, bgA, bgB []uint16) float64 {
+	if a == b {
+		return 1
+	}
+	if len(bgA) == 0 || len(bgB) == 0 {
+		return 0
+	}
+	matches := 0
+	for i, j := 0, 0; i < len(bgA) && j < len(bgB); {
+		if bgA[i] == bgB[j] {
+			matches++
+			i++
+			j++
+		} else if bgA[i] < bgB[j] {
+			i++
+		} else {
+			j++
+		}
+	}
+	return 2 * float64(matches) / float64(len(bgA)+len(bgB))
+}
+
+func similarityMaxFast(a, b string, bgA, bgB []uint16, aBuf, bBuf *[]bool) float64 {
+	d := bigramDiceSorted(a, b, bgA, bgB)
+	if j := jaroWinklerScratch(a, b, aBuf, bBuf); j > d {
+		return j
+	}
+	return d
+}
+
+func sameAuthorNormalized(rawA, rawB, normA, normB string, aBuf, bBuf *[]bool) bool {
+	if rawA == "" && rawB == "" {
+		return true
+	}
+	if normA == normB {
+		return true
+	}
+	return jaroWinklerScratch(normA, normB, aBuf, bBuf) >= 0.9
 }
 
 func titleMatches(normA, normB string) bool {
@@ -156,6 +273,21 @@ func bigramDice(a, b string) float64 {
 }
 
 func jaroWinkler(a, b string) float64 {
+	var aMatches, bMatches []bool
+	return jaroWinklerScratch(a, b, &aMatches, &bMatches)
+}
+
+func ensureBoolSlice(buf *[]bool, n int) []bool {
+	if cap(*buf) < n {
+		*buf = make([]bool, n)
+	} else {
+		*buf = (*buf)[:n]
+		clear(*buf)
+	}
+	return *buf
+}
+
+func jaroWinklerScratch(a, b string, aBuf, bBuf *[]bool) float64 {
 	if a == b {
 		return 1
 	}
@@ -169,8 +301,8 @@ func jaroWinkler(a, b string) float64 {
 	if matchDist < 0 {
 		matchDist = 0
 	}
-	aMatches := make([]bool, len(a))
-	bMatches := make([]bool, len(b))
+	aMatches := ensureBoolSlice(aBuf, len(a))
+	bMatches := ensureBoolSlice(bBuf, len(b))
 	matches := 0
 	for i := 0; i < len(a); i++ {
 		lo := i - matchDist

@@ -221,9 +221,7 @@ func (r *libraryRepository) UpdateLibrary(ctx context.Context, library *models.L
 	library.UpdatedAt = res.UpdatedAt.Time
 
 	if r.c != nil {
-		_ = r.c.Del(ctx, cache.BuildKey("library", "id", library.ID))
-		_ = r.c.Del(ctx, constants.CacheKeyLibraryList)
-		_ = r.c.Del(ctx, constants.CacheKeyLibraryStats)
+		_ = r.c.Del(ctx, cache.BuildKey("library", "id", library.ID), constants.CacheKeyLibraryList, constants.CacheKeyLibraryStats)
 	}
 	return nil
 }
@@ -231,19 +229,21 @@ func (r *libraryRepository) UpdateLibrary(ctx context.Context, library *models.L
 func (r *libraryRepository) DeleteLibrary(ctx context.Context, id string) error {
 	err := r.queries.DeleteLibrary(ctx, id)
 	if err == nil && r.c != nil {
-		_ = r.c.Del(ctx, cache.BuildKey("library", "id", id))
-		_ = r.c.Del(ctx, constants.CacheKeyLibraryList)
-		_ = r.c.Del(ctx, constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookAllPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookIDsPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaBookSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyChapterPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFilePattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyFTSPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookTrackerMapPattern)
+		_ = r.c.Del(ctx, cache.BuildKey("library", "id", id), constants.CacheKeyLibraryList, constants.CacheKeyLibraryStats)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyBookAllPattern,
+			constants.CacheKeyBookIDsPattern,
+			constants.CacheKeyKomgaSeriesPattern,
+			constants.CacheKeyKomgaBookSeriesPattern,
+			constants.CacheKeyChapterPattern,
+			constants.CacheKeyBookFilePattern,
+			constants.CacheKeyMetadataPattern,
+			constants.CacheKeyMetadataCountPattern,
+			constants.CacheKeyFTSPattern,
+			constants.CacheKeyBookTrackerMapPattern,
+		)
 	}
 	return err
 }

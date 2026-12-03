@@ -902,9 +902,13 @@ func (r *featureRepository) UpsertBookReview(ctx context.Context, userID string,
 			cache.BuildKey("rating", "summary", bookID),
 			cache.BuildKey("social", "stats", bookID),
 		)
-		_ = r.c.DelByPattern(context.Background(), cache.BuildKey("review", "book", bookID)+"*")
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyAllReviewsPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			cache.BuildKey("review", "book", bookID)+"*",
+			constants.CacheKeyAllReviewsPattern,
+			constants.CacheKeyBookSearchPattern,
+		)
 	}
 	if err := r.refreshBookRatingStats(ctx, bookID); err != nil {
 		return nil, err
@@ -923,9 +927,13 @@ func (r *featureRepository) DeleteBookReview(ctx context.Context, userID string,
 			cache.BuildKey("rating", "summary", bookID),
 			cache.BuildKey("social", "stats", bookID),
 		)
-		_ = r.c.DelByPattern(context.Background(), cache.BuildKey("review", "book", bookID)+"*")
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyAllReviewsPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			cache.BuildKey("review", "book", bookID)+"*",
+			constants.CacheKeyAllReviewsPattern,
+			constants.CacheKeyBookSearchPattern,
+		)
 	}
 	if err := r.refreshBookRatingStats(ctx, bookID); err != nil {
 		return err
@@ -1061,9 +1069,13 @@ func (r *featureRepository) refreshBookRatingStats(ctx context.Context, bookID s
 			cache.BuildKey("social", "stats", bookID),
 			cache.BuildKey("book", bookID),
 		)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyBookSearchPattern,
+			constants.CacheKeyMetadataCountPattern,
+			constants.CacheKeyMetadataPattern,
+		)
 	}
 	return nil
 }
@@ -1114,8 +1126,12 @@ func (r *featureRepository) ListBookReviews(ctx context.Context, bookID string, 
 
 		if r.c != nil && !r.inTx {
 			_ = r.c.Set(ctx, key, keysRows, constants.ListCacheDuration)
-			for _, entity := range result {
-				_ = r.c.Set(ctx, cache.BuildKey("review", "user", entity.UserID, "book", entity.BookID), entity, constants.NormalCacheDuration)
+			if len(result) > 0 {
+				toCache := make(map[string]any, len(result))
+				for _, entity := range result {
+					toCache[cache.BuildKey("review", "user", entity.UserID, "book", entity.BookID)] = entity
+				}
+				_ = r.c.MSet(ctx, toCache, constants.NormalCacheDuration)
 			}
 		}
 		return result, nil

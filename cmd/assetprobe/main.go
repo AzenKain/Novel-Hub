@@ -19,7 +19,7 @@ import (
 
 var imgRe = regexp.MustCompile(`<img\b[^>]*>`)
 
-func dump(name, path string, p ebookparse.Parser) {
+func dump(path string, p ebookparse.Parser) {
 	spine, err := p.ParseSpine(path)
 	if err != nil {
 		fmt.Println("ParseSpine error:", err)
@@ -90,20 +90,20 @@ func main() {
 		fmt.Printf("\n########## %s ##########\n", name)
 		switch {
 		case strings.HasSuffix(path, ".mobi"):
-			dump(name, path, mobi.NewParser())
+			dump(path, mobi.NewParser())
 		case strings.HasSuffix(path, ".rtf"):
-			dump(name, path, rtf.NewParser())
+			dump(path, rtf.NewParser())
 		case strings.HasSuffix(path, ".odt"):
-			dump(name, path, &odt.Parser{})
+			dump(path, &odt.Parser{})
 		case strings.HasSuffix(path, ".docx"):
-			dump(name, path, docx.NewParser())
+			dump(path, docx.NewParser())
 		case strings.HasSuffix(path, ".doc"):
-			dump(name, path, &docparser.Parser{})
+			dump(path, &docparser.Parser{})
 		case strings.HasSuffix(path, ".ppt") || strings.HasSuffix(path, ".pptx"):
-			dump(name, path, presentation.NewParser())
+			dump(path, presentation.NewParser())
 			pptCheck(path)
 		case strings.HasSuffix(path, ".cbz") || strings.HasSuffix(path, ".cb7") || strings.HasSuffix(path, ".cbt"):
-			dump(name, path, comic.NewParser("cbz"))
+			dump(path, comic.NewParser("cbz"))
 		default:
 			fmt.Println("unknown format")
 		}

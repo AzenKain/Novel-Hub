@@ -111,19 +111,14 @@ func (s *koboService) GetSyncList(ctx context.Context, dto request.KoboSyncDto, 
 
 	token := kobo.ParseSyncToken(dto.SyncToken)
 
-	syncedCount, err := s.koboRepo.CountSyncedBooks(ctx, dto.UserID)
-	if err != nil {
-		return nil, err
-	}
-	if syncedCount == 0 {
-		token.BooksLastModified = time.Time{}
-		token.BooksLastCreated = time.Time{}
-		token.ReadingStateLastModified = time.Time{}
-	}
-
 	synced, err := s.koboRepo.SyncedBookIDs(ctx, dto.UserID)
 	if err != nil {
 		return nil, err
+	}
+	if len(synced) == 0 {
+		token.BooksLastModified = time.Time{}
+		token.BooksLastCreated = time.Time{}
+		token.ReadingStateLastModified = time.Time{}
 	}
 	syncedSet := make(map[string]struct{}, len(synced))
 	for _, id := range synced {
@@ -490,9 +485,13 @@ func (s *koboService) bookInfo(ctx context.Context, book *models.BookEntity, end
 		return info, nil
 	}
 
-	files, err := s.bookRepo.GetFilesByBookId(ctx, book.ID)
-	if err != nil {
-		return info, nil
+	files := book.Files
+	if files == nil {
+		var ferr error
+		files, ferr = s.bookRepo.GetFilesByBookId(ctx, book.ID)
+		if ferr != nil {
+			return info, nil
+		}
 	}
 	for _, file := range files {
 		formats, ok := kobo.KoboFormats[strings.ToUpper(file.Format)]

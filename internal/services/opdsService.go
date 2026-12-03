@@ -191,9 +191,35 @@ func (s *opdsService) filterVisible(ctx context.Context, books []*models.BookEnt
 	if !allowed {
 		return []*models.BookEntity{}
 	}
+	c := resolveClaims(claims)
 	visible := make([]*models.BookEntity, 0, len(readable))
+	var hasLast bool
+	var lastLibID string
+	var lastAllowed bool
+	var byLib map[string]bool
+
 	for _, book := range readable {
-		if s.permissions.CanRoles(claims.RoleIDs, claims.Roles, constants.PermOPDSRead, map[string]any{"library_id": book.LibraryID}) {
+		libID := book.LibraryID
+		var ok bool
+		if hasLast && libID == lastLibID {
+			ok = lastAllowed
+		} else if byLib != nil {
+			var cached bool
+			if ok, cached = byLib[libID]; !cached {
+				ok = s.permissions.CanRoles(c.RoleIDs, c.Roles, constants.PermOPDSRead, map[string]any{"library_id": libID})
+				byLib[libID] = ok
+			}
+			lastLibID, lastAllowed = libID, ok
+		} else {
+			ok = s.permissions.CanRoles(c.RoleIDs, c.Roles, constants.PermOPDSRead, map[string]any{"library_id": libID})
+			if !hasLast {
+				hasLast, lastLibID, lastAllowed = true, libID, ok
+			} else {
+				byLib = map[string]bool{lastLibID: lastAllowed, libID: ok}
+				lastLibID, lastAllowed = libID, ok
+			}
+		}
+		if ok {
 			visible = append(visible, book)
 		}
 	}
@@ -206,21 +232,6 @@ func nextCursor(rows []*models.BookEntity, limit int64) string {
 	}
 	last := rows[len(rows)-1]
 	return convert.EncodeCursor(last.CreatedAt, last.ID)
-}
-
-func decodeBookCursor(cursor string) (*time.Time, string) {
-	if cursor == "" {
-		return nil, ""
-	}
-	parts := convert.DecodeCursor(cursor)
-	if len(parts) != 2 {
-		return nil, ""
-	}
-	t, err := time.Parse(time.RFC3339Nano, parts[0])
-	if err != nil {
-		return nil, ""
-	}
-	return &t, parts[1]
 }
 
 func (s *opdsService) visibleBooks(ctx context.Context, limit int64, claims *response.JWTClaims) ([]*models.BookEntity, error) {

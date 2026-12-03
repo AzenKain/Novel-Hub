@@ -257,3 +257,29 @@ func TestValidateAndRepairEPUB(t *testing.T) {
 		t.Fatal("repaired epub mimetype is compressed")
 	}
 }
+
+func TestEscapeBareAmpersandsEdgeCases(t *testing.T) {
+	tests := []struct {
+		in        string
+		want      string
+		wantCount int
+	}{
+		{"<p>Plain text without entities</p>", "<p>Plain text without entities</p>", 0},
+		{"<p>A &amp; B &lt; C &#160; &#x1F;</p>", "<p>A &amp; B &lt; C &#160; &#x1F;</p>", 0},
+		{"<p>Tom & Jerry && Co</p>", "<p>Tom &amp; Jerry &amp;&amp; Co</p>", 3},
+	}
+	for _, tc := range tests {
+		got, n := escapeBareAmpersands(tc.in)
+		if got != tc.want || n != tc.wantCount {
+			t.Errorf("escapeBareAmpersands(%q) = (%q, %d), want (%q, %d)", tc.in, got, n, tc.want, tc.wantCount)
+		}
+	}
+}
+
+func BenchmarkEscapeBareAmpersandsClean(b *testing.B) {
+	sample := strings.Repeat(`<p>Chapter paragraph without raw ampersands, only valid &amp; entities.</p>`, 40)
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = escapeBareAmpersands(sample)
+	}
+}

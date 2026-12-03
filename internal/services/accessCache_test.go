@@ -1,6 +1,10 @@
 package services
 
-import "testing"
+import (
+	"testing"
+
+	"novelhub/pkg/constants"
+)
 
 func TestConditionsMatchFailsClosed(t *testing.T) {
 	tests := []struct {
@@ -26,5 +30,44 @@ func TestConditionsMatchFailsClosed(t *testing.T) {
 				t.Fatalf("conditionsMatch() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func BenchmarkPermissionCanRolesHotPath(b *testing.B) {
+	grant := cachedRolePermission{
+		PermissionKey: constants.PermBookRead,
+		Effect:        "allow",
+		HasConditions: true,
+		ValidLibCond:  true,
+		LibraryIDs:    []string{"lib-1", "lib-2"},
+	}
+	p := &permissionCache{
+		roles: map[string]*cachedRole{
+			"role-reader": {
+				ID:          "role-reader",
+				Name:        "USER",
+				Permissions: []cachedRolePermission{grant},
+				PermissionsByKey: map[string][]cachedRolePermission{
+					constants.PermBookRead: {grant},
+				},
+			},
+		},
+		nameToID: map[string]string{
+			"USER": "role-reader",
+		},
+	}
+	roleIDs := []string{"role-reader"}
+	roles := []constants.RoleType{constants.RoleTypeUser}
+	attrs := map[string]any{"library_id": "lib-1"}
+
+	b.ReportAllocs()
+	
+	for b.Loop() {
+		if !p.CanRoles(roleIDs, roles, constants.PermBookRead, attrs) {
+			b.Fatal("expected CanRoles to allow lib-1")
+		}
+		if p.IsAdmin(roleIDs, roles) {
+			b.Fatal("unexpected admin")
+		}
 	}
 }

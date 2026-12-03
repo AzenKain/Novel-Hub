@@ -40,15 +40,17 @@ type onlineEnrichResult struct {
 	OpenLibraryID string
 }
 
+var (
+	enrichParensRe = regexp.MustCompile(`\s*[\(\[\{].*?[\)\]\}]\s*`)
+	enrichVolRe    = regexp.MustCompile(`(?i)\s*(?:tập|vol(?:ume)?|quyển|chương|chuong)\b.*`)
+	enrichPunctRe  = regexp.MustCompile(`[^\p{L}\p{N}\s]+`)
+	enrichHTMLRe   = regexp.MustCompile(`<[^>]*>`)
+)
+
 func cleanEnrichQuery(title string) string {
-	reParens := regexp.MustCompile(`\s*[\(\[\{].*?[\)\]\}]\s*`)
-	cleaned := reParens.ReplaceAllString(title, "")
-
-	reVol := regexp.MustCompile(`(?i)\s*(?:tập|vol(?:ume)?|quyển|chương|chuong)\b.*`)
-	cleaned = reVol.ReplaceAllString(cleaned, "")
-
-	rePunct := regexp.MustCompile(`[^\p{L}\p{N}\s]+`)
-	cleaned = rePunct.ReplaceAllString(cleaned, "")
+	cleaned := enrichParensRe.ReplaceAllString(title, "")
+	cleaned = enrichVolRe.ReplaceAllString(cleaned, "")
+	cleaned = enrichPunctRe.ReplaceAllString(cleaned, "")
 
 	cleaned = strings.TrimSpace(cleaned)
 	if cleaned == "" {
@@ -140,8 +142,7 @@ func searchAniList(ctx context.Context, client *http.Client, query string) (*onl
 	}
 
 	desc := media.Description
-	reHTML := regexp.MustCompile(`<[^>]*>`)
-	desc = reHTML.ReplaceAllString(desc, "")
+	desc = enrichHTMLRe.ReplaceAllString(desc, "")
 	desc = strings.TrimSpace(desc)
 
 	var authors []string

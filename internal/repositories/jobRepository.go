@@ -206,9 +206,7 @@ func (r *jobRepository) CreateJob(ctx context.Context, id, jobType, status, payl
 		return nil, err
 	}
 	if r.c != nil {
-		_ = r.c.DelByPattern(ctx, constants.CacheKeyJobListPattern)
-		_ = r.c.DelByPattern(ctx, constants.CacheKeyJobCountPattern)
-		_ = r.c.DelByPattern(ctx, constants.CacheKeyJobUnfinishedPattern)
+		_ = cache.DelPatterns(ctx, r.c, constants.CacheKeyJobListPattern, constants.CacheKeyJobCountPattern, constants.CacheKeyJobUnfinishedPattern)
 	}
 	return (&models.JobEntity{}).FromSqlc(row), nil
 }
@@ -224,9 +222,7 @@ func (r *jobRepository) UpdateJobStatus(ctx context.Context, id, status, errorMs
 	}
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("job", "id", id))
-		_ = r.c.DelByPattern(ctx, constants.CacheKeyJobListPattern)
-		_ = r.c.DelByPattern(ctx, constants.CacheKeyJobCountPattern)
-		_ = r.c.DelByPattern(ctx, constants.CacheKeyJobUnfinishedPattern)
+		_ = cache.DelPatterns(ctx, r.c, constants.CacheKeyJobListPattern, constants.CacheKeyJobCountPattern, constants.CacheKeyJobUnfinishedPattern)
 	}
 	return (&models.JobEntity{}).FromSqlc(row), nil
 }

@@ -695,23 +695,6 @@ func errVal(code string) evalVal {
 	return evalVal{kind: evalErr, str: code}
 }
 
-func (v evalVal) asFloat() (float64, bool) {
-	v = v.scalar()
-	switch v.kind {
-	case evalNum:
-		return v.num, true
-	case evalBlank:
-		return 0, true
-	case evalStr:
-		if strings.TrimSpace(v.str) == "" {
-			return 0, true
-		}
-		n, err := strconv.ParseFloat(strings.TrimSpace(v.str), 64)
-		return n, err == nil && isFiniteFloat(n)
-	}
-	return 0, false
-}
-
 // asMathFloat converts an operand for Excel arithmetic/unary operators,
 // propagating evalErr and returning #VALUE! for non-numeric strings (including "").
 func (v evalVal) asMathFloat() (float64, string) {
@@ -1204,10 +1187,6 @@ type formulaParser struct {
 	depth    int
 	s        string
 	pos      int
-}
-
-func (ctx *formulaEvalCtx) evalExpr(expr string, sheetIdx, depth int) (evalVal, bool) {
-	return ctx.evalExprAt(expr, sheetIdx, 0, 0, depth)
 }
 
 func (ctx *formulaEvalCtx) evalExprAt(expr string, sheetIdx, row, col, depth int) (evalVal, bool) {
@@ -2273,42 +2252,6 @@ func parseRowTokenOnly(tok string) (int, bool) {
 		return 0, false
 	}
 	return n - 1, true
-}
-
-func sheetMaxRowIdx(wb *Workbook, sheetIdx int) int {
-	if wb == nil || sheetIdx < 0 || sheetIdx >= len(wb.Sheets) {
-		return 0
-	}
-	sh := &wb.Sheets[sheetIdx]
-	maxR := sh.MaxRow - 1
-	for _, r := range sh.Rows {
-		if r.Index > maxR {
-			maxR = r.Index
-		}
-	}
-	if maxR < 0 {
-		return 0
-	}
-	return maxR
-}
-
-func sheetMaxColIdx(wb *Workbook, sheetIdx int) int {
-	if wb == nil || sheetIdx < 0 || sheetIdx >= len(wb.Sheets) {
-		return 0
-	}
-	sh := &wb.Sheets[sheetIdx]
-	maxC := sh.MaxCol - 1
-	for _, r := range sh.Rows {
-		for _, c := range r.Cells {
-			if c.Col > maxC {
-				maxC = c.Col
-			}
-		}
-	}
-	if maxC < 0 {
-		return 0
-	}
-	return maxC
 }
 
 func (p *formulaParser) trySkipOptionalSheetPrefix(defaultSheet int) int {

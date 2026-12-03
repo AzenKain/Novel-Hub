@@ -237,11 +237,23 @@ var (
 	repairTitleTagRe    = regexp.MustCompile(`(?is)<title\b[^>]*>(.*?)</title>`)
 	repairNavPointRe    = regexp.MustCompile(`(?is)<navPoint\b[^>]*>(.*?)</navPoint>`)
 	repairTextTagRe     = regexp.MustCompile(`(?is)<text\b[^>]*>(.*?)</text>`)
-	repairContentSrcRe  = regexp.MustCompile(`(?is)<content\b[^>]*\bsrc\s*=\s*["']([^"']+)["']`)
-	repairAnchorRe      = regexp.MustCompile(`(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a>`)
-	repairPackageTagRe  = regexp.MustCompile(`(?is)<package\b[^>]*>`)
-	repairDCIdentRe     = regexp.MustCompile(`(?is)<dc:identifier\b[^>]*>`)
-	repairDCModifiedRe  = regexp.MustCompile(`(?is)<meta\b[^>]*property\s*=\s*["']dcterms:modified["'][^>]*>`)
+	repairContentSrcRe         = regexp.MustCompile(`(?is)<content\b[^>]*\bsrc\s*=\s*["']([^"']+)["']`)
+	repairPackageTagRe         = regexp.MustCompile(`(?is)<package\b[^>]*>`)
+	repairDCIdentRe            = regexp.MustCompile(`(?is)<dc:identifier\b[^>]*>`)
+	repairDCModifiedRe         = regexp.MustCompile(`(?is)<meta\b[^>]*property\s*=\s*["']dcterms:modified["'][^>]*>`)
+	repairXHTMLNSRe            = regexp.MustCompile(`(?is)<html\b[^>]*xmlns\s*=\s*["']http://www\.w3\.org/1999/xhtml["']`)
+	repairDCLangTagRe          = regexp.MustCompile(`(?is)<dc:language\b[^>]*>`)
+	repairDCTitleTagRe         = regexp.MustCompile(`(?is)<dc:title\b[^>]*>`)
+	repairSpineStartRe         = regexp.MustCompile(`(?i)<spine\b[^>]*>`)
+	repairBodyCaptureRe        = regexp.MustCompile(`(?i)(<body[^>]*>)`)
+	repairVoidTagsRe           = regexp.MustCompile(`(?i)<(br|hr|img|link|meta)\b([^>]*?)>`)
+	repairHtmlAttrsRe          = regexp.MustCompile(`(?i)<html\b([^>]*?)>`)
+	repairXHTMLEntityRe        = regexp.MustCompile(`&(#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]+);`)
+	repairAnchorHrefTagRe      = regexp.MustCompile(`(?is)<a\b[^>]*[\s]href\s*=\s*["']([^"']*)["'][^>]*>`)
+	repairHrefAttrRe           = regexp.MustCompile(`(?is)\s+href\s*=\s*["'][^"']*["']`)
+	repairImgTagRe             = regexp.MustCompile(`(?is)<img\b[^>]*>`)
+	repairSrcAttrRe            = regexp.MustCompile(`(?is)\bsrc\s*=\s*["']([^"']*)["']`)
+	repairPackageVersionAttrRe = regexp.MustCompile(`(?is)\sversion\s*=\s*["'][^"']*["']`)
 )
 
 func parseAttrs(tag string) map[string]string {
@@ -720,23 +732,6 @@ func (ctx *BookContext) hasNavDocument() bool {
 	return false
 }
 
-func (ctx *BookContext) findNavDocumentItem() (*ManifestItem, bool) {
-	for _, item := range ctx.Manifest {
-		if hasPropertyToken(item.Attrs["properties"], "nav") {
-			copyItem := item
-			return &copyItem, true
-		}
-	}
-	for _, item := range ctx.Manifest {
-		lower := strings.ToLower(item.FullPath)
-		if strings.HasSuffix(lower, "nav.xhtml") || strings.HasSuffix(lower, "nav.html") {
-			copyItem := item
-			return &copyItem, true
-		}
-	}
-	return nil, false
-}
-
 func (ctx *BookContext) repairPageDir() string {
 	if len(ctx.Chapters) > 0 {
 		if dir := posixDir(ctx.Chapters[0].Path); dir != "" {
@@ -765,24 +760,6 @@ func parseNCX(ncxText, ncxDir string) []TocPoint {
 				Title:    title,
 				Src:      src,
 				FullPath: fullPath,
-			})
-		}
-	}
-	return points
-}
-
-func parseNavTOCPoints(navHTML, navDir string) []TocPoint {
-	tocBlock := extractPrimaryTOCNavHTML(navHTML)
-	var points []TocPoint
-	for _, m := range repairAnchorRe.FindAllStringSubmatch(tocBlock, -1) {
-		if len(m) >= 3 {
-			href := m[1]
-			title := cleanText(stripTags(m[2]))
-			cleanHref := strings.Split(href, "#")[0]
-			points = append(points, TocPoint{
-				Title:    title,
-				Src:      href,
-				FullPath: resolveZipHref(navDir, cleanHref),
 			})
 		}
 	}
@@ -986,7 +963,7 @@ func ValidateEPUB(epubPath string) (ValidationReport, error) {
 		if err := validateXMLWellFormed(text); err != nil {
 			addIssue("error", "XHTML_XML", item.FullPath, fmt.Sprintf("content document is not well-formed XML: %v", err))
 		}
-		if !regexp.MustCompile(`(?is)<html\b[^>]*xmlns\s*=\s*["']http://www\.w3\.org/1999/xhtml["']`).MatchString(text) {
+		if !repairXHTMLNSRe.MatchString(text) {
 			addIssue("warning", "XHTML_NAMESPACE", item.FullPath, "XHTML document should declare the XHTML namespace")
 		}
 
@@ -1153,7 +1130,7 @@ func RepairEPUB(srcPath, dstPath string, opts RepairOptions) (RepairResult, erro
 	opfChanged := false
 
 	if (selected.has("FIX_METADATA") || opts.FixMetadata) && opfContent != "" {
-		packageTag := regexp.MustCompile(`(?is)<package\b[^>]*>`).FindString(opfContent)
+		packageTag := repairPackageTagRe.FindString(opfContent)
 		if packageTag != "" {
 			attrs := parseAttrs(packageTag)
 			if strings.TrimSpace(attrs["unique-identifier"]) == "" {
@@ -1164,7 +1141,7 @@ func RepairEPUB(srcPath, dstPath string, opts RepairOptions) (RepairResult, erro
 			}
 		}
 
-		if !regexp.MustCompile(`(?is)<dc:language\b[^>]*>`).MatchString(opfContent) {
+		if !repairDCLangTagRe.MatchString(opfContent) {
 			m := metadataRe.FindStringSubmatchIndex(opfContent)
 			if len(m) >= 6 {
 				langTag := "    <dc:language>en</dc:language>\n"
@@ -1173,7 +1150,7 @@ func RepairEPUB(srcPath, dstPath string, opts RepairOptions) (RepairResult, erro
 				logs = append(logs, "[Metadata] Đã bổ sung thẻ dc:language=en.")
 			}
 		}
-		if !regexp.MustCompile(`(?is)<dc:identifier\b[^>]*>`).MatchString(opfContent) {
+		if !repairDCIdentRe.MatchString(opfContent) {
 			m := metadataRe.FindStringSubmatchIndex(opfContent)
 			if len(m) >= 6 {
 				uidTag := fmt.Sprintf("    <dc:identifier id=\"uid\">urn:uuid:%s</dc:identifier>\n", randomID())
@@ -1182,7 +1159,7 @@ func RepairEPUB(srcPath, dstPath string, opts RepairOptions) (RepairResult, erro
 				logs = append(logs, "[Metadata] Đã bổ sung thẻ dc:identifier.")
 			}
 		}
-		if !regexp.MustCompile(`(?is)<dc:title\b[^>]*>`).MatchString(opfContent) {
+		if !repairDCTitleTagRe.MatchString(opfContent) {
 			m := metadataRe.FindStringSubmatchIndex(opfContent)
 			if len(m) >= 6 {
 				titleTag := "    <dc:title>Untitled</dc:title>\n"
@@ -1258,7 +1235,7 @@ func RepairEPUB(srcPath, dstPath string, opts RepairOptions) (RepairResult, erro
 			opfChanged = true
 			logs = append(logs, "[Mục lục] Đã khai báo NCX trong manifest.")
 		}
-		spineStartMatch := regexp.MustCompile(`(?i)<spine\b[^>]*>`).FindString(opfContent)
+		spineStartMatch := repairSpineStartRe.FindString(opfContent)
 		if spineStartMatch != "" {
 			attrs := parseAttrs(spineStartMatch)
 			if attrs["toc"] == "" {
@@ -1389,7 +1366,7 @@ func copyZipEntry(zw *zip.Writer, f *zip.File, buf []byte) error {
 }
 
 func repairChapterTitles(ctx *BookContext, editedFiles map[string][]byte, logs *[]string) {
-	reBody := regexp.MustCompile(`(?i)(<body[^>]*>)`)
+	reBody := repairBodyCaptureRe
 
 	for _, ch := range ctx.Chapters {
 		if !isHTMLDocument(ch.Path) || isCoverPageItem(ManifestItem{FullPath: ch.Path, ID: ch.IDRef}) {
@@ -1427,8 +1404,8 @@ func repairChapterTitles(ctx *BookContext, editedFiles map[string][]byte, logs *
 }
 
 func repairContentDocuments(ctx *BookContext, selected repairSelection, editedFiles map[string][]byte, removedManifestIDs map[string]bool, logs *[]string) {
-	reTags := regexp.MustCompile(`(?i)<(br|hr|img|link|meta)\b([^>]*?)>`)
-	reHtml := regexp.MustCompile(`(?i)<html\b([^>]*?)>`)
+	reTags := repairVoidTagsRe
+	reHtml := repairHtmlAttrsRe
 
 	for _, item := range ctx.Manifest {
 		if removedManifestIDs[item.ID] || !isHTMLDocument(item.FullPath) {
@@ -1524,8 +1501,7 @@ var xhtmlNamedEntityReplacements = map[string]string{
 
 func repairXHTMLEntities(input string) (string, int) {
 	fixCount := 0
-	entityRe := regexp.MustCompile(`&(#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]+);`)
-	fixed := entityRe.ReplaceAllStringFunc(input, func(entity string) string {
+	fixed := repairXHTMLEntityRe.ReplaceAllStringFunc(input, func(entity string) string {
 		name := strings.TrimSuffix(strings.TrimPrefix(entity, "&"), ";")
 		lowerName := strings.ToLower(name)
 		if strings.HasPrefix(lowerName, "#") {
@@ -1551,19 +1527,34 @@ func repairXHTMLEntities(input string) (string, int) {
 }
 
 func escapeBareAmpersands(input string) (string, int) {
+	firstAmp := strings.IndexByte(input, '&')
+	if firstAmp < 0 {
+		return input, 0
+	}
 	var b strings.Builder
+	lastFlush := 0
 	fixCount := 0
-	for i := 0; i < len(input); i++ {
-		if input[i] == '&' && !hasValidXMLCharacterReferenceAt(input, i) {
-			b.WriteString("&amp;")
-			fixCount++
-			continue
+	for i := firstAmp; i < len(input); {
+		rel := strings.IndexByte(input[i:], '&')
+		if rel < 0 {
+			break
 		}
-		b.WriteByte(input[i])
+		pos := i + rel
+		if !hasValidXMLCharacterReferenceAt(input, pos) {
+			if fixCount == 0 {
+				b.Grow(len(input) + 16)
+			}
+			b.WriteString(input[lastFlush:pos])
+			b.WriteString("&amp;")
+			lastFlush = pos + 1
+			fixCount++
+		}
+		i = pos + 1
 	}
 	if fixCount == 0 {
 		return input, 0
 	}
+	b.WriteString(input[lastFlush:])
 	return b.String(), fixCount
 }
 
@@ -1601,8 +1592,8 @@ func isHexDigit(ch byte) bool {
 func cleanBrokenAnchorHrefs(ctx *BookContext, htmlPath, htmlContent string) (string, []string) {
 	var logs []string
 	baseDir := posixDir(htmlPath)
-	reAnchor := regexp.MustCompile(`(?is)<a\b[^>]*[\s]href\s*=\s*["']([^"']*)["'][^>]*>`)
-	reHref := regexp.MustCompile(`(?is)\s+href\s*=\s*["'][^"']*["']`)
+	reAnchor := repairAnchorHrefTagRe
+	reHref := repairHrefAttrRe
 
 	cleanedHTML := reAnchor.ReplaceAllStringFunc(htmlContent, func(anchor string) string {
 		m := reAnchor.FindStringSubmatch(anchor)
@@ -1628,8 +1619,8 @@ func cleanBrokenImages(ctx *BookContext, htmlPath, htmlContent string) (string, 
 	var logs []string
 	baseDir := posixDir(htmlPath)
 
-	reImg := regexp.MustCompile(`(?is)<img\b[^>]*>`)
-	reSrc := regexp.MustCompile(`(?is)\bsrc\s*=\s*["']([^"']*)["']`)
+	reImg := repairImgTagRe
+	reSrc := repairSrcAttrRe
 
 	cleanedHTML := reImg.ReplaceAllStringFunc(htmlContent, func(imgTag string) string {
 		m := reSrc.FindStringSubmatch(imgTag)
@@ -1904,18 +1895,16 @@ func buildNavDocument(navPath string, spineRefs []SpineRef, ctx *BookContext) st
 }
 
 func ensureOPFVersion3(opfContent string) string {
-	rePackage := regexp.MustCompile(`(?is)<package\b[^>]*>`)
-	return rePackage.ReplaceAllStringFunc(opfContent, func(tag string) string {
-		reVersion := regexp.MustCompile(`(?is)\sversion\s*=\s*["'][^"']*["']`)
-		if reVersion.MatchString(tag) {
-			return reVersion.ReplaceAllString(tag, ` version="3.0"`)
+	return repairPackageTagRe.ReplaceAllStringFunc(opfContent, func(tag string) string {
+		if repairPackageVersionAttrRe.MatchString(tag) {
+			return repairPackageVersionAttrRe.ReplaceAllString(tag, ` version="3.0"`)
 		}
 		return strings.TrimSuffix(tag, ">") + ` version="3.0">`
 	})
 }
 
 func ensureDCTermsModifiedLocal(opfContent string) string {
-	if regexp.MustCompile(`(?is)<meta\b[^>]*property\s*=\s*["']dcterms:modified["'][^>]*>`).MatchString(opfContent) {
+	if repairDCModifiedRe.MatchString(opfContent) {
 		return opfContent
 	}
 	meta := fmt.Sprintf("    <meta property=\"dcterms:modified\">%s</meta>\n", time.Now().UTC().Format("2006-01-02T15:04:05Z"))

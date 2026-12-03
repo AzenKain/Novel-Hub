@@ -2,7 +2,6 @@ package griddoc
 
 import (
 	"encoding/binary"
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -989,8 +988,4 @@ var biffFtab = map[uint16]biffFtabEntry{
 	358: {"GETPIVOTDATA", -1}, 359: {"HYPERLINK", -1}, 360: {"PHONETIC", 1}, 361: {"AVERAGEA", -1},
 	362: {"MAXA", -1}, 363: {"MINA", -1}, 364: {"STDEVPA", -1}, 365: {"VARPA", -1}, 366: {"STDEVA", -1},
 	367: {"VARA", -1},
-}
-
-func fmtBIFFFloatDebug(v float64) string {
-	return fmt.Sprintf("%g", v)
 }

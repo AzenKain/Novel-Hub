@@ -15,7 +15,6 @@ var (
 	bodyContentRegex        = regexp.MustCompile(`(?is)<body(?:\s[^>]*)?>(.*?)</body>`)
 	headBlockRegex          = regexp.MustCompile(`(?is)<head(?:\s[^>]*)?>.*?</head>`)
 	scriptBlockRegex        = regexp.MustCompile(`(?is)<script(?:\s[^>]*)?>.*?</script>`)
-	styleBlockRegex         = regexp.MustCompile(`(?is)<style(?:\s[^>]*)?>.*?</style>`)
 	xmlDeclRegex            = regexp.MustCompile(`(?is)<\?xml[^>]*>`)
 	doctypeRegex            = regexp.MustCompile(`(?is)<!DOCTYPE[^>]*>`)
 	htmlBodyTagRegex        = regexp.MustCompile(`(?is)</?(html|body)(?:\s[^>]*)?>`)
@@ -35,8 +34,6 @@ var (
 	escapedEmptyAnchorRegex = regexp.MustCompile(`(?is)&lt;a\b[^&]*&gt;\s*&lt;/a&gt;`)
 	pagebreakTagRegex       = regexp.MustCompile(`(?is)<mbp:pagebreak\b[^>]*>(?:\s*</mbp:pagebreak>)?`)
 	brPairRegex             = regexp.MustCompile(`(?is)<br\b([^>]*)>\s*</br>`)
-	fontSizeTagRegex        = regexp.MustCompile(`(?is)<font\b([^>]*)>`)
-	fontSizeAttrRegex       = regexp.MustCompile(`(?is)\bsize\s*=\s*["']?([+-]?\d+)["']?`)
 )
 
 func decodeText(data []byte, encoding uint32) string {
@@ -100,7 +97,7 @@ func inlineFlowResources(value string, flows map[int]string, byKindle, byRecord 
 		}
 		// If flow contains an SVG wrapper referencing a kindle:embed cover image, extract concrete <img>.
 		if idxMatch := kindleRefRegex.FindStringSubmatch(flowContent); len(idxMatch) >= 2 {
-			resolved := resolveKindleEmbedName(idxMatch[1], byKindle, byRecord, assets)
+			resolved := resolveKindleEmbedName(idxMatch[1], byKindle, assets)
 			if resolved != "" {
 				return `<img src="` + html.EscapeString(resolved) + `" alt="" />`
 			}
@@ -109,7 +106,7 @@ func inlineFlowResources(value string, flows map[int]string, byKindle, byRecord 
 	})
 }
 
-func resolveKindleEmbedName(token string, byKindle, byRecord map[int]string, assets []mobiAsset) string {
+func resolveKindleEmbedName(token string, byKindle map[int]string, assets []mobiAsset) string {
 	// KF8 uses base-32 (0-9, a-v) for kindle:embed IDs!
 	idx, err := strconv.ParseInt(token, 32, 32)
 	if err != nil || idx <= 0 {
@@ -154,7 +151,7 @@ func rewriteMobiImageRefs(value string, byKindle, byRecord map[int]string, asset
 		if len(sub) < 2 {
 			return m
 		}
-		return resolveKindleEmbedName(sub[1], byKindle, byRecord, assets)
+		return resolveKindleEmbedName(sub[1], byKindle, assets)
 	})
 	return value
 }

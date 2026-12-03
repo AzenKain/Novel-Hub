@@ -39,10 +39,14 @@ func (r *bookDBRepository) CreateBook(ctx context.Context, book *models.BookEnti
 	book.UpdatedAt = res.UpdatedAt.Time
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", book.ID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookIDsPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaBookSeriesPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyBookSearchPattern,
+			constants.CacheKeyBookIDsPattern,
+			constants.CacheKeyKomgaSeriesPattern,
+			constants.CacheKeyKomgaBookSeriesPattern,
+		)
 	}
 	return nil
 }
@@ -75,12 +79,16 @@ func (r *bookDBRepository) CreateBookWithFile(ctx context.Context, book *models.
 			constants.CacheKeyLibraryStats,
 			cache.BuildKey("book_file", "count", book.ID),
 		)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookIDsPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaBookSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyBookSearchPattern,
+			constants.CacheKeyBookIDsPattern,
+			constants.CacheKeyKomgaSeriesPattern,
+			constants.CacheKeyKomgaBookSeriesPattern,
+			constants.CacheKeyBookFileAllPattern,
+			constants.CacheKeyBookFileDupesPattern,
+		)
 	}
 	return nil
 }
@@ -704,12 +712,16 @@ func (r *bookDBRepository) UpdateBook(ctx context.Context, book *models.BookEnti
 	book.UpdatedAt = res.UpdatedAt.Time
 	if r.c != nil {
 		_ = r.c.Del(ctx, cache.BuildKey("book", "id", book.ID), constants.CacheKeyLibraryStats)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookIDsPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaBookSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyBookSearchPattern,
+			constants.CacheKeyBookIDsPattern,
+			constants.CacheKeyKomgaSeriesPattern,
+			constants.CacheKeyKomgaBookSeriesPattern,
+			constants.CacheKeyMetadataPattern,
+			constants.CacheKeyMetadataCountPattern,
+		)
 	}
 	return nil
 }
@@ -721,8 +733,8 @@ func (r *bookDBRepository) DeleteBook(ctx context.Context, id string) error {
 		return err
 	}
 	if r.c != nil {
-		_ = r.c.Del(
-			ctx,
+		delKeys := make([]string, 0, 5+len(chapterIDs)+len(files)*3)
+		delKeys = append(delKeys,
 			cache.BuildKey("book", "id", id),
 			cache.BuildKey("chapter", "book", id),
 			cache.BuildKey("book_file", "book", id),
@@ -730,26 +742,30 @@ func (r *bookDBRepository) DeleteBook(ctx context.Context, id string) error {
 			constants.CacheKeyLibraryStats,
 		)
 		for _, chapterID := range chapterIDs {
-			_ = r.c.Del(ctx, cache.BuildKey("chapter", "id", chapterID))
+			delKeys = append(delKeys, cache.BuildKey("chapter", "id", chapterID))
 		}
 		for _, file := range files {
-			_ = r.c.Del(
-				ctx,
+			delKeys = append(delKeys,
 				cache.BuildKey("book_file", "id", file.ID),
 				cache.BuildKey("book_file", "book", file.BookID),
 				cache.BuildKey("book_file", "count", file.BookID),
 			)
 		}
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookIDsPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaBookSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileAllPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFileDupesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyMetadataCountPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookTrackerMapPattern)
-		_ = r.c.DelByPattern(context.Background(), "podcasts:*")
+		_ = r.c.Del(ctx, delKeys...)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyBookSearchPattern,
+			constants.CacheKeyBookIDsPattern,
+			constants.CacheKeyKomgaSeriesPattern,
+			constants.CacheKeyKomgaBookSeriesPattern,
+			constants.CacheKeyBookFileAllPattern,
+			constants.CacheKeyBookFileDupesPattern,
+			constants.CacheKeyMetadataPattern,
+			constants.CacheKeyMetadataCountPattern,
+			constants.CacheKeyBookTrackerMapPattern,
+			"podcasts:*",
+		)
 	}
 	return nil
 }
@@ -942,10 +958,14 @@ func (r *bookDBRepository) BulkUpdateBookLibrary(ctx context.Context, bookIDs []
 			delKeys = append(delKeys, cache.BuildKey("book", "id", id))
 		}
 		_ = r.c.Del(ctx, delKeys...)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookIDsPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaBookSeriesPattern)
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyBookSearchPattern,
+			constants.CacheKeyBookIDsPattern,
+			constants.CacheKeyKomgaSeriesPattern,
+			constants.CacheKeyKomgaBookSeriesPattern,
+		)
 	}
 	return nil
 }
@@ -973,14 +993,18 @@ func (r *bookDBRepository) BulkDeleteBooks(ctx context.Context, bookIDs []string
 			)
 		}
 		_ = r.c.Del(ctx, delKeys...)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookSearchPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookIDsPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyKomgaBookSeriesPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyChapterPattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookFilePattern)
-		_ = r.c.DelByPattern(context.Background(), constants.CacheKeyBookTrackerMapPattern)
-		_ = r.c.DelByPattern(context.Background(), "podcasts:*")
+		_ = cache.DelPatterns(
+			context.Background(),
+			r.c,
+			constants.CacheKeyBookSearchPattern,
+			constants.CacheKeyBookIDsPattern,
+			constants.CacheKeyKomgaSeriesPattern,
+			constants.CacheKeyKomgaBookSeriesPattern,
+			constants.CacheKeyChapterPattern,
+			constants.CacheKeyBookFilePattern,
+			constants.CacheKeyBookTrackerMapPattern,
+			"podcasts:*",
+		)
 	}
 	return nil
 }

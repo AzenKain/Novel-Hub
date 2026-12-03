@@ -95,11 +95,6 @@ const (
 	sprmTSetShd         = 0xD62D
 )
 
-type sprmPrl struct {
-	op      uint16
-	operand []byte
-}
-
 // walkSprms invokes fn for each SPRM in a grpprl stream without allocating a slice.
 func walkSprms(grpprl []byte, fn func(op uint16, operand []byte)) {
 	i := 0
@@ -159,15 +154,6 @@ func walkSprms(grpprl []byte, fn func(op uint16, operand []byte)) {
 		fn(op, grpprl[i:i+opLen])
 		i += opLen
 	}
-}
-
-// iterSprms decodes a grpprl stream using exact MS-DOC spra sizing rules (craft-libs/sprm.rs).
-func iterSprms(grpprl []byte) []sprmPrl {
-	var out []sprmPrl
-	walkSprms(grpprl, func(op uint16, operand []byte) {
-		out = append(out, sprmPrl{op: op, operand: operand})
-	})
-	return out
 }
 
 func applyParaSprms(grpprl []byte, p *ParaProps) {

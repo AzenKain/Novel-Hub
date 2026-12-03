@@ -266,11 +266,6 @@ func (cc *compiledCriteria) match(v evalVal) bool {
 	return false
 }
 
-func evalCriteriaMatch(v, crit evalVal) bool {
-	cc := compileCriteria(crit)
-	return cc.match(v)
-}
-
 func sameRangeShape(a, b funcArgItem) bool {
 	return (a.r2 - a.r1) == (b.r2 - b.r1) && (a.c2 - a.c1) == (b.c2 - b.c1)
 }

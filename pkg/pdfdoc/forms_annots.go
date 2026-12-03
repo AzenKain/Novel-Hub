@@ -401,20 +401,6 @@ func (d *Document) ExtractFormAndXFAText() []string {
 	return out
 }
 
-func (d *Document) isDynamicXFA(af Dict) bool {
-	if af == nil {
-		return false
-	}
-	if xfa := af.Get("XFA"); xfa == nil {
-		return false
-	}
-	if nr, ok := AsBool(d.Resolve(d.rootDict().Get("NeedsRendering"))); ok && nr {
-		return true
-	}
-	fieldsArr, hasFields := AsArray(d.Resolve(af.Get("Fields")))
-	return !hasFields || len(fieldsArr) == 0
-}
-
 func (d *Document) extractXFAText(xfaObj Object) []string {
 	var streams []*Stream
 	resolved := d.Resolve(xfaObj)

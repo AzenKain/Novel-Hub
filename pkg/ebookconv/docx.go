@@ -423,22 +423,6 @@ func docxDrawing(images []Image, resolver imageResolver, chapterPath string, src
 		`</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
 }
 
-func childrenOf(n *nethtml.Node) []*nethtml.Node {
-	var out []*nethtml.Node
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		out = append(out, c)
-	}
-	return out
-}
-
-func writeCBZ(images []Image) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := writeCBZToWriter(nil, images, &buf); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
 func writeCBZToWriter(book *ebookparse.BookData, images []Image, out io.Writer) error {
 	if len(images) == 0 {
 		return errors.New("no images available to export as CBZ")

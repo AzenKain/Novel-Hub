@@ -3,8 +3,6 @@ package cache
 import (
 	"context"
 	"errors"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +12,27 @@ import (
 	"novelhub/pkg/config"
 	"novelhub/pkg/jsonx"
 )
+
+// PatternBatchDeleter allows deleting multiple wildcard patterns in a single cache scan.
+type PatternBatchDeleter interface {
+	DelByPatterns(ctx context.Context, patterns ...string) error
+}
+
+// DelPatterns invalidates multiple cache patterns using a single pass when supported.
+func DelPatterns(ctx context.Context, c Cache, patterns ...string) error {
+	if c == nil || len(patterns) == 0 {
+		return nil
+	}
+	if batch, ok := c.(PatternBatchDeleter); ok {
+		return batch.DelByPatterns(ctx, patterns...)
+	}
+	for _, p := range patterns {
+		if err := c.DelByPattern(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 var ErrCacheMiss = errors.New("cache miss")
 
@@ -98,25 +117,6 @@ func autoMaxCost() int64 {
 	return maxCost
 }
 
-func systemMemoryBytes() int64 {
-	data, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 || fields[0] != "MemTotal:" {
-			continue
-		}
-		kib, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil {
-			return 0
-		}
-		return kib * 1024
-	}
-	return 0
-}
-
 func (r *RamCache) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
 	data, err := jsonx.Marshal(value)
 	if err != nil {
@@ -133,11 +133,16 @@ func (r *RamCache) Get(ctx context.Context, key string, dest any) error {
 	if !ok {
 		return ErrCacheMiss
 	}
-	b, ok := data.([]byte)
-	if !ok {
-		return ErrCacheMiss
+	if b, ok := data.([]byte); ok {
+		return jsonx.Unmarshal(b, dest)
 	}
-	return jsonx.Unmarshal(b, dest)
+	if d, ok := dest.(*int32); ok {
+		if v, vok := data.(int32); vok {
+			*d = v
+			return nil
+		}
+	}
+	return ErrCacheMiss
 }
 
 func (r *RamCache) Del(ctx context.Context, keys ...string) error {
@@ -153,10 +158,49 @@ func (r *RamCache) DelByPattern(ctx context.Context, pattern string) error {
 	if !ok {
 		return r.Del(ctx, pattern)
 	}
-	keys := make([]string, 0)
+	var keys []string
 	r.items.Range(func(key string, value any) bool {
 		if strings.HasPrefix(key, prefix) {
 			keys = append(keys, key)
+		}
+		return true
+	})
+	for _, key := range keys {
+		r.items.Delete(key)
+	}
+	return nil
+}
+
+// DelByPatterns deletes multiple wildcard patterns in a single cache scan.
+func (r *RamCache) DelByPatterns(ctx context.Context, patterns ...string) error {
+	if len(patterns) == 0 {
+		return nil
+	}
+	var exact []string
+	prefixes := make([]string, 0, len(patterns))
+	for _, pattern := range patterns {
+		if pattern == "" {
+			continue
+		}
+		if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+			prefixes = append(prefixes, prefix)
+		} else {
+			exact = append(exact, pattern)
+		}
+	}
+	for _, key := range exact {
+		r.items.Delete(key)
+	}
+	if len(prefixes) == 0 {
+		return nil
+	}
+	var keys []string
+	r.items.Range(func(key string, value any) bool {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(key, prefix) {
+				keys = append(keys, key)
+				break
+			}
 		}
 		return true
 	})
@@ -238,6 +282,11 @@ func (r *RamCache) GetOrFetch(ctx context.Context, key string, dest any, ttl tim
 		return nil
 	}
 	res, err, _ := r.sf.Do(key, func() (any, error) {
+		if raw, ok := r.items.Get(key); ok {
+			if b, ok := raw.([]byte); ok {
+				return b, nil
+			}
+		}
 		val, fetchErr := fetcher()
 		if fetchErr != nil {
 			return nil, fetchErr

@@ -346,12 +346,3 @@ func rewriteEPUBImageNodes(nodes []*nethtml.Node, chapterPath string, images []I
 		rewrite(n)
 	}
 }
-
-func rebaseImages(content string, chapterPath string, images []Image, resolver imageResolver) string {
-	nodes := fragmentNodes(content)
-	if len(nodes) == 0 {
-		return content
-	}
-	rewriteEPUBImageNodes(nodes, chapterPath, images, resolver)
-	return renderXHTMLNodes(nodes)
-}

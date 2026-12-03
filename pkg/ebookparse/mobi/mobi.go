@@ -205,7 +205,7 @@ func (p *Parser) ParseBook(filePath string) (*ebookparse.BookData, error) {
 
 	assets := extractAssetsFromRecords(records, header.FirstImageIndex)
 	meta := buildBookMetadata(filePath, header, assets)
-	readerHTML, extractErr := renderMobiReaderHTML(records, header, assets, filePath)
+	readerHTML, extractErr := renderMobiReaderHTML(records, header, assets)
 	if extractErr != nil {
 		readerHTML = unsupportedHTML(filePath, extractErr)
 		return &ebookparse.BookData{
@@ -286,14 +286,14 @@ func parseMobiReaderHTML(filePath string) (*palmDocHeader, string, error) {
 		return nil, unsupportedHTML(filePath, err), nil
 	}
 	assets := extractAssetsFromRecords(records, header.FirstImageIndex)
-	htmlOut, err := renderMobiReaderHTML(records, header, assets, filePath)
+	htmlOut, err := renderMobiReaderHTML(records, header, assets)
 	if err != nil {
 		return header, unsupportedHTML(filePath, err), nil
 	}
 	return header, htmlOut, nil
 }
 
-func renderMobiReaderHTML(records [][]byte, header *palmDocHeader, assets []mobiAsset, filePath string) (string, error) {
+func renderMobiReaderHTML(records [][]byte, header *palmDocHeader, assets []mobiAsset) (string, error) {
 	text, flows, err := extractTextFromRecords(records, header)
 	if err != nil {
 		return "", err
@@ -554,14 +554,6 @@ func mobiAssetNameMatches(asset mobiAsset, target string) bool {
 	return false
 }
 
-func parseHeader(data []byte, filePath string) (*palmDocHeader, error) {
-	records, err := recordSlices(data)
-	if err != nil {
-		return nil, err
-	}
-	return parseHeaderFromRecords(records, data, filePath)
-}
-
 func parseHeaderFromRecords(records [][]byte, data []byte, filePath string) (*palmDocHeader, error) {
 	header, err := parseHeaderAtRecord(records, data, 0, filePath)
 	if err != nil {
@@ -659,19 +651,6 @@ func parseHeaderAtRecord(records [][]byte, data []byte, baseRec int, filePath st
 		header.Title = ebookparse.TitleFromPath(filePath)
 	}
 	return header, nil
-}
-
-func extractText(data []byte, filePath string) (*palmDocHeader, []byte, error) {
-	records, err := recordSlices(data)
-	if err != nil {
-		return nil, nil, err
-	}
-	header, err := parseHeaderFromRecords(records, data, filePath)
-	if err != nil {
-		return nil, nil, err
-	}
-	text, _, err := extractTextFromRecords(records, header)
-	return header, text, err
 }
 
 func extractTextFromRecords(records [][]byte, header *palmDocHeader) ([]byte, map[int][]byte, error) {
