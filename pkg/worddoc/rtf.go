@@ -91,14 +91,14 @@ type rtfGroupState struct {
 	hyperlink   string
 
 	// Paragraph state (reset on \pard)
-	paraStyleID  int
-	hasParaStyle bool
-	align        Align
-	outlineLvl   *int
-	indentLeft   *float64
-	indentRight  *float64
-	firstLine    *float64
-	spaceBefore  *float64
+	paraStyleID     int
+	hasParaStyle    bool
+	align           Align
+	outlineLvl      *int
+	indentLeft      *float64
+	indentRight     *float64
+	firstLine       *float64
+	spaceBefore     *float64
 	spaceAfter      *float64
 	lineSpacingRaw  int
 	lineSpacingMult int
@@ -184,25 +184,25 @@ type rtfParser struct {
 	commentCnt    int
 	pictBin       []byte
 
-	pendingCmtID     strings.Builder
-	pendingCmtAuthor strings.Builder
-	pendingCmtDate   strings.Builder
-	curBkmk          strings.Builder
-	cmtYr, cmtMo, cmtDy, cmtHr, cmtMin int
-	infoDateField                      string
+	pendingCmtID                            strings.Builder
+	pendingCmtAuthor                        strings.Builder
+	pendingCmtDate                          strings.Builder
+	curBkmk                                 strings.Builder
+	cmtYr, cmtMo, cmtDy, cmtHr, cmtMin      int
+	infoDateField                           string
 	infoYr, infoMo, infoDy, infoHr, infoMin int
-	shpRead                            bool
-	sawShpPict                         bool
-	shpLeft, shpTop, shpRight, shpBottom int
-	hasShpRect                         bool
-	shpShapeType                       int
-	hasShpType                         bool
-	shpPropName                        strings.Builder
-	shpPropVal                         strings.Builder
-	curShpPropName                     string
-	curHeaders       HeaderFooterSet
-	curFooters       HeaderFooterSet
-	hasCurHF         bool
+	shpRead                                 bool
+	sawShpPict                              bool
+	shpLeft, shpTop, shpRight, shpBottom    int
+	hasShpRect                              bool
+	shpShapeType                            int
+	hasShpType                              bool
+	shpPropName                             strings.Builder
+	shpPropVal                              strings.Builder
+	curShpPropName                          string
+	curHeaders                              HeaderFooterSet
+	curFooters                              HeaderFooterSet
+	hasCurHF                                bool
 
 	// list builders
 	curAbsList           *AbstractNum
@@ -990,11 +990,12 @@ func (p *rtfParser) handleControlWord(ctrl string, hasParam bool, param int) {
 		p.handleParaCharControl(ctrl, hasParam, param)
 		return
 	case rtfDestInfo:
-		if ctrl == "title" || ctrl == "author" || ctrl == "subject" || ctrl == "keywords" || ctrl == "doccomm" {
+		switch ctrl {
+		case "title", "author", "subject", "keywords", "doccomm":
 			p.state.dest = rtfDestInfoField
 			p.state.infoField = ctrl
 			p.infoText.Reset()
-		} else if ctrl == "creatim" || ctrl == "revtim" {
+		case "creatim", "revtim":
 			p.state.dest = rtfDestInfoDate
 			p.infoDateField = ctrl
 			p.infoYr, p.infoMo, p.infoDy, p.infoHr, p.infoMin = 0, 0, 0, 0, 0

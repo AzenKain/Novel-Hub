@@ -1801,7 +1801,8 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 				}
 			}
 		case xml.EndElement:
-			if t.Name.Local == endLocal {
+			switch t.Name.Local {
+			case endLocal:
 				var imgW, imgH float64
 				if lineCX > 0 {
 					imgW = float64(lineCX) / 12700.0
@@ -1830,7 +1831,7 @@ func (sp *docxStoryParser) readDrawingOrPict(endLocal string, rPr CharProps, inh
 					})
 				}
 				return runs
-			} else if t.Name.Local == "positionV" {
+			case "positionV":
 				inPosV = false
 			}
 		}
