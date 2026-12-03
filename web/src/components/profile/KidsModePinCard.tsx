@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Shield, KeyRound, Check, AlertCircle } from "lucide-react";
+import { Shield, Check, AlertCircle } from "lucide-react";
 import { useKidsModeInfo, useSetKidsModePinMutation } from "@/hooks";
 import { toast } from "react-toastify";
 

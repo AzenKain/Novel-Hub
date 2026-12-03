@@ -8,11 +8,12 @@ import {
   AlertCircle,
   ArrowLeft,
 } from "lucide-react";
-import { useActivateMagicCodeMutation } from "@/hooks";
+import { useActivateMagicCodeMutation, useDocumentTitle } from "@/hooks";
 import { useAuthStore } from "@/stores";
 
 export const ActivateMagicCodePage: React.FC = () => {
   const { t } = useTranslation();
+  useDocumentTitle(t("profile.ereader_login_title", "eReader Quick Login"));
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { user } = useAuthStore();
@@ -64,16 +65,19 @@ export const ActivateMagicCodePage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-base-200 flex flex-col items-center justify-center p-4">
+    <main
+      id="main-content"
+      className="min-h-screen bg-base-200 flex flex-col items-center justify-center p-4"
+    >
       <div className="w-full max-w-md card bg-base-100 shadow-xl border border-base-300">
         <div className="card-body p-6 text-center">
           <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-primary/10 text-primary mb-2">
-            <QrCode className="h-7 w-7" />
+            <QrCode className="h-7 w-7" aria-hidden="true" />
           </div>
 
-          <h2 className="card-title text-xl justify-center font-bold">
+          <h1 className="card-title text-xl justify-center font-bold">
             {t("profile.ereader_login_title", "eReader Quick Login")}
-          </h2>
+          </h1>
 
           <p className="text-sm text-base-content/70">
             {t(
@@ -112,9 +116,9 @@ export const ActivateMagicCodePage: React.FC = () => {
               <div className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-success/20 text-success">
                 <CheckCircle2 className="h-10 w-10" />
               </div>
-              <h3 className="text-lg font-bold text-success">
+              <h2 className="text-lg font-bold text-success">
                 {t("profile.device_activated_heading", "Device Activated!")}
-              </h3>
+              </h2>
               <p className="text-sm text-base-content/80">
                 {t(
                   "profile.device_activated_desc",
@@ -135,13 +139,17 @@ export const ActivateMagicCodePage: React.FC = () => {
               className="mt-4 space-y-4 text-left"
             >
               <div>
-                <label className="label text-xs font-semibold text-base-content/70">
+                <label
+                  htmlFor="magic-code-input"
+                  className="label text-xs font-semibold text-base-content/70"
+                >
                   {t(
                     "profile.enter_6_digit_code",
                     "Enter 6-Digit Code displayed on eReader",
                   )}
                 </label>
                 <input
+                  id="magic-code-input"
                   type="text"
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
@@ -180,6 +188,6 @@ export const ActivateMagicCodePage: React.FC = () => {
           )}
         </div>
       </div>
-    </div>
+    </main>
   );
 };

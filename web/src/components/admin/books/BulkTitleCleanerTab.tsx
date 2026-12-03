@@ -30,7 +30,6 @@ import {
   splitDashTitleAuthor,
   splitTitleByAuthor,
   cleanWhitespace,
-  applyCustomRegex,
 } from "@/utils/metadataCleaner";
 
 export const BulkTitleCleanerTab: React.FC<BulkTitleCleanerTabProps> = ({
@@ -199,7 +198,7 @@ export const BulkTitleCleanerTab: React.FC<BulkTitleCleanerTabProps> = ({
         );
         return next;
       });
-    } catch (err) {
+    } catch {
       toast.error(
         t("library.cleaner_regex_invalid", "Invalid Regular Expression"),
       );
@@ -360,6 +359,7 @@ export const BulkTitleCleanerTab: React.FC<BulkTitleCleanerTabProps> = ({
               "library.cleaner_regex_pattern",
               "Pattern (e.g. ^Chương \\d+:\\s*)",
             )}
+            aria-label={t("library.cleaner_regex_pattern", "Pattern")}
             value={regexPattern}
             onChange={(e) => setRegexPattern(e.target.value)}
             className="input input-sm input-bordered flex-1 sm:flex-none sm:w-48 font-mono min-w-28 h-8 min-h-8 text-xs"
@@ -367,6 +367,7 @@ export const BulkTitleCleanerTab: React.FC<BulkTitleCleanerTabProps> = ({
           <input
             type="text"
             placeholder={t("library.cleaner_regex_replace", "Replacement")}
+            aria-label={t("library.cleaner_regex_replace", "Replacement")}
             value={regexReplace}
             onChange={(e) => setRegexReplace(e.target.value)}
             className="input input-sm input-bordered flex-1 sm:flex-none sm:w-32 font-mono min-w-24 h-8 min-h-8 text-xs"
@@ -375,6 +376,7 @@ export const BulkTitleCleanerTab: React.FC<BulkTitleCleanerTabProps> = ({
             <select
               value={regexTarget}
               onChange={(e) => setRegexTarget(e.target.value as any)}
+              aria-label={t("library.cleaner_regex", "Custom Regex")}
               className="select select-sm select-bordered flex-1 sm:flex-none h-8 min-h-8 text-xs"
             >
               <option value="title">

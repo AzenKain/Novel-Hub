@@ -1,6 +1,5 @@
 import React, { useState, useRef, useMemo, useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import html2canvas from "html2canvas-pro";
 import { toast } from "react-toastify";
 import {
   Download,
@@ -328,6 +327,7 @@ export const ReadingCardModal: React.FC<ReadingCardModalProps> = ({
     const prevTransform = el.style.transform;
     el.style.transform = "none";
     try {
+      const { default: html2canvas } = await import("html2canvas-pro");
       return await html2canvas(el, {
         scale: 3,
         useCORS: true,
@@ -392,9 +392,6 @@ export const ReadingCardModal: React.FC<ReadingCardModalProps> = ({
 
   if (!isOpen) return null;
 
-  const topGenre = breakdown?.tags?.[0]?.name;
-  const topAuthor = breakdown?.authors?.[0]?.name;
-  const topFormat = breakdown?.formats?.[0]?.name;
   const displayName = user?.full_name || user?.email?.split("@")[0] || "Reader";
   const avatarUrl = user?.avatar_url
     ? getMediaUrl(user.avatar_url, undefined, user.updated_at)
@@ -403,7 +400,12 @@ export const ReadingCardModal: React.FC<ReadingCardModalProps> = ({
   const remainingMins = stats.minutes % 60;
 
   return (
-    <div className="modal modal-open z-50">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("analytics.card_title", "Reading Wrapped")}
+      className="modal modal-open z-50"
+    >
       <div className="modal-box max-w-5xl w-11/12 sm:w-full p-0 bg-base-100 border border-base-300 max-h-[80dvh] sm:max-h-[85vh] rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
         {/* Fixed Top Header */}
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-base-200 flex items-center justify-between gap-3 shrink-0 bg-base-100">
@@ -527,7 +529,10 @@ export const ReadingCardModal: React.FC<ReadingCardModalProps> = ({
             {/* Custom Quote / Message input */}
             <div>
               <div className="flex items-center justify-between mb-1 sm:mb-1.5">
-                <label className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-base-content/60 block">
+                <label
+                  htmlFor="rcm-custom-quote"
+                  className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-base-content/60 block"
+                >
                   {t(
                     "analytics.card_custom_quote_label",
                     "Custom Quote / Message",
@@ -539,12 +544,13 @@ export const ReadingCardModal: React.FC<ReadingCardModalProps> = ({
                     onClick={() => setCustomQuote(defaultQuote)}
                     className="text-[11px] text-primary hover:underline cursor-pointer flex items-center gap-1 font-medium"
                   >
-                    <RotateCcw className="w-3 h-3" />
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
                     {t("common.reset", "Reset")}
                   </button>
                 )}
               </div>
               <input
+                id="rcm-custom-quote"
                 type="text"
                 value={customQuote}
                 onChange={(e) => setCustomQuote(e.target.value)}
@@ -555,20 +561,24 @@ export const ReadingCardModal: React.FC<ReadingCardModalProps> = ({
             </div>
 
             {/* Show NovelHub Logo Watermark Toggle */}
-            <div className="flex items-center justify-between gap-2 p-2 sm:p-2.5 bg-base-200/50 rounded-xl border border-base-300">
+            <label
+              htmlFor="rcm-show-logo"
+              className="flex items-center justify-between gap-2 p-2 sm:p-2.5 bg-base-200/50 rounded-xl border border-base-300 cursor-pointer"
+            >
               <div className="flex items-center gap-2 flex-1 min-w-0">
-                <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-primary shrink-0" />
+                <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-primary shrink-0" aria-hidden="true" />
                 <span className="text-[11px] sm:text-xs font-bold text-base-content/80 truncate">
                   {t("analytics.card_show_logo", "Show NovelHub Logo")}
                 </span>
               </div>
               <input
+                id="rcm-show-logo"
                 type="checkbox"
                 checked={showLogo}
                 onChange={(e) => setShowLogo(e.target.checked)}
                 className="toggle toggle-primary toggle-xs sm:toggle-sm shrink-0"
               />
-            </div>
+            </label>
 
             {/* Action buttons */}
             <div className="pt-1 sm:pt-2 grid grid-cols-2 gap-2">
@@ -639,6 +649,8 @@ export const ReadingCardModal: React.FC<ReadingCardModalProps> = ({
                       <img
                         src={avatarUrl}
                         alt={displayName}
+                        width={40}
+                        height={40}
                         crossOrigin="anonymous"
                         className="w-10 h-10 rounded-full object-cover border border-white/20"
                       />

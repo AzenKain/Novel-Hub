@@ -772,7 +772,14 @@
     "remove": "제거",
     "auto": "자동",
     "status": "상태",
-    "actions": "작업"
+    "actions": "작업",
+    "main_navigation": "기본 탐색",
+    "scroll_left": "왼쪽으로 스크롤",
+    "scroll_right": "오른쪽으로 스크롤",
+    "select": "선택",
+    "show_all": "모두 보기 ({{count}})",
+    "show_less": "간략히 보기",
+    "skip_to_content": "본문으로 건너뛰기"
   },
   "library": {
     "selected": "선택됨",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "멤버 제거 실패",
     "collection_updated": "컬렉션이 업데이트되었습니다",
     "fail_update_collection": "컬렉션 업데이트 실패",
-    "edit_or_share": "편집 및 공유"
+    "edit_or_share": "편집 및 공유",
+    "club_invite_role": "초대 역할",
+    "filter_field": "필터 필드",
+    "select_book": "{{title}} 선택",
+    "sort_books": "도서 정렬"
   },
   "user": {
     "profile": "프로필",
@@ -1570,7 +1581,8 @@
     "status_reading": "읽는 중",
     "status_read": "완독",
     "status_completed": "완료됨",
-    "status_abandoned": "중단됨"
+    "status_abandoned": "중단됨",
+    "select_file_variant": "도서 파일 형식 선택"
   },
   "settings": {
     "title": "설정",
@@ -1746,7 +1758,10 @@
     "event_request_created": "도서 요청 생성됨",
     "event_request_approved": "도서 요청 승인됨",
     "event_request_fulfilled": "도서 요청 완료됨",
-    "event_request_rejected": "도서 요청 거절됨"
+    "event_request_rejected": "도서 요청 거절됨",
+    "smtp_tab": "이메일 / SMTP",
+    "webhooks_tab": "웹훅",
+    "customization_tab": "사용자 정의"
   },
   "email": {
     "invalid": "유효한 이메일 주소를 입력해 주세요",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "잘못된 6자리 PIN",
     "enter_pin_title": "6자리 PIN을 입력하세요.",
     "enter_pin_desc": "키즈 모드를 종료하고 제한된 콘텐츠에 액세스하려면 6자리 PIN을 입력하세요.",
-    "unlock": "터놓다"
+    "unlock": "터놓다",
+    "enter_pin": "키즈 모드 PIN"
   },
   "audiobook": {
     "chapters": "오디오북 챕터",
@@ -2058,7 +2074,8 @@
     "play": "재생",
     "calculating_timeline": "타임라인 계산 중...",
     "calculating": "계산 중...",
-    "merge_short": "병합"
+    "merge_short": "병합",
+    "chapter_title": "챕터 제목"
   },
   "podcasts": {
     "title": "팟캐스트",
@@ -2364,7 +2381,8 @@
     "updated": "도서 요청 상태가 업데이트되었습니다",
     "update_failed": "상태 업데이트 실패",
     "deleted": "도서 요청이 삭제되었습니다",
-    "delete_failed": "도서 요청 삭제 실패"
+    "delete_failed": "도서 요청 삭제 실패",
+    "filter_status": "상태별로 요청 필터링"
   },
   "read_along": {
     "title": "Read-Along & 오디오 연결",

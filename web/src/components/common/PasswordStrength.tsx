@@ -1,5 +1,4 @@
 import { Check, Circle } from "lucide-react";
-import React from "react";
 import { useTranslation } from "react-i18next";
 
 interface PasswordStrengthProps {

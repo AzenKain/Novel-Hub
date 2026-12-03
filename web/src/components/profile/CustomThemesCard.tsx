@@ -137,10 +137,11 @@ export const CustomThemesCard: React.FC = () => {
             </div>
 
             <div>
-              <label className="label label-text text-xs p-1">
+              <label htmlFor="custom-theme-name" className="label label-text text-xs p-1">
                 {t("theme.name", "Theme Name")}
               </label>
               <input
+                id="custom-theme-name"
                 type="text"
                 placeholder="e.g. Midnight Cyberpunk, Forest Emerald"
                 value={name}
@@ -152,11 +153,12 @@ export const CustomThemesCard: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="label label-text text-xs p-1">
+                <label htmlFor="custom-theme-bg" className="label label-text text-xs p-1">
                   {t("theme.bg_color", "Background Color")}
                 </label>
                 <div className="flex items-center gap-2">
                   <input
+                    id="custom-theme-bg"
                     type="color"
                     value={bgColor}
                     onChange={(e) => setBgColor(e.target.value)}
@@ -164,6 +166,7 @@ export const CustomThemesCard: React.FC = () => {
                   />
                   <input
                     type="text"
+                    aria-label={t("theme.bg_color", "Background Color")}
                     value={bgColor}
                     onChange={(e) => setBgColor(e.target.value)}
                     className="input input-bordered input-sm font-mono flex-1 uppercase"
@@ -172,11 +175,12 @@ export const CustomThemesCard: React.FC = () => {
               </div>
 
               <div>
-                <label className="label label-text text-xs p-1">
+                <label htmlFor="custom-theme-text" className="label label-text text-xs p-1">
                   {t("theme.text_color", "Text Color")}
                 </label>
                 <div className="flex items-center gap-2">
                   <input
+                    id="custom-theme-text"
                     type="color"
                     value={textColor}
                     onChange={(e) => setTextColor(e.target.value)}
@@ -184,6 +188,7 @@ export const CustomThemesCard: React.FC = () => {
                   />
                   <input
                     type="text"
+                    aria-label={t("theme.text_color", "Text Color")}
                     value={textColor}
                     onChange={(e) => setTextColor(e.target.value)}
                     className="input input-bordered input-sm font-mono flex-1 uppercase"
@@ -192,11 +197,12 @@ export const CustomThemesCard: React.FC = () => {
               </div>
 
               <div>
-                <label className="label label-text text-xs p-1">
+                <label htmlFor="custom-theme-accent" className="label label-text text-xs p-1">
                   {t("theme.accent_color", "Accent / Highlight Color")}
                 </label>
                 <div className="flex items-center gap-2">
                   <input
+                    id="custom-theme-accent"
                     type="color"
                     value={accentColor}
                     onChange={(e) => setAccentColor(e.target.value)}
@@ -204,6 +210,7 @@ export const CustomThemesCard: React.FC = () => {
                   />
                   <input
                     type="text"
+                    aria-label={t("theme.accent_color", "Accent / Highlight Color")}
                     value={accentColor}
                     onChange={(e) => setAccentColor(e.target.value)}
                     className="input input-bordered input-sm font-mono flex-1 uppercase"
@@ -222,7 +229,7 @@ export const CustomThemesCard: React.FC = () => {
             >
               <div className="flex items-center justify-between text-xs mb-2 opacity-80">
                 <span className="font-bold flex items-center gap-1.5">
-                  <Eye className="w-3.5 h-3.5" />
+                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                   {t("theme.preview", "Live Preview")}:{" "}
                   {name || t("theme.untitled_theme")}
                 </span>
@@ -233,19 +240,20 @@ export const CustomThemesCard: React.FC = () => {
                   {t("theme.preview_accent_badge")}
                 </span>
               </div>
-              <h4 className="text-base font-bold mb-1">
+              <h3 className="text-base font-bold mb-1">
                 {t("theme.preview_title")}
-              </h4>
+              </h3>
               <p className="text-xs opacity-90 leading-relaxed">
                 {t("theme.preview_text")}
               </p>
             </div>
 
             <div>
-              <label className="label label-text text-xs p-1">
+              <label htmlFor="custom-theme-css" className="label label-text text-xs p-1">
                 {t("theme.custom_css", "Extra Custom CSS (Optional)")}
               </label>
               <textarea
+                id="custom-theme-css"
                 placeholder=".reader-content p { text-indent: 1.5em; }"
                 value={customCss}
                 onChange={(e) => setCustomCss(e.target.value)}
@@ -320,8 +328,9 @@ export const CustomThemesCard: React.FC = () => {
                           }
                           className="btn btn-ghost btn-circle btn-xs text-error opacity-60 hover:opacity-100"
                           title={t("common.delete", "Delete")}
+                          aria-label={`${t("common.delete", "Delete")}: ${th.name}`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
                     </div>

@@ -772,7 +772,14 @@
     "remove": "移除",
     "auto": "自動",
     "status": "狀態",
-    "actions": "操作"
+    "actions": "操作",
+    "main_navigation": "主導覽",
+    "scroll_left": "向左捲動",
+    "scroll_right": "向右捲動",
+    "select": "選擇",
+    "show_all": "顯示全部 ({{count}})",
+    "show_less": "收合",
+    "skip_to_content": "跳至主要內容"
   },
   "library": {
     "selected": "已選取",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "移除成員失敗",
     "collection_updated": "合集更新成功",
     "fail_update_collection": "更新合集失敗",
-    "edit_or_share": "編輯與共享"
+    "edit_or_share": "編輯與共享",
+    "club_invite_role": "邀請角色",
+    "filter_field": "篩選欄位",
+    "select_book": "選擇 {{title}}",
+    "sort_books": "排序書籍"
   },
   "user": {
     "profile": "個人資料",
@@ -1570,7 +1581,8 @@
     "status_reading": "正在閱讀",
     "status_read": "已讀",
     "status_completed": "已完成",
-    "status_abandoned": "已棄讀"
+    "status_abandoned": "已棄讀",
+    "select_file_variant": "選擇書籍檔案格式"
   },
   "settings": {
     "title": "設定",
@@ -1746,7 +1758,10 @@
     "event_request_created": "新求書請求",
     "event_request_approved": "求書已核准",
     "event_request_fulfilled": "求書已入庫",
-    "event_request_rejected": "求書已拒絕"
+    "event_request_rejected": "求書已拒絕",
+    "smtp_tab": "郵件 / SMTP",
+    "webhooks_tab": "Webhooks",
+    "customization_tab": "自訂"
   },
   "email": {
     "invalid": "請輸入有效的電子郵件地址",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "6 位數 PIN 碼不正確",
     "enter_pin_title": "輸入 6 位數 PIN 碼",
     "enter_pin_desc": "輸入您的 6 位數 PIN 碼以退出兒童模式並存取受限內容。",
-    "unlock": "開鎖"
+    "unlock": "開鎖",
+    "enter_pin": "兒童模式 PIN 碼"
   },
   "audiobook": {
     "chapters": "有聲書章節",
@@ -2058,7 +2074,8 @@
     "play": "播放",
     "calculating_timeline": "正在計算時間線...",
     "calculating": "正在計算...",
-    "merge_short": "合併有聲書"
+    "merge_short": "合併有聲書",
+    "chapter_title": "章節標題"
   },
   "podcasts": {
     "title": "播客",
@@ -2364,7 +2381,8 @@
     "updated": "求書狀態已更新",
     "update_failed": "更新狀態失敗",
     "deleted": "求書請求已刪除",
-    "delete_failed": "刪除請求失敗"
+    "delete_failed": "刪除請求失敗",
+    "filter_status": "依狀態篩選請求"
   },
   "read_along": {
     "title": "伴讀與有聲書配對",

@@ -1,5 +1,6 @@
 import { TopNav } from "@/components/common/TopNav";
 import { getMediaUrl } from "@/config/api";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { offlineStore, type OfflineBook } from "@/lib/offlineStore";
 import { useLibraryStore } from "@/stores";
 import {
@@ -10,7 +11,7 @@ import {
   Search,
   Trash2,
 } from "lucide-react";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
@@ -23,8 +24,10 @@ const formatBytes = (bytes: number) => {
 
 export const OfflineBooksPage: React.FC = () => {
   const { t } = useTranslation();
+  useDocumentTitle(t("offline.title", "Offline Books"));
   const [books, setBooks] = useState<OfflineBook[]>([]);
   const [coverMap, setCoverMap] = useState<Record<string, string>>({});
+  const coverUrlsRef = useRef<string[]>([]);
   const [usage, setUsage] = useState<{ usage: number; quota: number } | null>(
     null,
   );
@@ -36,22 +39,34 @@ export const OfflineBooksPage: React.FC = () => {
     })),
   );
 
-  const refresh = () => {
+  const refresh = useCallback(() => {
     void offlineStore
       .listBooks()
       .then(async (list) => {
         setBooks(list);
-        const newMap: Record<string, string> = {};
-        for (const entry of list) {
-          try {
-            const blob = await offlineStore.getBlob(entry.book.id, "cover");
-            if (blob) {
-              newMap[entry.book.id] = URL.createObjectURL(blob);
+        const entries = await Promise.all(
+          list.map(async (entry) => {
+            try {
+              const blob = await offlineStore.getBlob(entry.book.id, "cover");
+              if (blob) {
+                return [entry.book.id, URL.createObjectURL(blob)] as const;
+              }
+            } catch {
+              // ignore
             }
-          } catch (e) {
-            // ignore
+            return null;
+          }),
+        );
+        coverUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+        const newMap: Record<string, string> = {};
+        const nextUrls: string[] = [];
+        for (const pair of entries) {
+          if (pair) {
+            newMap[pair[0]] = pair[1];
+            nextUrls.push(pair[1]);
           }
         }
+        coverUrlsRef.current = nextUrls;
         setCoverMap(newMap);
       })
       .catch(() => setBooks([]));
@@ -59,48 +74,60 @@ export const OfflineBooksPage: React.FC = () => {
       .usage()
       .then(setUsage)
       .catch(() => setUsage(null));
-  };
+  }, []);
 
-  useEffect(refresh, []);
+  useEffect(() => {
+    refresh();
+    return () => {
+      coverUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+      coverUrlsRef.current = [];
+    };
+  }, [refresh]);
+
+  const indexedBooks = useMemo(
+    () =>
+      books.map((entry) => {
+        const parts: string[] = [
+          entry.book.title || "",
+          entry.book.author_name || "",
+          entry.book.description || "",
+        ];
+        if (entry.book.metadata_json) {
+          try {
+            const meta = JSON.parse(entry.book.metadata_json);
+            if (meta.series) parts.push(String(meta.series));
+            if (meta.publisher) parts.push(String(meta.publisher));
+            if (Array.isArray(meta.publishers)) parts.push(...meta.publishers);
+            if (Array.isArray(meta.creators)) parts.push(...meta.creators);
+            if (Array.isArray(meta.subject)) parts.push(...meta.subject);
+          } catch {
+            // ignore invalid json
+          }
+        }
+        return {
+          entry,
+          searchText: parts.join(" ").toLowerCase(),
+        };
+      }),
+    [books],
+  );
 
   const filteredBooks = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return books;
-    return books.filter((entry) => {
-      const titleMatch = entry.book.title?.toLowerCase().includes(q);
-      const authorMatch = entry.book.author_name?.toLowerCase().includes(q);
-      const descMatch = entry.book.description?.toLowerCase().includes(q);
-
-      let metaMatch = false;
-      if (entry.book.metadata_json) {
-        try {
-          const meta = JSON.parse(entry.book.metadata_json);
-          metaMatch =
-            Boolean(meta.series?.toLowerCase().includes(q)) ||
-            Boolean(meta.publisher?.toLowerCase().includes(q)) ||
-            Boolean(
-              meta.publishers?.some((p: string) => p.toLowerCase().includes(q)),
-            ) ||
-            Boolean(
-              meta.creators?.some((c: string) => c.toLowerCase().includes(q)),
-            ) ||
-            Boolean(
-              meta.subject?.some((s: string) => s.toLowerCase().includes(q)),
-            );
-        } catch {
-          // ignore invalid json
-        }
-      }
-
-      return titleMatch || authorMatch || descMatch || metaMatch;
-    });
-  }, [books, search]);
+    return indexedBooks
+      .filter((item) => item.searchText.includes(q))
+      .map((item) => item.entry);
+  }, [books, indexedBooks, search]);
 
   return (
     <div className="bg-base-200/40 min-h-screen flex flex-col font-sans">
       <TopNav showSidebarToggle={false} />
 
-      <div className="flex-1 container mx-auto p-4 sm:p-6 lg:p-8 max-w-[1700px] w-full flex flex-col gap-6">
+      <main
+        id="main-content"
+        className="flex-1 container mx-auto p-4 sm:p-6 lg:p-8 max-w-[1700px] w-full flex flex-col gap-6"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 sm:gap-3">
             <Link
@@ -197,7 +224,10 @@ export const OfflineBooksPage: React.FC = () => {
                         <img
                           src={coverUrl}
                           alt={entry.book.title}
+                          width={56}
+                          height={78}
                           loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-105"
                         />
                       ) : (
@@ -227,21 +257,22 @@ export const OfflineBooksPage: React.FC = () => {
                     </div>
                   </Link>
                   <button
+                    type="button"
                     className="btn btn-sm btn-ghost btn-square text-error hover:bg-error/10 rounded-xl"
                     onClick={() =>
                       void offlineStore.deleteBook(entry.book.id).then(refresh)
                     }
-                    aria-label={t("offline.remove")}
+                    aria-label={t("offline.remove", "Remove")}
                     title={t("offline.remove", "Remove")}
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
               );
             })}
           </div>
         )}
-      </div>
+      </main>
     </div>
   );
 };

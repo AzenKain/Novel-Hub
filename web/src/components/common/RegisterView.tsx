@@ -113,12 +113,13 @@ export function RegisterView() {
         ) : (
           <form onSubmit={handleSubmit} className="flex flex-col gap-3">
             <div className="form-control w-full">
-              <label className="label">
+              <label htmlFor="modal-register-email" className="label">
                 <span className="label-text font-semibold">
                   {t("auth.email", "Email")}
                 </span>
               </label>
               <input
+                id="modal-register-email"
                 type="email"
                 placeholder="account@example.com"
                 className="input input-bordered w-full focus:input-primary"
@@ -146,12 +147,13 @@ export function RegisterView() {
                   </div>
                 )}
                 <div className="form-control w-full">
-                  <label className="label">
+                  <label htmlFor="modal-register-fullname" className="label">
                     <span className="label-text font-semibold">
                       {t("auth.full_name", "Full Name")}
                     </span>
                   </label>
                   <input
+                    id="modal-register-fullname"
                     type="text"
                     placeholder={t("auth.optional", "(optional)")}
                     className="input input-bordered w-full focus:input-primary"
@@ -162,12 +164,13 @@ export function RegisterView() {
                   />
                 </div>
                 <div className="form-control w-full">
-                  <label className="label">
+                  <label htmlFor="modal-register-password" className="label">
                     <span className="label-text font-semibold">
                       {t("auth.password", "Password")}
                     </span>
                   </label>
                   <input
+                    id="modal-register-password"
                     type="password"
                     placeholder={t("auth.password_min", "Minimum 8 characters")}
                     className="input input-bordered w-full focus:input-primary"
@@ -185,12 +188,13 @@ export function RegisterView() {
                 </div>
 
                 <div className="form-control w-full">
-                  <label className="label">
+                  <label htmlFor="modal-register-confirm" className="label">
                     <span className="label-text font-semibold">
                       {t("settings.confirm_password", "Confirm new password")}
                     </span>
                   </label>
                   <input
+                    id="modal-register-confirm"
                     type="password"
                     placeholder={t("auth.password_min", "Minimum 8 characters")}
                     className="input input-bordered w-full focus:input-primary"

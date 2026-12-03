@@ -122,7 +122,14 @@ export const ImageCropperModal: React.FC<ImageCropperModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-9999 flex items-center justify-center bg-black/50 p-4 animate-in fade-in duration-200">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-9999 flex items-center justify-center bg-black/50 p-4"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onCancel();
+      }}
+    >
       <div className="bg-base-100 rounded-2xl shadow-2xl max-w-md w-full flex flex-col overflow-hidden border border-base-300 max-h-[80dvh] sm:max-h-[85vh]">
         {/* Fixed Header */}
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-base-200 flex items-center justify-between gap-3 shrink-0 bg-base-100">
@@ -174,6 +181,7 @@ export const ImageCropperModal: React.FC<ImageCropperModalProps> = ({
             </div>
             <input
               type="range"
+              aria-label={t("user.zoom", "Zoom")}
               min="1"
               max="3"
               step="0.05"

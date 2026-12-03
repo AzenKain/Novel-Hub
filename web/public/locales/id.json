@@ -772,7 +772,14 @@
     "remove": "Hapus",
     "auto": "Otomatis",
     "status": "Status",
-    "actions": "Tindakan"
+    "actions": "Tindakan",
+    "main_navigation": "Navigasi utama",
+    "scroll_left": "Gulir ke kiri",
+    "scroll_right": "Gulir ke kanan",
+    "select": "Pilih",
+    "show_all": "Tampilkan semua ({{count}})",
+    "show_less": "Tampilkan lebih sedikit",
+    "skip_to_content": "Lewati ke konten utama"
   },
   "library": {
     "selected": "dipilih",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "Failed to remove member",
     "collection_updated": "Collection updated successfully",
     "fail_update_collection": "Failed to update collection",
-    "edit_or_share": "Edit & Share"
+    "edit_or_share": "Edit & Share",
+    "club_invite_role": "Peran undangan",
+    "filter_field": "Bidang filter",
+    "select_book": "Pilih {{title}}",
+    "sort_books": "Urutkan buku"
   },
   "user": {
     "profile": "Profil",
@@ -1570,7 +1581,8 @@
     "status_reading": "Sedang dibaca",
     "status_read": "Selesai dibaca",
     "status_completed": "Selesai",
-    "status_abandoned": "Ditinggalkan"
+    "status_abandoned": "Ditinggalkan",
+    "select_file_variant": "Pilih format file buku"
   },
   "settings": {
     "title": "Pengaturan",
@@ -1746,7 +1758,10 @@
     "event_request_created": "Book Request Created",
     "event_request_approved": "Book Request Approved",
     "event_request_fulfilled": "Book Request Fulfilled",
-    "event_request_rejected": "Book Request Declined"
+    "event_request_rejected": "Book Request Declined",
+    "smtp_tab": "Email / SMTP",
+    "webhooks_tab": "Webhook",
+    "customization_tab": "Kustomisasi"
   },
   "email": {
     "invalid": "Masukkan alamat email yang valid",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "PIN 6 digit salah",
     "enter_pin_title": "Masukkan PIN 6 Digit",
     "enter_pin_desc": "Masukkan PIN 6 digit Anda untuk keluar dari Mode Anak dan mengakses konten yang dibatasi.",
-    "unlock": "Membuka kunci"
+    "unlock": "Membuka kunci",
+    "enter_pin": "PIN Mode Anak"
   },
   "audiobook": {
     "chapters": "Bab buku audio",
@@ -2058,7 +2074,8 @@
     "play": "Putar",
     "calculating_timeline": "Menghitung garis waktu...",
     "calculating": "Menghitung...",
-    "merge_short": "Gabung audio"
+    "merge_short": "Gabung audio",
+    "chapter_title": "Judul bab"
   },
   "podcasts": {
     "title": "Podcast",
@@ -2364,7 +2381,8 @@
     "updated": "Book request status updated",
     "update_failed": "Failed to update request status",
     "deleted": "Book request removed",
-    "delete_failed": "Failed to delete book request"
+    "delete_failed": "Failed to delete book request",
+    "filter_status": "Filter permintaan berdasarkan status"
   },
   "read_along": {
     "title": "Baca Bersama & Audio",

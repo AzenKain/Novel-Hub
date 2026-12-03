@@ -60,8 +60,18 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     }
   };
 
+  if (!open) return null;
+
   return (
-    <dialog className={`modal ${open ? "modal-open" : ""}`}>
+    <dialog
+      open
+      role="dialog"
+      aria-modal="true"
+      className="modal modal-open"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !loading) onClose();
+      }}
+    >
       <div className="modal-box max-w-md w-11/12 sm:w-full max-h-[85vh] p-0 overflow-hidden flex flex-col">
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-base-200 flex items-center justify-between gap-3 shrink-0 bg-base-100">
           <h3 className="flex items-center gap-2 text-lg font-bold leading-tight">

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import {
   useDuplicatesQuery,
   useDeleteBookFileMutation,
@@ -314,13 +314,13 @@ export const DuplicatesWorkspace = () => {
                 >
                   <div className="card-body p-6 gap-4">
                     <div className="flex justify-between items-center border-b border-base-200 pb-3">
-                      <div className="flex items-center gap-2">
-                        <span className="badge badge-warning font-bold gap-1">
-                          <Copy className="w-3.5 h-3.5" />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="badge badge-warning font-bold gap-1 shrink-0">
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                           {group.files?.length || 0}{" "}
                           {t("library.identical_files", "Identical Files")}
                         </span>
-                        <code className="text-xs font-mono opacity-60">
+                        <code className="text-xs font-mono opacity-65 break-all">
                           SHA-256: {group.hash}
                         </code>
                       </div>
@@ -337,6 +337,10 @@ export const DuplicatesWorkspace = () => {
                               <img
                                 src={getMediaUrl(file.book_cover_url)}
                                 alt={file.book_title}
+                                width={48}
+                                height={64}
+                                loading="lazy"
+                                decoding="async"
                                 className="w-12 h-16 object-cover rounded-lg shadow-sm border border-base-300 shrink-0"
                               />
                             ) : (
@@ -375,18 +379,21 @@ export const DuplicatesWorkspace = () => {
                               {t("admin.keep_this_only", "Keep Only This")}
                             </button>
                             <button
+                              type="button"
                               onClick={() =>
                                 openDeleteSingle(file.file_id, file.book_title)
                               }
                               disabled={
                                 deletingId === file.file_id || isDeleting
                               }
+                              aria-label={`${t("common.delete", "Delete")}: ${file.book_title}`}
+                              title={t("common.delete", "Delete")}
                               className="btn btn-ghost btn-square btn-sm text-error"
                             >
                               {deletingId === file.file_id ? (
-                                <Loader2 className="w-4 h-4 animate-spin" />
+                                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                               ) : (
-                                <Trash2 className="w-4 h-4" />
+                                <Trash2 className="w-4 h-4" aria-hidden="true" />
                               )}
                             </button>
                           </div>
@@ -401,14 +408,19 @@ export const DuplicatesWorkspace = () => {
         </>
       )}
 
-      <DeleteConfirmModal
-        open={Boolean(confirmState)}
-        title={renderModalContent().title}
-        message={renderModalContent().message}
-        loading={isDeleting}
-        onClose={() => setConfirmState(null)}
-        onConfirm={() => void handleConfirmDelete()}
-      />
+      {confirmState && (() => {
+        const modalContent = renderModalContent();
+        return (
+          <DeleteConfirmModal
+            open={true}
+            title={modalContent.title}
+            message={modalContent.message}
+            loading={isDeleting}
+            onClose={() => setConfirmState(null)}
+            onConfirm={() => void handleConfirmDelete()}
+          />
+        );
+      })()}
     </div>
   );
 };

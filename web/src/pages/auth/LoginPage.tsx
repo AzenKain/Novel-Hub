@@ -1,5 +1,5 @@
 import { TOTPCodeStep, TopNav } from "@/components/common";
-import { useLoginFlow, usePublicSettings } from "@/hooks";
+import { useDocumentTitle, useLoginFlow, usePublicSettings } from "@/hooks";
 import { useAuthStore } from "@/stores";
 import { BookOpen, Loader2, LogIn, Shield } from "lucide-react";
 import { SyntheticEvent, useEffect, useState } from "react";
@@ -7,13 +7,15 @@ import { Link, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
 import { API_BASE } from "@/config/api";
+import { withBasePath } from "@/config/basePath";
 
 export function LoginPage() {
   const navigate = useNavigate();
   const { t } = useTranslation();
+  useDocumentTitle(t("auth.sign_in", "Sign in"));
   const user = useAuthStore((state) => state.user);
   const settings = usePublicSettings();
-  const siteLogo = settings?.site?.logo || "/logo.svg";
+  const siteLogo = withBasePath(settings?.site?.logo || "/logo.svg");
   const siteTitle = settings?.site?.title || "NovelHub";
   const {
     mutation: loginMutation,
@@ -50,7 +52,10 @@ export function LoginPage() {
   return (
     <div className="min-h-screen bg-base-100 flex flex-col font-sans">
       <TopNav showSidebarToggle={false} />
-      <div className="flex-1 flex items-center justify-center p-4">
+      <main
+        id="main-content"
+        className="flex-1 flex items-center justify-center p-4"
+      >
         <div className="card w-full max-w-md bg-base-100 shadow-xl border border-base-200">
           <div className="card-body">
             <div className="flex flex-col items-center gap-2 mb-6 text-center">
@@ -58,14 +63,16 @@ export function LoginPage() {
                 <img
                   src={siteLogo}
                   alt={t("common.alt_logo", "Logo")}
+                  width={56}
+                  height={56}
                   className="w-14 h-14 object-contain drop-shadow-xs"
                 />
               ) : (
                 <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
-                  <BookOpen size={28} className="text-primary" />
+                  <BookOpen size={28} className="text-primary" aria-hidden="true" />
                 </div>
               )}
-              <h2 className="text-2xl font-bold">{siteTitle}</h2>
+              <h1 className="text-2xl font-bold">{siteTitle}</h1>
               <p className="text-sm text-base-content/60">
                 {t("auth.login_desc", "Sign in to access the library.")}
               </p>
@@ -73,12 +80,13 @@ export function LoginPage() {
 
             <form onSubmit={handleSubmit} className="flex flex-col gap-4">
               <div className="form-control">
-                <label className="label">
+                <label htmlFor="login-email" className="label">
                   <span className="label-text font-semibold">
                     {t("auth.email")}
                   </span>
                 </label>
                 <input
+                  id="login-email"
                   value={email}
                   onChange={(event) => {
                     setEmail(event.target.value);
@@ -93,7 +101,7 @@ export function LoginPage() {
                 />
               </div>
               <div className="form-control">
-                <label className="label">
+                <label htmlFor="login-password" className="label">
                   <span className="label-text font-semibold">
                     {t("auth.password")}
                   </span>
@@ -107,6 +115,7 @@ export function LoginPage() {
                   )}
                 </label>
                 <input
+                  id="login-password"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   type="password"
@@ -164,6 +173,7 @@ export function LoginPage() {
                         if (p.id === "google") {
                           icon = (
                             <svg
+                              aria-hidden="true"
                               className="h-4 w-4 shrink-0"
                               viewBox="0 0 24 24"
                               fill="currentColor"
@@ -189,6 +199,7 @@ export function LoginPage() {
                         } else if (p.id === "github") {
                           icon = (
                             <svg
+                              aria-hidden="true"
                               className="h-4 w-4 shrink-0"
                               viewBox="0 0 24 24"
                               fill="currentColor"
@@ -203,6 +214,7 @@ export function LoginPage() {
                         } else if (p.id === "discord") {
                           icon = (
                             <svg
+                              aria-hidden="true"
                               className="h-4 w-4 shrink-0"
                               viewBox="0 0 24 24"
                               fill="currentColor"
@@ -250,14 +262,14 @@ export function LoginPage() {
             <div className="text-center mt-4">
               <Link
                 to="/"
-                className="text-sm link link-hover text-base-content/50"
+                className="text-sm link link-hover text-base-content/60"
               >
                 {t("auth.back_to_library", "Back to library")}
               </Link>
             </div>
           </div>
         </div>
-      </div>
+      </main>
     </div>
   );
 }

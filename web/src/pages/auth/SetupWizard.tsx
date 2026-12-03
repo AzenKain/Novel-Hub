@@ -1,5 +1,6 @@
+import { withBasePath } from "@/config/basePath";
 import { SIDEBAR_LABELS } from "@/constants";
-import { useSetupStatusQuery } from "@/hooks";
+import { useDocumentTitle, useSetupStatusQuery } from "@/hooks";
 import { invalidatePublicSettings } from "@/hooks/useSettings";
 import { useTranslation } from "react-i18next";
 import { settingsService } from "@/services";
@@ -11,6 +12,7 @@ import { ImageCropperModal, PasswordStrength } from "@/components/common";
 export function SetupWizard() {
   const navigate = useNavigate();
   const { t } = useTranslation();
+  useDocumentTitle(t("setup.title", "Initial Setup"));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -168,14 +170,17 @@ export function SetupWizard() {
   if (isError || !setupRequired) return null;
 
   return (
-    <div className="min-h-screen bg-base-200 flex items-center justify-center p-4">
+    <main
+      id="main-content"
+      className="min-h-screen bg-base-200 flex items-center justify-center p-4"
+    >
       <div className="card w-full max-w-2xl bg-base-100 shadow-xl">
         <div className="card-body">
           <div className="flex flex-col items-center gap-2 mb-4">
             <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
-              <BookOpen size={28} className="text-primary" />
+              <BookOpen size={28} className="text-primary" aria-hidden="true" />
             </div>
-            <h2 className="text-2xl font-bold">{t("setup.title")}</h2>
+            <h1 className="text-2xl font-bold">{t("setup.title")}</h1>
             <p className="text-sm text-base-content/60">
               {t("setup.subtitle")}
             </p>
@@ -189,6 +194,7 @@ export function SetupWizard() {
               <input
                 type="text"
                 placeholder={t("setup.username_placeholder")}
+                aria-label={t("setup.username_placeholder", "Admin username")}
                 className="input input-bordered w-full"
                 value={form.username}
                 onChange={(e) => setForm({ ...form, username: e.target.value })}
@@ -197,6 +203,7 @@ export function SetupWizard() {
               <input
                 type="email"
                 placeholder={t("setup.email_placeholder")}
+                aria-label={t("setup.email_placeholder", "Admin email")}
                 className="input input-bordered w-full"
                 value={form.email}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
@@ -206,6 +213,7 @@ export function SetupWizard() {
                 <input
                   type="password"
                   placeholder={t("setup.password_placeholder")}
+                  aria-label={t("setup.password_placeholder", "Password")}
                   className="input input-bordered w-full"
                   value={form.password}
                   onChange={(e) =>
@@ -225,6 +233,10 @@ export function SetupWizard() {
                     "settings.confirm_password",
                     "Confirm new password",
                   )}
+                  aria-label={t(
+                    "settings.confirm_password",
+                    "Confirm new password",
+                  )}
                   className="input input-bordered w-full"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
@@ -241,6 +253,7 @@ export function SetupWizard() {
               <input
                 type="text"
                 placeholder={t("setup.site_title_placeholder")}
+                aria-label={t("setup.site_title_placeholder", "Site title")}
                 className="input input-bordered w-full"
                 value={form.site_title}
                 onChange={(e) =>
@@ -250,6 +263,7 @@ export function SetupWizard() {
               <input
                 type="text"
                 placeholder={t("setup.site_desc_placeholder")}
+                aria-label={t("setup.site_desc_placeholder", "Site description")}
                 className="input input-bordered w-full"
                 value={form.site_description}
                 onChange={(e) =>
@@ -263,6 +277,7 @@ export function SetupWizard() {
                       <input
                         type="text"
                         placeholder={t("setup.logo_url_placeholder")}
+                        aria-label={t("setup.logo_url_placeholder", "Logo URL")}
                         className="input input-bordered join-item w-full h-12"
                         value={form.logo}
                         onChange={(e) =>
@@ -311,8 +326,10 @@ export function SetupWizard() {
                     {form.logo ? (
                       <div className="flex items-center gap-2">
                         <img
-                          src={form.logo}
+                          src={withBasePath(form.logo)}
                           alt={t("common.alt_logo_preview")}
+                          width={32}
+                          height={32}
                           className="w-8 h-8 rounded"
                           onError={(e) => {
                             e.currentTarget.style.display = "none";
@@ -349,6 +366,7 @@ export function SetupWizard() {
                       <input
                         type="text"
                         placeholder={t("setup.favicon_url_placeholder")}
+                        aria-label={t("setup.favicon_url_placeholder", "Favicon URL")}
                         className="input input-bordered join-item w-full h-12"
                         value={form.favicon}
                         onChange={(e) =>
@@ -396,8 +414,10 @@ export function SetupWizard() {
                   <div className="w-12 h-12 rounded-lg bg-base-100 border border-base-300 flex items-center justify-center overflow-hidden shrink-0">
                     {form.favicon ? (
                       <img
-                        src={form.favicon}
+                        src={withBasePath(form.favicon)}
                         alt={t("common.alt_favicon_preview")}
+                        width={32}
+                        height={32}
                         className="w-8 h-8 rounded"
                         onError={(e) => {
                           e.currentTarget.style.display = "none";
@@ -463,7 +483,7 @@ export function SetupWizard() {
                 {t("setup.policies")}
               </legend>
               <div className="flex flex-col gap-3 mb-2">
-                <div className="flex items-center gap-2">
+                <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
                     className="toggle toggle-primary"
@@ -475,9 +495,9 @@ export function SetupWizard() {
                   <span className="text-sm font-medium">
                     {t("setup.public_registration")}
                   </span>
-                </div>
+                </label>
 
-                <div className="flex items-center gap-2">
+                <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
                     className="toggle toggle-primary"
@@ -489,17 +509,18 @@ export function SetupWizard() {
                   <span className="text-sm font-medium">
                     {t("setup.login_required")}
                   </span>
-                </div>
+                </label>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 my-1">
                 <div className="form-control w-full">
-                  <label className="label py-0.5">
+                  <label htmlFor="setup-guest-mode" className="label py-0.5">
                     <span className="label-text text-xs font-semibold">
                       {t("setup.guest_access")}
                     </span>
                   </label>
                   <select
+                    id="setup-guest-mode"
                     className="select select-bordered select-sm w-full"
                     value={form.guest_mode}
                     onChange={(e) =>
@@ -539,6 +560,6 @@ export function SetupWizard() {
           cropSize={512}
         />
       )}
-    </div>
+    </main>
   );
 }

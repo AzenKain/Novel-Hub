@@ -1,16 +1,12 @@
 import { toast } from "react-toastify";
-import { RecentlyReadPanel } from "@/components/book-detail";
+import { RecentlyReadPanel } from "@/components/book-detail/RecentlyReadPanel";
 import { ReadingHeatmap } from "@/components/profile/ReadingHeatmap";
-import { BookDetailPage } from "./BookDetailPage";
-import { TopNav } from "@/components/common";
-import {
-  LibrarySidebar,
-  MetadataIndexView,
-  HorizontalBookShelf,
-  SmartFilterShelf,
-} from "@/components/library";
-import { BookCard, BookGrid, BookGridSkeleton } from "@/components/ui";
-import { UserProfile } from "@/pages/user";
+import { TopNav } from "@/components/common/TopNav";
+import { LibrarySidebar } from "@/components/library/LibrarySidebar";
+import { MetadataIndexView } from "@/components/library/MetadataIndexView";
+import { HorizontalBookShelf } from "@/components/library/HorizontalBookShelf";
+import { SmartFilterShelf } from "@/components/library/SmartFilterShelf";
+import { BookGrid, BookGridSkeleton } from "@/components/ui/BookGrid";
 import { featureService } from "@/services";
 import type {
   Book,
@@ -21,7 +17,7 @@ import type {
   SmartFilter,
 } from "@/types";
 import { useQueryClient } from "@tanstack/react-query";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
@@ -29,15 +25,27 @@ import {
   useAuthStore,
   useLibraryStore,
   useGuestStore,
-  useDownloadManagerStore,
 } from "@/stores";
 
-import { SmartFilterBuilderModal } from "@/components/library/SmartFilterBuilderModal";
-import { ClubSharingModal } from "@/components/library/ClubSharingModal";
+const BookDetailPage = React.lazy(() =>
+  import("./BookDetailPage").then((m) => ({ default: m.BookDetailPage })),
+);
+const UserProfile = React.lazy(() =>
+  import("@/pages/user/UserProfile").then((m) => ({ default: m.UserProfile })),
+);
+const SmartFilterBuilderModal = React.lazy(() =>
+  import("@/components/library/SmartFilterBuilderModal").then((m) => ({
+    default: m.SmartFilterBuilderModal,
+  })),
+);
+const ClubSharingModal = React.lazy(() =>
+  import("@/components/library/ClubSharingModal").then((m) => ({
+    default: m.ClubSharingModal,
+  })),
+);
 
 import { settingsKeyToNavId } from "@/constants";
 import {
-  useBookmarkedBooksQuery,
   useGuestBookmarkedBooksQuery,
   useBooksQuery,
   useCollectionsQuery,
@@ -45,6 +53,7 @@ import {
   useUpdateSmartCollectionMutation,
   useDebounce,
   useDeleteSmartCollectionMutation,
+  useDocumentTitle,
   useHotBooksQuery,
   useLibraryStatsQuery,
   useMetadataFacetQuery,
@@ -70,7 +79,6 @@ import {
 } from "@/utils/libraryFilter";
 import {
   Activity,
-  AlertCircle,
   Archive,
   ArrowDownAZ,
   ArrowUpAZ,
@@ -106,12 +114,10 @@ export const LibraryWorkspace = () => {
   const location = useLocation();
   const { book_id } = useParams<{ book_id: string }>();
   const { t } = useTranslation();
-  const { user, setLoginModalOpen, setProfileModalOpen, logout } = useAuthStore(
+  const { user, isProfileModalOpen } = useAuthStore(
     useShallow((state) => ({
       user: state.user,
-      setLoginModalOpen: state.setLoginModalOpen,
-      setProfileModalOpen: state.setProfileModalOpen,
-      logout: state.logout,
+      isProfileModalOpen: state.isProfileModalOpen,
     })),
   );
   const {
@@ -144,10 +150,7 @@ export const LibraryWorkspace = () => {
     setShowNewCollectionModal,
     newCollectionName,
     setNewCollectionName,
-    collectionError,
     setCollectionError,
-    randomSeed,
-    setRandomSeed,
     metadataQuery,
     setMetadataQuery,
     metadataAlpha,
@@ -191,8 +194,6 @@ export const LibraryWorkspace = () => {
       setNewCollectionName: state.setNewCollectionName,
       collectionError: state.collectionError,
       setCollectionError: state.setCollectionError,
-      randomSeed: state.randomSeed,
-      setRandomSeed: state.setRandomSeed,
       metadataQuery: state.metadataQuery,
       setMetadataQuery: state.setMetadataQuery,
       metadataAlpha: state.metadataAlpha,
@@ -206,21 +207,105 @@ export const LibraryWorkspace = () => {
     })),
   );
 
+  const [isXl, setIsXl] = useState(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(min-width: 1280px)").matches
+      : true,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1280px)");
+    const update = () => setIsXl(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+
   const publicSettings = usePublicSettings();
+  const visibleItems = publicSettings?.sidebar_visible_items;
   const debouncedSearch = useDebounce(search, 500);
+  const queryClient = useQueryClient();
 
-  const { data: hotBooksData } = useHotBooksQuery(12);
-  const topBooks = hotBooksData || [];
+  const urlParams = useMemo(
+    () => new URLSearchParams(location.search),
+    [location.search],
+  );
+  const urlNav = urlParams.get("nav") || "";
+  const urlFacet = urlParams.get("facet") || "";
+  const urlFacetId = urlParams.get("facet_id") || "";
+  const urlName = urlParams.get("name") || urlParams.get("facet_name") || "";
+  const urlCollection = urlParams.get("collection") || "";
+  const urlChip = urlParams.get("chip") || "";
+  const urlSort = urlParams.get("sort") || "";
 
-  const { data: randomBooksData } = useRandomBooksQuery(12);
-  const randomBooks = randomBooksData || [];
+  const effectiveNav =
+    urlNav ||
+    (urlFacet
+      ? urlFacet.endsWith("s") || urlFacet === "series"
+        ? urlFacet
+        : `${urlFacet}s`
+      : activeNav);
+  const effectiveFacetType = urlFacet
+    ? urlFacet.endsWith("s") && urlFacet !== "series"
+      ? urlFacet.slice(0, -1)
+      : urlFacet
+    : activeFacet?.type;
+  const effectiveFacetId = urlFacetId || (urlName ? urlName : activeFacet?.id);
+  const effectiveCollection =
+    urlCollection || (urlNav || urlFacet ? "" : activeCollection);
+  const availableChips = useMemo(
+    () => getAvailableChips(effectiveNav, activeSmartFilterId),
+    [effectiveNav, activeSmartFilterId],
+  );
+
+  const effectiveChip = useMemo(
+    () => sanitizeChip(urlChip || activeChip, availableChips),
+    [urlChip, activeChip, availableChips],
+  );
+  const effectiveSort = (urlSort as any) || sort;
+
+  const isMetadataNav =
+    metadataNavIds.includes(effectiveNav) &&
+    !effectiveFacetType &&
+    !effectiveFacetId;
+  const hasVisibleFacetSection =
+    metadataNavIds.includes(effectiveNav) &&
+    (!visibleItems || isItemVisible(visibleItems, effectiveNav));
+  const isCatalogPage = useMemo(
+    () =>
+      isCatalogView({
+        hasFacetSection: hasVisibleFacetSection,
+        activeSmartFilterId,
+        effectiveCollection,
+        debouncedSearch,
+        effectiveNav,
+      }),
+    [
+      hasVisibleFacetSection,
+      activeSmartFilterId,
+      effectiveCollection,
+      debouncedSearch,
+      effectiveNav,
+    ],
+  );
+
+  const { data: hotBooksData } = useHotBooksQuery(12, !book_id && !isCatalogPage);
+  const topBooks = hotBooksData || EMPTY_ARRAY;
+
+  const { data: randomBooksData } = useRandomBooksQuery(
+    12,
+    !book_id && !isCatalogPage,
+  );
+  const randomBooks = randomBooksData || EMPTY_ARRAY;
 
   const recentReading = recentHistory.slice(0, 4);
 
-  const openBookDetail = (book: Book) => {
-    setSelectedBook(book);
-    navigate(`/books/${encodeURIComponent(book.id)}`);
-  };
+  const openBookDetail = useCallback(
+    (book: Book) => {
+      setSelectedBook(book);
+      navigate(`/books/${encodeURIComponent(book.id)}`);
+    },
+    [setSelectedBook, navigate],
+  );
 
   const handleNavClick = (nav: string) => {
     setActiveSmartFilterId(null);
@@ -349,51 +434,6 @@ export const LibraryWorkspace = () => {
     setDraggedShelfId(null);
   };
 
-  const queryClient = useQueryClient();
-
-  const urlParams = useMemo(
-    () => new URLSearchParams(location.search),
-    [location.search],
-  );
-  const urlNav = urlParams.get("nav") || "";
-  const urlFacet = urlParams.get("facet") || "";
-  const urlFacetId = urlParams.get("facet_id") || "";
-  const urlName = urlParams.get("name") || urlParams.get("facet_name") || "";
-  const urlCollection = urlParams.get("collection") || "";
-  const urlChip = urlParams.get("chip") || "";
-  const urlSort = urlParams.get("sort") || "";
-
-  const effectiveNav =
-    urlNav ||
-    (urlFacet
-      ? urlFacet.endsWith("s") || urlFacet === "series"
-        ? urlFacet
-        : `${urlFacet}s`
-      : activeNav);
-  const effectiveFacetType = urlFacet
-    ? urlFacet.endsWith("s") && urlFacet !== "series"
-      ? urlFacet.slice(0, -1)
-      : urlFacet
-    : activeFacet?.type;
-  const effectiveFacetId = urlFacetId || (urlName ? urlName : activeFacet?.id);
-  const effectiveCollection =
-    urlCollection || (urlNav || urlFacet ? "" : activeCollection);
-  const availableChips = useMemo(
-    () => getAvailableChips(effectiveNav, activeSmartFilterId),
-    [effectiveNav, activeSmartFilterId],
-  );
-
-  const effectiveChip = useMemo(
-    () => sanitizeChip(urlChip || activeChip, availableChips),
-    [urlChip, activeChip, availableChips],
-  );
-  const effectiveSort = (urlSort as any) || sort;
-
-  const isMetadataNav =
-    metadataNavIds.includes(effectiveNav) &&
-    !effectiveFacetType &&
-    !effectiveFacetId;
-
   const [showSaveSearchModal, setShowSaveSearchModal] = useState(false);
   const [smartCollectionName, setSmartCollectionName] = useState("");
   const { data: smartCollections = [] } = useSmartCollectionsQuery(!!user);
@@ -410,6 +450,14 @@ export const LibraryWorkspace = () => {
   const deleteSmartFilter = useDeleteSmartFilterMutation();
   const reorderHomeMutation = useReorderSmartFiltersHomeMutation();
 
+  const pinnedHomeSmartFilters = useMemo(
+    () =>
+      smartFilters
+        .filter((sf) => sf.is_pinned_home)
+        .sort((a, b) => a.home_position - b.home_position),
+    [smartFilters],
+  );
+
   const {
     data: smartFilterBooksRaw,
     isLoading: sfLoading,
@@ -420,7 +468,7 @@ export const LibraryWorkspace = () => {
     activeSmartFilterId || "",
     undefined,
     20,
-    !!activeSmartFilterId,
+    !book_id && !!activeSmartFilterId,
   );
 
   const smartFilterBooksData = useMemo(() => {
@@ -464,7 +512,10 @@ export const LibraryWorkspace = () => {
     isFetchingNextPage: isFetchingMoreBooks,
   } = useBooksQuery(
     searchParams,
-    !isMetadataNav && (effectiveNav !== "bookmarks" || !!user) && !activeSmartFilterId,
+    !book_id &&
+      !isMetadataNav &&
+      (effectiveNav !== "bookmarks" || !!user) &&
+      !activeSmartFilterId,
   );
   const booksData = useMemo(() => {
     if (!booksDataRaw) return EMPTY_ARRAY;
@@ -477,24 +528,6 @@ export const LibraryWorkspace = () => {
     });
   }, [booksDataRaw]);
 
-  const {
-    data: bookmarkedBooksRaw,
-    isLoading: bookmarksLoading,
-    fetchNextPage: fetchNextBookmarks,
-    hasNextPage: hasMoreBookmarks,
-    isFetchingNextPage: isFetchingMoreBookmarks,
-  } = useBookmarkedBooksQuery(activeNav === "bookmarks" && !!user);
-  const bookmarkedBooksData = useMemo(() => {
-    if (!bookmarkedBooksRaw) return EMPTY_ARRAY;
-    const all = bookmarkedBooksRaw.pages.flatMap((p) => p.data || []);
-    const seen = new Set<string>();
-    return all.filter((b) => {
-      if (!b || !b.id || seen.has(b.id)) return false;
-      seen.add(b.id);
-      return true;
-    });
-  }, [bookmarkedBooksRaw]);
-
   const { data: statsData } = useLibraryStatsQuery();
   const {
     data: collectionsData,
@@ -504,9 +537,6 @@ export const LibraryWorkspace = () => {
   } = useCollectionsQuery(!!user);
   const {
     data: historyRaw,
-    fetchNextPage: fetchNextHistory,
-    hasNextPage: hasMoreHistory,
-    isFetchingNextPage: isFetchingMoreHistory,
   } = useReadingHistoryQuery(!!user);
   const guestProgressMap = useGuestStore((state) => state.progressMap);
   const guestBookmarks = useGuestStore((state) => state.bookmarks);
@@ -517,7 +547,7 @@ export const LibraryWorkspace = () => {
   const { data: guestBookmarkedBooks, isLoading: guestBookmarksLoading } =
     useGuestBookmarkedBooksQuery(
       guestBookmarkIds,
-      effectiveNav === "bookmarks" && !user,
+      !book_id && effectiveNav === "bookmarks" && !user,
     );
 
   const historyData = useMemo(() => {
@@ -563,6 +593,7 @@ export const LibraryWorkspace = () => {
   } = useMetadataFacetQuery(activeFacetNav ?? "authors", {
     search: debouncedMetadataQuery,
     alpha: metadataAlpha,
+    enabled: !book_id && Boolean(activeFacetNav),
   });
 
   useEffect(() => {
@@ -715,8 +746,6 @@ export const LibraryWorkspace = () => {
     }
   };
 
-  const visibleItems = publicSettings?.sidebar_visible_items;
-
   const primaryNavItems: LibraryNavItem[] = useMemo(() => {
     const all: LibraryNavItem[] = [
       {
@@ -835,23 +864,6 @@ export const LibraryWorkspace = () => {
   );
   const isMetadataIndex =
     !!currentFacetSection && !effectiveFacetType && !effectiveFacetId;
-  const isCatalogPage = useMemo(
-    () =>
-      isCatalogView({
-        hasFacetSection: !!currentFacetSection,
-        activeSmartFilterId,
-        effectiveCollection,
-        debouncedSearch,
-        effectiveNav,
-      }),
-    [
-      currentFacetSection,
-      activeSmartFilterId,
-      effectiveCollection,
-      debouncedSearch,
-      effectiveNav,
-    ],
-  );
   const activeNavLabel =
     primaryNavItems.find((item) => item.id === effectiveNav)?.label ||
     currentFacetSection?.label ||
@@ -865,6 +877,7 @@ export const LibraryWorkspace = () => {
     : (effectiveFacetType || effectiveFacetId) && facetDisplayName
       ? `${currentFacetSection?.label || activeNavLabel}: ${facetDisplayName}`
       : activeNavLabel || t("library.all_books", "All books");
+  useDocumentTitle(isCatalogPage ? bookListTitle : undefined, !book_id);
   const filteredMetadataItems = useMemo(
     () => sortMetadataItems(currentFacetSection?.items || [], metadataSort),
     [currentFacetSection, metadataSort],
@@ -1005,33 +1018,45 @@ export const LibraryWorkspace = () => {
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="relative w-full max-w-sm">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-base-content/45 pointer-events-none z-10" />
+          <Search
+            className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-base-content/55 pointer-events-none z-10"
+            aria-hidden="true"
+          />
           <input
             value={metadataQuery}
             onChange={(event) => setMetadataQuery(event.target.value)}
             className="input input-bordered input-sm w-full bg-base-100 pl-9.5"
             placeholder={t("library.filter_by_name", "Filter by name...")}
+            aria-label={t("library.filter_by_name", "Filter by name...")}
           />
         </div>
         <div className="join">
           <button
+            type="button"
             className={`btn btn-sm join-item ${metadataSort === "name-asc" ? "btn-primary" : "btn-outline"}`}
             onClick={() => setMetadataSort("name-asc")}
             title={t("library.sort_name_asc", "Name A-Z")}
+            aria-label={t("library.sort_name_asc", "Name A-Z")}
+            aria-pressed={metadataSort === "name-asc"}
           >
-            <ArrowDownAZ className="h-4 w-4" />
+            <ArrowDownAZ className="h-4 w-4" aria-hidden="true" />
           </button>
           <button
+            type="button"
             className={`btn btn-sm join-item ${metadataSort === "name-desc" ? "btn-primary" : "btn-outline"}`}
             onClick={() => setMetadataSort("name-desc")}
             title={t("library.sort_name_desc", "Name Z-A")}
+            aria-label={t("library.sort_name_desc", "Name Z-A")}
+            aria-pressed={metadataSort === "name-desc"}
           >
-            <ArrowUpAZ className="h-4 w-4" />
+            <ArrowUpAZ className="h-4 w-4" aria-hidden="true" />
           </button>
           <button
+            type="button"
             className={`btn btn-sm join-item ${metadataSort === "count-desc" ? "btn-primary" : "btn-outline"}`}
             onClick={() => setMetadataSort("count-desc")}
             title={t("library.sort_count_desc", "Most books")}
+            aria-pressed={metadataSort === "count-desc"}
           >
             {t("library.count", "Count")}
           </button>
@@ -1040,9 +1065,11 @@ export const LibraryWorkspace = () => {
       <div className="flex flex-wrap gap-1">
         {alphabetFilters.map((letter) => (
           <button
+            type="button"
             key={letter}
             className={`btn btn-xs min-w-9 ${metadataAlpha === letter ? "btn-primary" : "btn-outline"}`}
             onClick={() => setMetadataAlpha(letter)}
+            aria-pressed={metadataAlpha === letter}
           >
             {letter}
           </button>
@@ -1067,21 +1094,33 @@ export const LibraryWorkspace = () => {
     );
   };
 
+  const showRandomShelf =
+    !publicSettings || publicSettings.home_sections.random_books !== false;
+  const showTopShelf =
+    !publicSettings || publicSettings.home_sections.top_books !== false;
+  const canPaginateList =
+    (effectiveNav !== "bookmarks" || !!user) &&
+    (activeSmartFilterId ? hasMoreSfBooks : hasMoreBooks);
+  const isFetchingListMore = activeSmartFilterId
+    ? isFetchingMoreSfBooks
+    : isFetchingMoreBooks;
+
   const renderBookList = () => (
     <>
       {isCatalogPage && activeFacet && (
         <section className="rounded-2xl bg-base-100 shadow-sm border border-base-200 p-4 sm:p-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-2xl font-black tracking-tight sm:text-3xl">
+              <h1 className="text-2xl font-black tracking-tight sm:text-3xl">
                 {bookListTitle}
-              </h2>
-              <p className="mt-1 text-sm text-base-content/50">
+              </h1>
+              <p className="mt-1 text-sm text-base-content/65">
                 {numberFormatter.format(books.length)}{" "}
                 {t("library.books_indexed", "books indexed")}
               </p>
             </div>
             <button
+              type="button"
               className="btn btn-outline btn-sm w-full sm:w-auto"
               onClick={() => setActiveFacet(null)}
             >
@@ -1099,10 +1138,10 @@ export const LibraryWorkspace = () => {
                 <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-[0.22em] text-primary">
                   {t("library.local_library", "Local library")}
                 </span>
-                <h2 className="text-xl sm:text-3xl font-black leading-tight">
+                <h1 className="text-xl sm:text-3xl font-black leading-tight">
                   {t("library.hero_title", "Welcome to NovelHub")}
-                </h2>
-                <p className="text-xs sm:text-base text-base-content/70 max-w-3xl">
+                </h1>
+                <p className="text-xs sm:text-base text-base-content/75 max-w-3xl">
                   {t(
                     "library.hero_desc",
                     "Your personal, fast, and highly customizable local light novel library.",
@@ -1112,7 +1151,7 @@ export const LibraryWorkspace = () => {
 
               <div className="mt-3.5 sm:mt-5 grid grid-cols-3 overflow-hidden rounded-xl border border-base-200 bg-base-100 shadow-2xs">
                 <div className="p-2 sm:p-4 text-center sm:text-left">
-                  <div className="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-base-content/50 truncate">
+                  <div className="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-base-content/65 truncate">
                     {t("library.books_indexed", "books indexed")}
                   </div>
                   <div className="mt-0.5 sm:mt-1.5 text-lg sm:text-2xl font-black">
@@ -1120,7 +1159,7 @@ export const LibraryWorkspace = () => {
                   </div>
                 </div>
                 <div className="border-l border-base-200 p-2 sm:p-4 text-center sm:text-left">
-                  <div className="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-base-content/50 truncate">
+                  <div className="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-base-content/65 truncate">
                     {t("library.series_tracked", "series tracked")}
                   </div>
                   <div className="mt-0.5 sm:mt-1.5 text-lg sm:text-2xl font-black">
@@ -1128,7 +1167,7 @@ export const LibraryWorkspace = () => {
                   </div>
                 </div>
                 <div className="border-l border-base-200 p-2 sm:p-4 text-center sm:text-left">
-                  <div className="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-base-content/50 truncate">
+                  <div className="text-[10px] sm:text-[11px] font-medium uppercase tracking-wider text-base-content/65 truncate">
                     {t("library.need_review", "need review")}
                   </div>
                   <div className="mt-0.5 sm:mt-1.5 text-lg sm:text-2xl font-black text-secondary">
@@ -1139,8 +1178,8 @@ export const LibraryWorkspace = () => {
             </div>
           </section>
 
-          {/* Mobile & Tablet: Recently Read (Option 1) */}
-          <div className="xl:hidden">
+          {/* Mobile & Tablet: Recently Read */}
+          {!isXl && (
             <RecentlyReadPanel
               className="mt-0"
               items={recentReading}
@@ -1151,10 +1190,9 @@ export const LibraryWorkspace = () => {
               }
               t={t}
             />
-          </div>
+          )}
 
-          {(!publicSettings ||
-            publicSettings.home_sections.random_books !== false) && (
+          {showRandomShelf && (
             <HorizontalBookShelf
               title={t("library.random_books", "Random books")}
               subtitle={t(
@@ -1163,11 +1201,12 @@ export const LibraryWorkspace = () => {
               )}
               icon={
                 <span className="grid h-8 w-8 sm:h-10 sm:w-10 place-items-center rounded-lg sm:rounded-xl bg-secondary/10 text-secondary shrink-0">
-                  <Shuffle className="h-4 w-4 sm:h-5 sm:w-5" />
+                  <Shuffle className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
                 </span>
               }
               books={randomBooks}
               onBookClick={openBookDetail}
+              priority
               emptyMessage={t(
                 "library.no_random_books",
                 "Add books to get random suggestions.",
@@ -1175,8 +1214,7 @@ export const LibraryWorkspace = () => {
             />
           )}
 
-          {(!publicSettings ||
-            publicSettings.home_sections.top_books !== false) && (
+          {showTopShelf && (
             <HorizontalBookShelf
               title={t("library.top_books", "Top books")}
               subtitle={t(
@@ -1185,46 +1223,44 @@ export const LibraryWorkspace = () => {
               )}
               icon={
                 <span className="grid h-8 w-8 sm:h-10 sm:w-10 place-items-center rounded-lg sm:rounded-xl bg-primary/10 text-primary shrink-0">
-                  <Flame className="h-4 w-4 sm:h-5 sm:w-5" />
+                  <Flame className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
                 </span>
               }
               onViewAll={() => handleNavClick("hot")}
               viewAllText={t("common.view_all", "View All")}
               books={topBooks}
               onBookClick={openBookDetail}
+              priority={!showRandomShelf}
               emptyMessage={t(
                 "library.no_top_books",
                 "Books will appear here once they start getting reads.",
               )}
             />
           )}
-          {smartFilters
-            .filter((sf) => sf.is_pinned_home)
-            .sort((a, b) => a.home_position - b.home_position)
-            .map((sf) => (
-              <SmartFilterShelf
-                key={sf.id}
-                filter={sf}
-                onEdit={(filter) => {
-                  setEditingSmartFilter(filter);
-                  setShowSmartFilterModal(true);
-                }}
-                onDelete={(id) => deleteSmartFilter.mutate(id)}
-                onBookClick={openBookDetail}
-                onDragStart={(e) => handleDragStart(e, sf.id)}
-                onDragOver={handleDragOver}
-                onDrop={(e) => handleDrop(e, sf.id)}
-              />
-            ))}
+          {pinnedHomeSmartFilters.map((sf) => (
+            <SmartFilterShelf
+              key={sf.id}
+              filter={sf}
+              onEdit={(filter) => {
+                setEditingSmartFilter(filter);
+                setShowSmartFilterModal(true);
+              }}
+              onDelete={(id) => deleteSmartFilter.mutate(id)}
+              onBookClick={openBookDetail}
+              onDragStart={(e) => handleDragStart(e, sf.id)}
+              onDragOver={handleDragOver}
+              onDrop={(e) => handleDrop(e, sf.id)}
+            />
+          ))}
 
-          {/* Mobile & Tablet: Reading Activity / Heatmap (Option 1) */}
-          {hasPermission(user, "user.stats.read") && (
-            <div className="xl:hidden rounded-xl border border-base-300 bg-base-100 p-4 shadow-sm">
+          {/* Mobile & Tablet: Reading Activity / Heatmap */}
+          {!isXl && hasPermission(user, "user.stats.read") && (
+            <div className="rounded-xl border border-base-300 bg-base-100 p-4 shadow-sm">
               <div className="mb-3 flex items-center justify-between gap-2">
-                <h4 className="flex items-center gap-1.5 text-xs font-bold text-base-content/80 whitespace-nowrap overflow-hidden text-ellipsis">
-                  <Activity className="h-4 w-4 shrink-0 text-primary" />
+                <h2 className="flex items-center gap-1.5 text-xs font-bold text-base-content/85 whitespace-nowrap overflow-hidden text-ellipsis">
+                  <Activity className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
                   <span>{t("analytics.short_title", "Activity")}</span>
-                </h4>
+                </h2>
                 <Link
                   to="/analytics"
                   className="text-xs font-semibold text-primary hover:underline shrink-0"
@@ -1242,6 +1278,7 @@ export const LibraryWorkspace = () => {
         <div className="flex flex-wrap gap-1.5 sm:gap-2">
           {availableChips.map((chip) => (
             <button
+              type="button"
               key={chip}
               onClick={() => {
                 setActiveChip(chip);
@@ -1255,6 +1292,7 @@ export const LibraryWorkspace = () => {
                   replace: true,
                 });
               }}
+              aria-pressed={effectiveChip === chip}
               className={`btn btn-xs sm:btn-sm rounded-full border-base-300 ${effectiveChip === chip ? "btn-primary" : "btn-ghost bg-base-100 hover:bg-base-200"}`}
             >
               {t(`library.${chip.toLowerCase().replace(" ", "_")}`, chip)}
@@ -1274,8 +1312,9 @@ export const LibraryWorkspace = () => {
                 setShowSaveSearchModal(true);
               }}
               title={t("library.save_search", "Save current search")}
+              aria-label={t("library.save_search", "Save current search")}
             >
-              <BookmarkPlus className="h-4 w-4" />
+              <BookmarkPlus className="h-4 w-4" aria-hidden="true" />
               <span className="hidden sm:inline">
                 {t("library.save_search", "Save current search")}
               </span>
@@ -1284,6 +1323,7 @@ export const LibraryWorkspace = () => {
           <select
             className="select select-bordered select-sm w-full sm:w-auto bg-base-100"
             value={sort}
+            aria-label={t("library.sort_books", "Sort books")}
             onChange={(e) => {
               const newSort = e.target.value as any;
               setSort(newSort);
@@ -1316,13 +1356,19 @@ export const LibraryWorkspace = () => {
           <div className="mb-3 sm:mb-4 flex items-center justify-between gap-2.5 sm:gap-3">
             <div className="flex items-center gap-2.5 sm:gap-3">
               <span className="grid h-8 w-8 sm:h-10 sm:w-10 place-items-center rounded-lg sm:rounded-xl bg-primary/10 text-primary shrink-0">
-                <LayoutGrid className="h-4 w-4 sm:h-5 sm:w-5" />
+                <LayoutGrid className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
               </span>
               <div>
-                <h3 className="text-base sm:text-lg font-black">
-                  {bookListTitle}
-                </h3>
-                <p className="text-xs sm:text-sm text-base-content/50">
+                {isCatalogPage ? (
+                  <h1 className="text-base sm:text-lg font-black">
+                    {bookListTitle}
+                  </h1>
+                ) : (
+                  <h2 className="text-base sm:text-lg font-black">
+                    {bookListTitle}
+                  </h2>
+                )}
+                <p className="text-xs sm:text-sm text-base-content/65">
                   {numberFormatter.format(books.length)}{" "}
                   {t("library.books_indexed", "books indexed")}
                 </p>
@@ -1335,20 +1381,24 @@ export const LibraryWorkspace = () => {
           <BookGridSkeleton count={12} />
         ) : books.length > 0 ? (
           <>
-            <BookGrid books={books} onBookClick={openBookDetail} />
-            {((activeNav === "bookmarks" && !user && hasMoreBookmarks) ||
-              ((activeNav !== "bookmarks" || !!user) && hasMoreBooks)) && (
+            <BookGrid
+              books={books}
+              onBookClick={openBookDetail}
+              priorityCount={isCatalogPage ? 6 : 0}
+            />
+            {canPaginateList && (
               <div className="mt-8 flex justify-center">
                 <button
+                  type="button"
                   className="btn btn-primary btn-outline"
                   onClick={() =>
-                    activeNav === "bookmarks" && !user
-                      ? fetchNextBookmarks()
+                    activeSmartFilterId
+                      ? fetchNextSfBooks()
                       : fetchNextBooks()
                   }
-                  disabled={isFetchingMoreBookmarks || isFetchingMoreBooks}
+                  disabled={isFetchingListMore}
                 >
-                  {isFetchingMoreBookmarks || isFetchingMoreBooks ? (
+                  {isFetchingListMore ? (
                     <span className="loading loading-spinner loading-sm"></span>
                   ) : (
                     t("common.load_more", "Load more")
@@ -1359,11 +1409,11 @@ export const LibraryWorkspace = () => {
           </>
         ) : (
           <div className="rounded-xl border border-dashed border-base-300 bg-base-100 p-12 text-center shadow-2xs">
-            <BookOpen className="mx-auto mb-3 h-10 w-10 text-base-content/25" />
-            <p className="font-bold text-base-content/70">
+            <BookOpen className="mx-auto mb-3 h-10 w-10 text-base-content/35" aria-hidden="true" />
+            <p className="font-bold text-base-content/75">
               {t("library.no_books_found", "No books found")}
             </p>
-            <p className="mt-1 text-sm text-base-content/45">
+            <p className="mt-1 text-sm text-base-content/65">
               {t(
                 "library.no_books_found_hint",
                 "Try another filter or add books to your library.",
@@ -1377,7 +1427,12 @@ export const LibraryWorkspace = () => {
 
   return (
     <div className="drawer lg:drawer-open bg-base-100 min-h-screen font-sans">
-      <input id="main-drawer" type="checkbox" className="drawer-toggle" />
+      <input
+        id="main-drawer"
+        type="checkbox"
+        className="drawer-toggle"
+        aria-label={t("common.toggle_sidebar", "Toggle sidebar")}
+      />
 
       <div className="drawer-content flex flex-col h-screen overflow-hidden">
         <TopNav showSidebarToggle={true} />
@@ -1386,9 +1441,20 @@ export const LibraryWorkspace = () => {
           <div
             className={`mx-auto grid w-full max-w-[1700px] grid-cols-1 gap-3 sm:gap-5 ${isCatalogPage || book_id ? "" : "xl:grid-cols-[minmax(0,1fr)_300px] 2xl:grid-cols-[minmax(0,1fr)_320px]"}`}
           >
-            <main className="min-w-0 flex flex-col gap-3 sm:gap-5 animate-page-enter">
+            <main
+              id="main-content"
+              className="min-w-0 flex flex-col gap-3 sm:gap-5 animate-page-enter"
+            >
               {book_id ? (
-                <BookDetailPage />
+                <Suspense
+                  fallback={
+                    <div className="flex min-h-[50vh] items-center justify-center">
+                      <span className="loading loading-spinner loading-lg text-primary" />
+                    </div>
+                  }
+                >
+                  <BookDetailPage />
+                </Suspense>
               ) : isMetadataIndex ? (
                 renderMetadataIndex()
               ) : (
@@ -1396,8 +1462,8 @@ export const LibraryWorkspace = () => {
               )}
             </main>
 
-            {!isCatalogPage && !book_id && (
-              <aside className="hidden xl:flex min-w-0 xl:sticky xl:top-0 xl:self-start flex-col gap-5">
+            {isXl && !isCatalogPage && !book_id && (
+              <aside className="flex min-w-0 xl:sticky xl:top-0 xl:self-start flex-col gap-5">
                 <RecentlyReadPanel
                   className="mt-0"
                   items={recentReading}
@@ -1411,10 +1477,10 @@ export const LibraryWorkspace = () => {
                 {hasPermission(user, "user.stats.read") && (
                   <div className="rounded-xl border border-base-300 bg-base-100 p-4 shadow-sm">
                     <div className="mb-3 flex items-center justify-between gap-2">
-                      <h4 className="flex items-center gap-1.5 text-xs font-bold text-base-content/80 whitespace-nowrap overflow-hidden text-ellipsis">
-                        <Activity className="h-4 w-4 shrink-0 text-primary" />
+                      <h3 className="flex items-center gap-1.5 text-xs font-bold text-base-content/85 whitespace-nowrap overflow-hidden text-ellipsis">
+                        <Activity className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
                         <span>{t("analytics.short_title", "Activity")}</span>
-                      </h4>
+                      </h3>
                       <Link
                         to="/analytics"
                         className="text-xs font-semibold text-primary hover:underline shrink-0"
@@ -1473,27 +1539,36 @@ export const LibraryWorkspace = () => {
       />
 
       {showSmartFilterModal && (
-        <SmartFilterBuilderModal
-          isOpen={showSmartFilterModal}
-          onClose={() => {
-            setShowSmartFilterModal(false);
-            setEditingSmartFilter(null);
-          }}
-          filterToEdit={editingSmartFilter}
-        />
+        <Suspense fallback={null}>
+          <SmartFilterBuilderModal
+            isOpen={showSmartFilterModal}
+            onClose={() => {
+              setShowSmartFilterModal(false);
+              setEditingSmartFilter(null);
+            }}
+            filterToEdit={editingSmartFilter}
+          />
+        </Suspense>
       )}
 
-      <UserProfile />
+      {isProfileModalOpen && user && (
+        <Suspense fallback={null}>
+          <UserProfile />
+        </Suspense>
+      )}
+
       {showNewCollectionModal && (
-        <ClubSharingModal
-          isOpen={showNewCollectionModal}
-          onClose={() => setShowNewCollectionModal(false)}
-          kind="collection"
-          initialName={newCollectionName}
-          accessRole="owner"
-          isSubmitting={creatingCollection}
-          onSaveSettings={handleCreateCollectionClub}
-        />
+        <Suspense fallback={null}>
+          <ClubSharingModal
+            isOpen={showNewCollectionModal}
+            onClose={() => setShowNewCollectionModal(false)}
+            kind="collection"
+            initialName={newCollectionName}
+            accessRole="owner"
+            isSubmitting={creatingCollection}
+            onSaveSettings={handleCreateCollectionClub}
+          />
+        </Suspense>
       )}
 
       {showSaveSearchModal && (
@@ -1528,10 +1603,14 @@ export const LibraryWorkspace = () => {
               className="p-4 sm:p-6 overflow-y-auto flex-1 min-h-0 flex flex-col gap-4"
             >
               <div className="flex flex-col gap-1.5 w-full">
-                <label className="text-sm font-medium pl-1">
+                <label
+                  htmlFor="smart-collection-name-input"
+                  className="text-sm font-medium pl-1"
+                >
                   {t("library.smart_collection_name", "Smart collection name")}
                 </label>
                 <input
+                  id="smart-collection-name-input"
                   type="text"
                   className="input input-bordered w-full"
                   value={smartCollectionName}
@@ -1539,7 +1618,7 @@ export const LibraryWorkspace = () => {
                   required
                   autoFocus
                 />
-                <span className="text-xs text-base-content/50 pl-1">
+                <span className="text-xs text-base-content/65 pl-1">
                   {t(
                     "library.save_search_desc",
                     "Saves the current filters so you can reopen this exact view later.",

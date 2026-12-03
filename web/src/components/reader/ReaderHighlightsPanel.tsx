@@ -4,7 +4,6 @@ import {
   FileText,
   Filter,
   Image as ImageIcon,
-  MessageSquare,
   Pencil,
   Search,
   Sparkles,

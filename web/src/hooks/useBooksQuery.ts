@@ -58,7 +58,7 @@ export function useGuestBookmarkedBooksQuery(
   });
 }
 
-export function useHotBooksQuery(limit = 6) {
+export function useHotBooksQuery(limit = 6, enabled = true) {
   return useQuery<Book[]>({
     queryKey: ["books", "hot", limit],
     queryFn: async () => {
@@ -68,10 +68,11 @@ export function useHotBooksQuery(limit = 6) {
       return res.data || [];
     },
     staleTime: 1000 * 60,
+    enabled,
   });
 }
 
-export function useRandomBooksQuery(limit = 8) {
+export function useRandomBooksQuery(limit = 8, enabled = true) {
   return useQuery<Book[]>({
     queryKey: ["books", "random", limit],
     queryFn: async () => {
@@ -82,11 +83,11 @@ export function useRandomBooksQuery(limit = 8) {
     },
     refetchOnWindowFocus: false,
     staleTime: 1000 * 30,
+    enabled,
   });
 }
 
 export function useSendBookToEmailMutation() {
-  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async ({
       book_id,

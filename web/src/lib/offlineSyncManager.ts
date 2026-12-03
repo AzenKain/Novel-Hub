@@ -32,7 +32,7 @@ export async function flushSyncQueue(): Promise<number> {
             syncedCount++;
           }
         }
-      } catch (err) {
+      } catch {
         if (typeof navigator !== "undefined" && !navigator.onLine) {
           break;
         }

@@ -63,10 +63,10 @@ export const ReadAlongCard: React.FC<ReadAlongCardProps> = ({
     <div className="rounded-2xl border border-base-300 bg-base-100 p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Headphones className="w-4 h-4 text-primary" />
-          <h3 className="text-sm font-bold">
+          <Headphones className="w-4 h-4 text-primary" aria-hidden="true" />
+          <h2 className="text-sm font-bold">
             {t("read_along.title", "Read-Along & Audio Pairing")}
-          </h3>
+          </h2>
         </div>
         {canEdit && (
           <button
@@ -95,6 +95,10 @@ export const ReadAlongCard: React.FC<ReadAlongCardProps> = ({
               type="text"
               className="input input-bordered input-xs flex-1 min-w-[160px]"
               placeholder={t(
+                "read_along.search_partner_placeholder",
+                "Search book or audiobook title to link...",
+              )}
+              aria-label={t(
                 "read_along.search_partner_placeholder",
                 "Search book or audiobook title to link...",
               )}
@@ -203,6 +207,10 @@ export const ReadAlongCard: React.FC<ReadAlongCardProps> = ({
                     <img
                       src={getMediaUrl(partnerCover)}
                       alt={partnerTitle}
+                      width={32}
+                      height={44}
+                      loading="lazy"
+                      decoding="async"
                       className="h-11 w-8 rounded object-cover shrink-0"
                     />
                   ) : (

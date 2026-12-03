@@ -7,6 +7,7 @@ interface BookGridProps {
   books: Book[];
   onBookClick: (book: Book) => void;
   compact?: boolean;
+  priorityCount?: number;
 }
 
 export const BookCardSkeleton: React.FC<{ compact?: boolean }> = ({
@@ -19,7 +20,7 @@ export const BookCardSkeleton: React.FC<{ compact?: boolean }> = ({
       className={`relative ${compact ? "aspect-3/4" : "aspect-[3/4.12]"} w-full animate-shimmer rounded-t-xl`}
     />
     <div
-      className={`card-body ${compact ? "p-1.5 gap-1.5" : "p-2.5 gap-2"} flex-1 flex flex-col justify-start`}
+      className={`card-body ${compact ? "p-1.5 gap-1 min-h-[3.5rem]" : "p-2 gap-1.5 min-h-[4.75rem]"} flex-1 flex flex-col justify-start`}
     >
       <div className="h-3.5 w-4/5 rounded-md animate-shimmer" />
       <div className="h-3 w-1/2 rounded-md animate-shimmer opacity-70" />
@@ -44,33 +45,43 @@ export const BookGridSkeleton: React.FC<{
   </section>
 );
 
-export const BookGrid: React.FC<BookGridProps> = ({
-  books,
-  onBookClick,
-  compact,
-}) => {
-  const { t } = useTranslation();
-  if (!books || books.length === 0) {
-    return null;
-  }
+export const BookGrid: React.FC<BookGridProps> = React.memo(
+  ({ books, onBookClick, compact, priorityCount = 6 }) => {
+    const { t } = useTranslation();
+    if (!books || books.length === 0) {
+      return null;
+    }
 
-  return (
-    <section
-      className={
-        compact
-          ? "grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 2xl:grid-cols-7"
-          : "grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6"
-      }
-      aria-label={t("library.book_grid")}
-    >
-      {books.map((book) => (
-        <BookCard
-          key={book.id}
-          book={book}
-          onClick={onBookClick}
-          compact={compact}
-        />
-      ))}
-    </section>
-  );
-};
+    return (
+      <section
+        className={
+          compact
+            ? "grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 2xl:grid-cols-7"
+            : "grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6"
+        }
+        aria-label={t("library.book_grid")}
+      >
+        {books.map((book, idx) => (
+          <div
+            key={book.id}
+            style={
+              idx >= priorityCount
+                ? {
+                    contentVisibility: "auto",
+                    containIntrinsicSize: compact ? "auto 240px" : "auto 330px",
+                  }
+                : undefined
+            }
+          >
+            <BookCard
+              book={book}
+              onClick={onBookClick}
+              compact={compact}
+              priority={idx < priorityCount}
+            />
+          </div>
+        ))}
+      </section>
+    );
+  },
+);

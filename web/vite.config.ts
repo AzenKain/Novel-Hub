@@ -137,6 +137,7 @@ export default defineConfig({
         "pwa-512x512.png",
       ],
       manifest: {
+        id: viteBase,
         name: "NovelHub",
         short_name: "NovelHub",
         description: "A modern, local light novel library and reader.",
@@ -166,7 +167,16 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,woff2}"],
-        globIgnores: ["pdfjs/**"],
+        globIgnores: [
+          "pdfjs/**",
+          "assets/PdfReader-*.js",
+          "assets/vendor-pdf-*.js",
+          "assets/WordReader-*.js",
+          "assets/DeckReader-*.js",
+          "assets/GridReader-*.js",
+          "assets/ReadingCardModal-*.js",
+          "assets/html2canvas-*.js",
+        ],
         // Never cache /api: cookie auth, no per-user cache key — user A would get user B's library.
         navigateFallback: `${viteBase}index.html`,
         navigateFallbackDenylist: [
@@ -176,8 +186,18 @@ export default defineConfig({
           new RegExp(`^${basePrefixRegex}\\/storage\\/`),
           new RegExp(`^${basePrefixRegex}\\/public\\/`),
           new RegExp(`^${basePrefixRegex}\\/pdfjs\\/`),
+          new RegExp(`^${basePrefixRegex}\\/robots\\.txt$`),
         ],
         runtimeCaching: [
+          {
+            urlPattern: new RegExp(`^${basePrefixRegex}\\/assets\\/.*\\.(?:js|css)$`),
+            handler: "CacheFirst",
+            options: {
+              cacheName: "lazy-assets",
+              expiration: { maxEntries: 80, maxAgeSeconds: 60 * 60 * 24 * 30 },
+              cacheableResponse: { statuses: [0, 200] },
+            },
+          },
           {
             urlPattern: new RegExp(`^${basePrefixRegex}\\/locales\\/.*\\.json$`),
             handler: "StaleWhileRevalidate",
@@ -215,27 +235,34 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (!id.includes("node_modules")) {
+          const normalized = id.replace(/\\/g, "/");
+          if (!normalized.includes("/node_modules/")) {
             return;
           }
-          const sep = path.sep;
           if (
-            id.includes(`${sep}react${sep}`) ||
-            id.includes(`${sep}react-dom${sep}`) ||
-            id.includes(`${sep}react-router`) ||
-            id.includes(`${sep}scheduler${sep}`)
+            normalized.includes("/react/") ||
+            normalized.includes("/react-dom/") ||
+            normalized.includes("/react-router") ||
+            normalized.includes("/scheduler/")
           ) {
             return "vendor-react";
           }
-          if (id.includes(`${sep}@tanstack${sep}`)) {
+          if (normalized.includes("/@tanstack/")) {
             return "vendor-query";
           }
-          if (id.includes(`${sep}pdfjs-dist${sep}`)) {
+          if (normalized.includes("/pdfjs-dist/")) {
             return "vendor-pdf";
           }
           if (
-            id.includes(`${sep}lucide-react${sep}`) ||
-            id.includes(`${sep}react-toastify${sep}`)
+            normalized.includes("/i18next") ||
+            normalized.includes("/react-i18next/")
+          ) {
+            return "vendor-i18n";
+          }
+          if (
+            normalized.includes("/lucide-react/") ||
+            normalized.includes("/react-toastify/") ||
+            normalized.includes("/zustand/")
           ) {
             return "vendor-ui";
           }

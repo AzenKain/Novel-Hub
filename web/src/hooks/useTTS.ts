@@ -152,7 +152,7 @@ function subSplitLongChunk(
       curStart,
       Math.min(end, curStart + maxChunkLen),
     );
-    const match = windowText.slice(150).search(/[,，、؛\u060C;:\-]\s*|\s+/u);
+    const match = windowText.slice(150).search(/[,，、؛\u060C;:-]\s*|\s+/u);
     let splitPos = end;
     if (match !== -1) {
       splitPos = curStart + 150 + match + 1;
@@ -590,7 +590,7 @@ export function useTTS(options?: UseTTSOptions) {
         let wordStart = rawLocalIdx;
         while (
           wordStart < textToSpeak.length &&
-          /[\s"“«'‘(\[<{]/.test(textToSpeak[wordStart])
+          /[\s"“«'‘([<{]/.test(textToSpeak[wordStart])
         ) {
           wordStart++;
         }

@@ -133,6 +133,10 @@ export const UserTable: React.FC<UserTableProps> = ({
                                 item.updated_at,
                               )}
                               alt={item.full_name || item.email}
+                              width={32}
+                              height={32}
+                              loading="lazy"
+                              decoding="async"
                               className="w-full h-full object-cover"
                               onError={(e) => {
                                 (e.target as HTMLElement).style.display =
@@ -201,66 +205,78 @@ export const UserTable: React.FC<UserTableProps> = ({
                         <>
                           {canManage && (
                             <button
+                              type="button"
                               onClick={() => onEdit(item)}
                               className="btn btn-ghost join-item btn-sm"
                               title={t("admin.action_edit_user", "Edit user")}
+                              aria-label={`${t("admin.action_edit_user", "Edit user")}: ${item.full_name || item.email}`}
                             >
-                              <UserCog className="h-4 w-4" />
+                              <UserCog className="h-4 w-4" aria-hidden="true" />
                             </button>
                           )}
                           {canManage && (
                             <button
+                              type="button"
                               onClick={() => onPassword(item)}
                               className="btn btn-ghost join-item btn-sm text-warning hover:bg-warning/10"
                               title={t(
                                 "admin.action_change_password",
                                 "Change password",
                               )}
+                              aria-label={`${t("admin.action_change_password", "Change password")}: ${item.full_name || item.email}`}
                             >
-                              <KeyRound className="h-4 w-4" />
+                              <KeyRound className="h-4 w-4" aria-hidden="true" />
                             </button>
                           )}
                           {canManage && (
                             <button
+                              type="button"
                               onClick={() => onRoles(item)}
                               className="btn btn-ghost join-item btn-sm text-success hover:bg-success/10"
                               title={t(
                                 "admin.action_manage_roles",
                                 "Manage roles",
                               )}
+                              aria-label={`${t("admin.action_manage_roles", "Manage roles")}: ${item.full_name || item.email}`}
                             >
-                              <Shield className="h-4 w-4" />
+                              <Shield className="h-4 w-4" aria-hidden="true" />
                             </button>
                           )}
                           {canManage && onRevokeSessions && (
                             <button
+                              type="button"
                               onClick={() => onRevokeSessions(item)}
                               className="btn btn-ghost join-item btn-sm text-warning hover:bg-warning/10"
                               title={t(
                                 "admin.action_revoke_sessions",
                                 "Revoke all sessions",
                               )}
+                              aria-label={`${t("admin.action_revoke_sessions", "Revoke all sessions")}: ${item.full_name || item.email}`}
                             >
-                              <LogOut className="h-4 w-4" />
+                              <LogOut className="h-4 w-4" aria-hidden="true" />
                             </button>
                           )}
                           <button
+                            type="button"
                             onClick={() => onEmail(item)}
                             className="btn btn-ghost join-item btn-sm text-info hover:bg-info/10"
                             title={t("admin.action_send_email", "Send email")}
+                            aria-label={`${t("admin.action_send_email", "Send email")}: ${item.full_name || item.email}`}
                           >
-                            <Mail className="h-4 w-4" />
+                            <Mail className="h-4 w-4" aria-hidden="true" />
                           </button>
                           {canDelete && (
                             <button
+                              type="button"
                               onClick={() => onDelete(item)}
                               className="btn btn-ghost join-item btn-sm text-error hover:bg-error/10"
                               title={t(
                                 "admin.action_delete_user",
                                 "Delete user",
                               )}
+                              aria-label={`${t("admin.action_delete_user", "Delete user")}: ${item.full_name || item.email}`}
                             >
-                              <Trash2 className="h-4 w-4" />
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
                             </button>
                           )}
                         </>
@@ -268,14 +284,16 @@ export const UserTable: React.FC<UserTableProps> = ({
                         <>
                           {isCallerOwner && (
                             <button
+                              type="button"
                               onClick={() => onRestore(item)}
                               className="btn btn-ghost join-item btn-sm text-success hover:bg-success/10"
                               title={t(
                                 "admin.action_restore_user",
                                 "Restore user",
                               )}
+                              aria-label={`${t("admin.action_restore_user", "Restore user")}: ${item.full_name || item.email}`}
                             >
-                              <RotateCcw className="h-4 w-4" />
+                              <RotateCcw className="h-4 w-4" aria-hidden="true" />
                             </button>
                           )}
                         </>

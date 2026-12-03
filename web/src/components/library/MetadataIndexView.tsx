@@ -32,10 +32,10 @@ export const MetadataIndexView: React.FC<MetadataIndexViewProps> = ({
     <section className="min-h-[calc(100vh-7rem)] rounded-2xl border border-base-200 bg-base-100 p-4 shadow-sm sm:p-6">
       <div className="mb-5 flex flex-col gap-4">
         <div>
-          <h2 className="text-3xl font-black tracking-tight sm:text-4xl">
+          <h1 className="text-3xl font-black tracking-tight sm:text-4xl">
             {section.label}
-          </h2>
-          <p className="mt-1 text-sm text-base-content/50">
+          </h1>
+          <p className="mt-1 text-sm text-base-content/65">
             {/* Server-side filtering matches loaded results. */}
             {filteredItems.length}
             {hasMore ? "+" : ""} {t("library.entries", "entries")}
@@ -53,12 +53,21 @@ export const MetadataIndexView: React.FC<MetadataIndexViewProps> = ({
         </div>
       ) : isSeries ? (
         <div className="grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 items-start">
-          {filteredItems.map((item) => {
+          {filteredItems.map((item, idx) => {
             const cover_url = item.cover_url ? getMediaUrl(item.cover_url) : "";
             return (
               <button
                 key={item.id}
+                type="button"
                 className="group text-left focus-visible:outline-none"
+                style={
+                  idx >= 12
+                    ? {
+                        contentVisibility: "auto",
+                        containIntrinsicSize: "auto 290px",
+                      }
+                    : undefined
+                }
                 onClick={() => onFacetClick(section.type, item, section.nav)}
               >
                 <span className="relative block aspect-[3/4.18] overflow-hidden rounded-lg bg-base-300 shadow-sm ring-1 ring-base-300 transition-[box-shadow,outline-color] duration-200 ease-out group-hover:shadow-md group-hover:ring-primary/35 group-focus-visible:ring-2 group-focus-visible:ring-primary/45">
@@ -66,8 +75,11 @@ export const MetadataIndexView: React.FC<MetadataIndexViewProps> = ({
                     <>
                       <img
                         src={cover_url}
-                        alt={item.name}
-                        loading="lazy"
+                        alt=""
+                        width={180}
+                        height={250}
+                        loading={idx < 6 ? "eager" : "lazy"}
+                        decoding="async"
                         className="absolute inset-0 h-full w-full object-cover transition-[filter] duration-150 ease-out motion-reduce:transition-none group-hover:brightness-105"
                       />
                       <span className="absolute inset-0 bg-primary/0 transition-colors duration-200 ease-out group-hover:bg-primary/3" />

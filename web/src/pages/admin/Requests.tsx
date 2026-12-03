@@ -1,9 +1,11 @@
-import { DeleteConfirmModal } from "@/components/admin/books/DeleteConfirmModal";
+import { getMediaUrl } from "@/config/api";
 import {
   useBookRequestsQuery,
+  useDebounce,
   useDeleteBookRequestMutation,
   useReviewBookRequestMutation,
 } from "@/hooks";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import type { BookRequest, BookRequestStatus } from "@/types";
 import {
   BookOpen,
@@ -14,13 +16,21 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import React, { useState } from "react";
+import React, { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
+
+const DeleteConfirmModal = lazy(() =>
+  import("@/components/admin/books/DeleteConfirmModal").then((m) => ({
+    default: m.DeleteConfirmModal,
+  })),
+);
 
 export const Requests: React.FC = () => {
   const { t } = useTranslation();
+  useDocumentTitle(t("admin.requests", "Book Requests"));
   const [statusFilter, setStatusFilter] = useState<BookRequestStatus | "">("");
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearch = useDebounce(searchQuery, 300);
   const [reviewing, setReviewing] = useState<BookRequest | null>(null);
   const [reviewStatus, setReviewStatus] =
     useState<BookRequestStatus>("approved");
@@ -31,7 +41,7 @@ export const Requests: React.FC = () => {
   const query = useBookRequestsQuery({
     scope: "all",
     status: statusFilter,
-    q: searchQuery,
+    q: debouncedSearch,
     limit: 50,
     offset: 0,
   });
@@ -91,12 +101,14 @@ export const Requests: React.FC = () => {
               type="text"
               className="input input-bordered input-sm pl-8 w-full sm:w-56"
               placeholder={t("common.search", "Search...")}
+              aria-label={t("common.search", "Search")}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
           </div>
           <select
             className="select select-bordered select-sm w-full sm:w-auto"
+            aria-label={t("common.status", "Status")}
             value={statusFilter}
             onChange={(e) =>
               setStatusFilter(e.target.value as BookRequestStatus | "")
@@ -141,8 +153,12 @@ export const Requests: React.FC = () => {
                     <div className="flex items-start gap-3">
                       {item.cover_url ? (
                         <img
-                          src={item.cover_url}
+                          src={getMediaUrl(item.cover_url)}
                           alt={item.title}
+                          width={40}
+                          height={56}
+                          loading="lazy"
+                          decoding="async"
                           className="h-14 w-10 object-cover rounded shrink-0"
                         />
                       ) : (
@@ -185,6 +201,7 @@ export const Requests: React.FC = () => {
                         className="btn btn-ghost btn-xs text-success gap-1"
                         onClick={() => openReview(item, "approved")}
                         title={t("requests.review_btn", "Review")}
+                        aria-label={t("requests.review_btn", "Review")}
                       >
                         <Check className="h-3.5 w-3.5" />
                       </button>
@@ -199,6 +216,7 @@ export const Requests: React.FC = () => {
                         type="button"
                         className="btn btn-ghost btn-xs text-error"
                         onClick={() => setDeleteTarget(item)}
+                        aria-label={t("common.delete", "Delete")}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -228,8 +246,12 @@ export const Requests: React.FC = () => {
                           <div className="flex items-center gap-2.5">
                             {item.cover_url ? (
                               <img
-                                src={item.cover_url}
+                                src={getMediaUrl(item.cover_url)}
                                 alt={item.title}
+                                width={32}
+                                height={44}
+                                loading="lazy"
+                                decoding="async"
                                 className="h-11 w-8 object-cover rounded shrink-0"
                               />
                             ) : (
@@ -267,6 +289,7 @@ export const Requests: React.FC = () => {
                               className="btn btn-ghost btn-xs text-success"
                               onClick={() => openReview(item, "approved")}
                               title={t("requests.review_btn", "Review")}
+                              aria-label={t("requests.review_btn", "Review")}
                             >
                               <Check className="h-3.5 w-3.5" />
                             </button>
@@ -281,6 +304,7 @@ export const Requests: React.FC = () => {
                               type="button"
                               className="btn btn-ghost btn-xs text-error"
                               onClick={() => setDeleteTarget(item)}
+                              aria-label={t("common.delete", "Delete")}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
@@ -297,7 +321,10 @@ export const Requests: React.FC = () => {
       </div>
 
       {reviewing && (
-        <dialog className="modal modal-open">
+        <dialog
+          className="modal modal-open"
+          aria-label={reviewing.title}
+        >
           <div className="modal-box w-[95vw] sm:w-full max-w-md max-h-[90dvh] overflow-y-auto space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-lg truncate">{reviewing.title}</h3>
@@ -305,6 +332,7 @@ export const Requests: React.FC = () => {
                 type="button"
                 className="btn btn-sm btn-circle btn-ghost"
                 onClick={() => setReviewing(null)}
+                aria-label={t("common.close", "Close")}
               >
                 <X className="h-4 w-4" />
               </button>
@@ -318,6 +346,7 @@ export const Requests: React.FC = () => {
                 </label>
                 <select
                   className="select select-bordered select-sm w-full"
+                  aria-label={t("common.status", "Status")}
                   value={reviewStatus}
                   onChange={(e) =>
                     setReviewStatus(e.target.value as BookRequestStatus)
@@ -395,22 +424,26 @@ export const Requests: React.FC = () => {
         </dialog>
       )}
 
-      <DeleteConfirmModal
-        open={Boolean(deleteTarget)}
-        title={t("requests.delete_title", "Delete Request")}
-        message={t(
-          "requests.delete_confirm",
-          "Are you sure you want to delete this book request?",
-        )}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={() => {
-          if (!deleteTarget) return;
-          deleteMutation.mutate(deleteTarget.id, {
-            onSuccess: () => setDeleteTarget(null),
-          });
-        }}
-        loading={deleteMutation.isPending}
-      />
+      {deleteTarget && (
+        <Suspense fallback={null}>
+          <DeleteConfirmModal
+            open
+            title={t("requests.delete_title", "Delete Request")}
+            message={t(
+              "requests.delete_confirm",
+              "Are you sure you want to delete this book request?",
+            )}
+            onClose={() => setDeleteTarget(null)}
+            onConfirm={() => {
+              if (!deleteTarget) return;
+              deleteMutation.mutate(deleteTarget.id, {
+                onSuccess: () => setDeleteTarget(null),
+              });
+            }}
+            loading={deleteMutation.isPending}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

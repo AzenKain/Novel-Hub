@@ -1,5 +1,7 @@
 import { getMediaUrl } from "@/config/api";
-import { LanguageSwitcher, ThemeController } from "@/components/ui";
+import { withBasePath } from "@/config/basePath";
+import { LanguageSwitcher } from "@/components/ui/LanguageSwitcher";
+import { ThemeController } from "@/components/ui/ThemeController";
 import { useLogoutMutation } from "@/hooks";
 import { usePublicSettings } from "@/hooks/useSettings";
 import { useAuthStore } from "@/stores";
@@ -28,7 +30,7 @@ export function AdminLayout() {
   const location = useLocation();
   const { t } = useTranslation();
   const settings = usePublicSettings();
-  const siteLogo = settings?.site?.logo || "/logo.svg";
+  const siteLogo = withBasePath(settings?.site?.logo || "/logo.svg");
   const siteTitle = settings?.site?.title || "NovelHub";
 
   const handleLogout = () => {
@@ -109,7 +111,18 @@ export function AdminLayout() {
 
   return (
     <div className="drawer lg:drawer-open bg-base-200 min-h-screen font-sans">
-      <input id="admin-drawer" type="checkbox" className="drawer-toggle" />
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-primary focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-primary-content focus:shadow-lg"
+      >
+        {t("common.skip_to_content", "Skip to content")}
+      </a>
+      <input
+        id="admin-drawer"
+        type="checkbox"
+        className="drawer-toggle"
+        aria-label={t("common.toggle_sidebar", "Toggle Sidebar")}
+      />
 
       <div className="drawer-content flex flex-col min-w-0 h-screen overflow-hidden">
         <div className="navbar bg-base-100 shadow-sm lg:hidden border-b border-base-200 px-3 sm:px-4">
@@ -119,7 +132,7 @@ export function AdminLayout() {
               aria-label={t("common.toggle_sidebar", "Toggle Sidebar")}
               className="btn btn-square btn-ghost btn-sm sm:btn-md"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-5 h-5" aria-hidden="true" />
             </label>
             <Link
               to="/"
@@ -130,6 +143,8 @@ export function AdminLayout() {
                 <img
                   src={siteLogo}
                   alt={t("common.alt_logo", "Logo")}
+                  width={36}
+                  height={36}
                   className="h-9 w-auto max-w-12 object-contain drop-shadow-xs"
                 />
               ) : (
@@ -141,7 +156,7 @@ export function AdminLayout() {
                 <span className="font-sans text-lg font-black tracking-tight text-base-content leading-none">
                   {siteTitle}
                 </span>
-                <span className="mt-0.5 text-[10px] font-semibold uppercase tracking-wider text-base-content/50">
+                <span className="mt-0.5 text-[10px] font-semibold uppercase tracking-wider text-base-content/60">
                   {t("admin.panel", "Admin Panel")}
                 </span>
               </div>
@@ -149,7 +164,7 @@ export function AdminLayout() {
           </div>
         </div>
 
-        <main className="flex-1 overflow-auto bg-base-200/50">
+        <main id="main-content" className="flex-1 overflow-auto bg-base-200/50">
           <Outlet />
         </main>
       </div>
@@ -157,19 +172,21 @@ export function AdminLayout() {
       <div className="drawer-side z-20 border-r border-base-200 shadow-xl lg:shadow-none">
         <label
           htmlFor="admin-drawer"
-          aria-label="close sidebar"
+          aria-label={t("common.close", "Close sidebar")}
           className="drawer-overlay"
         ></label>
         <aside className="bg-base-100 w-64 min-h-full flex flex-col">
           <div className="h-20 flex flex-col justify-center px-3 border-b border-base-200">
             <Link
               to="/"
-              className="flex items-center gap-2.5 px-2 hover:opacity-80 transition-opacity cursor-pointer text-left focus:outline-none"
+              className="flex items-center gap-2.5 px-2 hover:opacity-80 transition-opacity cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-lg py-1"
             >
               {siteLogo ? (
                 <img
                   src={siteLogo}
                   alt={t("common.alt_logo", "Logo")}
+                  width={44}
+                  height={44}
                   className="h-11 w-auto max-w-14 object-contain shrink-0 drop-shadow-sm"
                 />
               ) : (
@@ -178,10 +195,10 @@ export function AdminLayout() {
                 </div>
               )}
               <div>
-                <h1 className="font-sans text-lg font-black leading-none tracking-tight text-base-content">
+                <span className="block font-sans text-lg font-black leading-none tracking-tight text-base-content">
                   {siteTitle}
-                </h1>
-                <p className="mt-1 text-[11px] font-semibold uppercase tracking-widest text-base-content/50">
+                </span>
+                <p className="mt-1 text-[11px] font-semibold uppercase tracking-widest text-base-content/60">
                   {t("admin.panel", "Admin Panel")}
                 </p>
               </div>
@@ -197,13 +214,13 @@ export function AdminLayout() {
                   <li key={item.name}>
                     <Link
                       to={item.path}
-                      className={
+                      className={`focus-visible:ring-2 focus-visible:ring-primary ${
                         isActive
                           ? "active bg-primary/10 text-primary font-bold"
                           : "text-base-content/80 font-medium"
-                      }
+                      }`}
                     >
-                      <Icon className="w-5 h-5 opacity-70" />
+                      <Icon className="w-5 h-5 opacity-70" aria-hidden="true" />
                       {item.name}
                     </Link>
                   </li>

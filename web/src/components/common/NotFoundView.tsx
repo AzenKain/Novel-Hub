@@ -2,7 +2,8 @@ import React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, BookOpen, BookX, Compass, Search } from "lucide-react";
-import { usePublicSettings } from "@/hooks/useSettings";
+import { withBasePath } from "@/config/basePath";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 export interface NotFoundViewProps {
   type?: "book" | "page";
@@ -21,9 +22,9 @@ export const NotFoundView: React.FC<NotFoundViewProps> = ({
 }) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const publicSettings = usePublicSettings();
+  const publicSettings = useSettingsStore((s) => s.publicSettings);
 
-  const siteLogo = publicSettings?.site?.logo || "/logo.svg";
+  const siteLogo = publicSettings?.site?.logo || withBasePath("/logo.svg");
   const siteTitle = publicSettings?.site?.title || "NovelHub";
 
   const defaultTitle =
@@ -56,13 +57,16 @@ export const NotFoundView: React.FC<NotFoundViewProps> = ({
   };
 
   return (
-    <div className="relative flex min-h-screen w-full flex-col items-center justify-center overflow-hidden bg-base-100 px-4 py-12 text-base-content selection:bg-primary/20 transition-colors duration-200">
+    <main
+      id="main-content"
+      className="relative flex min-h-screen w-full flex-col items-center justify-center overflow-hidden bg-base-100 px-4 py-12 text-base-content selection:bg-primary/20 transition-colors duration-200"
+    >
       {/* Ambient background glow */}
       <div className="pointer-events-none absolute -top-32 -left-32 h-96 w-96 rounded-full bg-primary/15 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-32 -right-32 h-96 w-96 rounded-full bg-secondary/15 blur-3xl" />
       <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_0%,var(--color-base-100)_70%)] opacity-70" />
 
-      <div className="relative z-10 flex w-full max-w-md flex-col items-center text-center animate-in fade-in zoom-in-95 duration-200">
+      <div className="relative z-10 flex w-full max-w-md flex-col items-center text-center">
         {/* Site Logo & Brand Pill from Stores */}
         <Link
           to="/"
@@ -72,8 +76,11 @@ export const NotFoundView: React.FC<NotFoundViewProps> = ({
           {siteLogo ? (
             <img
               src={siteLogo}
-              alt={siteTitle}
-              className="h-6 w-auto max-w-8 object-contain drop-shadow-xs transition-transform duration-200 group-hover:scale-105"
+              alt=""
+              width={24}
+              height={24}
+              decoding="async"
+              className="h-6 w-6 object-contain drop-shadow-xs transition-transform duration-200 group-hover:scale-105"
             />
           ) : (
             <div className="flex h-6 w-6 items-center justify-center rounded-md bg-linear-to-br from-primary to-secondary text-[10px] font-bold text-primary-content shadow-xs">
@@ -143,6 +150,6 @@ export const NotFoundView: React.FC<NotFoundViewProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </main>
   );
 };

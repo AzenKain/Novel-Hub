@@ -165,6 +165,7 @@ export const ConvertBookModal: React.FC<ConvertBookModalProps> = ({
                 </label>
                 <select
                   className="select select-bordered w-full font-medium"
+                  aria-label={t("book.select_source_file", "Source file")}
                   value={selectedFileId}
                   onChange={(e) => handleSourceFileChange(e.target.value)}
                 >

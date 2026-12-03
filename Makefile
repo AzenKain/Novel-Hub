@@ -11,7 +11,7 @@ endif
 .DEFAULT_GOAL := help
 
 .PHONY: help dev api-dev web-dev run build \
-	web-install web-typecheck web-build \
+	web-install web-lint web-typecheck web-build \
 	test test-go test-web sqlc vet tidy format check \
 	docker-build docker-up docker-down docker-build-multi \
 	build-native-all build-native-win build-native-linux build-native-mac
@@ -32,6 +32,7 @@ help:
 	@echo   make tidy               - Tidy Go module dependencies
 	@echo   make format             - Format Go and frontend source files
 	@echo   make web-install        - Install frontend dependencies with Bun
+	@echo   make web-lint           - Run strict frontend linter (oxlint)
 	@echo   make web-typecheck      - Run frontend TypeScript typecheck
 	@echo   make web-build          - Typecheck and build frontend assets for embedding
 	@echo   make docker-build       - Build local Docker image $(DOCKER_IMAGE)
@@ -61,6 +62,9 @@ build: web-build
 web-install:
 	cd web && $(BUN) install
 
+web-lint:
+	cd web && $(BUN) run lint
+
 web-typecheck:
 	cd web && $(BUN) run typecheck
 
@@ -88,7 +92,7 @@ format:
 	gofmt -w -s internal cmd pkg db
 	cd web && $(BUN) x prettier --write "src/**/*.{ts,tsx,css,json}"
 
-check: sqlc vet web-typecheck test build
+check: sqlc vet web-lint web-typecheck test build
 
 docker-build:
 	docker build -t $(DOCKER_IMAGE) .

@@ -40,8 +40,9 @@ export const BulkActionToolbar: React.FC<BulkActionToolbarProps> = ({
             onClick={onBulkDownload}
             className="btn btn-primary btn-xs gap-1.5 font-medium shrink-0"
             title={t("common.download", "Download")}
+            aria-label={t("common.download", "Download")}
           >
-            <Download className="h-3.5 w-3.5 shrink-0" />
+            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden xs:inline">{t("common.download", "Download")}</span>
           </button>
         )}
@@ -52,8 +53,9 @@ export const BulkActionToolbar: React.FC<BulkActionToolbarProps> = ({
             onClick={onBulkEditMetadata}
             className="btn btn-neutral btn-xs gap-1.5 font-medium shrink-0"
             title={t("library.bulk_edit_metadata_title", "Edit Metadata")}
+            aria-label={t("library.bulk_edit_metadata_title", "Edit Metadata")}
           >
-            <Layers className="h-3.5 w-3.5 shrink-0" />
+            <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="hidden sm:inline">{t("library.bulk_edit_metadata_title", "Edit Metadata")}</span>
           </button>
         )}
@@ -63,8 +65,9 @@ export const BulkActionToolbar: React.FC<BulkActionToolbarProps> = ({
           onClick={onBulkMove}
           className="btn btn-neutral btn-xs gap-1.5 font-medium shrink-0"
           title={t("library.move_library", "Move Library")}
+          aria-label={t("library.move_library", "Move Library")}
         >
-          <FolderInput className="h-3.5 w-3.5 shrink-0" />
+          <FolderInput className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="hidden sm:inline">{t("library.move_library", "Move Library")}</span>
         </button>
 
@@ -73,8 +76,9 @@ export const BulkActionToolbar: React.FC<BulkActionToolbarProps> = ({
           onClick={onBulkAddTags}
           className="btn btn-neutral btn-xs gap-1.5 font-medium shrink-0"
           title={t("library.add_tags", "Add Tags")}
+          aria-label={t("library.add_tags", "Add Tags")}
         >
-          <Tag className="h-3.5 w-3.5 shrink-0" />
+          <Tag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="hidden sm:inline">{t("library.add_tags", "Add Tags")}</span>
         </button>
 
@@ -83,8 +87,9 @@ export const BulkActionToolbar: React.FC<BulkActionToolbarProps> = ({
           onClick={onBulkDelete}
           className="btn btn-error btn-xs gap-1.5 font-medium shrink-0"
           title={t("common.delete", "Delete")}
+          aria-label={t("common.delete", "Delete")}
         >
-          <Trash2 className="h-3.5 w-3.5 shrink-0" />
+          <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="hidden xs:inline">{t("common.delete", "Delete")}</span>
         </button>
 
@@ -95,8 +100,9 @@ export const BulkActionToolbar: React.FC<BulkActionToolbarProps> = ({
           onClick={onClearSelection}
           className="btn btn-ghost btn-xs btn-circle shrink-0"
           title={t("common.cancel", "Cancel")}
+          aria-label={t("common.cancel", "Cancel")}
         >
-          <X className="h-4 w-4" />
+          <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
     </div>

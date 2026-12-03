@@ -772,7 +772,14 @@
     "remove": "削除",
     "auto": "自動",
     "status": "ステータス",
-    "actions": "操作"
+    "actions": "操作",
+    "main_navigation": "メインナビゲーション",
+    "scroll_left": "左へスクロール",
+    "scroll_right": "右へスクロール",
+    "select": "選択",
+    "show_all": "すべて表示 ({{count}})",
+    "show_less": "表示を減らす",
+    "skip_to_content": "メインコンテンツへスキップ"
   },
   "library": {
     "selected": "選択中",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "メンバーの削除に失敗しました",
     "collection_updated": "コレクションを更新しました",
     "fail_update_collection": "コレクションの更新に失敗しました",
-    "edit_or_share": "編集 & 共有"
+    "edit_or_share": "編集 & 共有",
+    "club_invite_role": "招待ロール",
+    "filter_field": "フィルター項目",
+    "select_book": "{{title}} を選択",
+    "sort_books": "書籍を並べ替え"
   },
   "user": {
     "profile": "プロフィール",
@@ -1570,7 +1581,8 @@
     "status_reading": "読書中",
     "status_read": "既読",
     "status_completed": "完了",
-    "status_abandoned": "中断"
+    "status_abandoned": "中断",
+    "select_file_variant": "書籍ファイル形式を選択"
   },
   "settings": {
     "title": "設定",
@@ -1746,7 +1758,10 @@
     "event_request_created": "書籍リクエスト作成",
     "event_request_approved": "書籍リクエスト承認",
     "event_request_fulfilled": "書籍リクエスト完了",
-    "event_request_rejected": "書籍リクエスト却下"
+    "event_request_rejected": "書籍リクエスト却下",
+    "smtp_tab": "メール / SMTP",
+    "webhooks_tab": "Webhook",
+    "customization_tab": "カスタマイズ"
   },
   "email": {
     "invalid": "有効なメールアドレスを入力してください",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "6桁のPINが間違っています",
     "enter_pin_title": "6桁のPINを入力してください",
     "enter_pin_desc": "6 桁の PIN を入力してキッズ モードを終了し、制限付きコンテンツにアクセスします。",
-    "unlock": "ロックを解除する"
+    "unlock": "ロックを解除する",
+    "enter_pin": "キッズモード PIN"
   },
   "audiobook": {
     "chapters": "オーディオブックの章",
@@ -2058,7 +2074,8 @@
     "play": "再生",
     "calculating_timeline": "タイムラインを計算中...",
     "calculating": "計算中...",
-    "merge_short": "結合"
+    "merge_short": "結合",
+    "chapter_title": "チャプタータイトル"
   },
   "podcasts": {
     "title": "ポッドキャスト",
@@ -2364,7 +2381,8 @@
     "updated": "リクエストステータスを更新しました",
     "update_failed": "ステータスの更新に失敗しました",
     "deleted": "リクエストを削除しました",
-    "delete_failed": "リクエストの削除に失敗しました"
+    "delete_failed": "リクエストの削除に失敗しました",
+    "filter_status": "ステータスでリクエストを絞り込む"
   },
   "read_along": {
     "title": "Read-Along & 音声ペアリング",

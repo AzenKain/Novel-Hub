@@ -772,7 +772,14 @@
     "remove": "Eliminar",
     "auto": "Automático",
     "status": "Estado",
-    "actions": "Acciones"
+    "actions": "Acciones",
+    "main_navigation": "Navegación principal",
+    "scroll_left": "Desplazar a la izquierda",
+    "scroll_right": "Desplazar a la derecha",
+    "select": "Seleccionar",
+    "show_all": "Mostrar todo ({{count}})",
+    "show_less": "Mostrar menos",
+    "skip_to_content": "Ir al contenido principal"
   },
   "library": {
     "selected": "seleccionados",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "Failed to remove member",
     "collection_updated": "Collection updated successfully",
     "fail_update_collection": "Failed to update collection",
-    "edit_or_share": "Edit & Share"
+    "edit_or_share": "Edit & Share",
+    "club_invite_role": "Rol de invitación",
+    "filter_field": "Campo de filtro",
+    "select_book": "Seleccionar {{title}}",
+    "sort_books": "Ordenar libros"
   },
   "user": {
     "profile": "Perfil",
@@ -1570,7 +1581,8 @@
     "status_reading": "Leyendo",
     "status_read": "Leído",
     "status_completed": "Completado",
-    "status_abandoned": "Abandonado"
+    "status_abandoned": "Abandonado",
+    "select_file_variant": "Seleccionar formato de archivo"
   },
   "settings": {
     "title": "Ajustes",
@@ -1746,7 +1758,10 @@
     "event_request_created": "Book Request Created",
     "event_request_approved": "Book Request Approved",
     "event_request_fulfilled": "Book Request Fulfilled",
-    "event_request_rejected": "Book Request Declined"
+    "event_request_rejected": "Book Request Declined",
+    "smtp_tab": "Correo / SMTP",
+    "webhooks_tab": "Webhooks",
+    "customization_tab": "Personalización"
   },
   "email": {
     "invalid": "Introduce una dirección de correo válida",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "PIN de 6 dígitos incorrecto",
     "enter_pin_title": "Ingrese el PIN de 6 dígitos",
     "enter_pin_desc": "Ingrese su PIN de 6 dígitos para salir del Modo Niños y acceder a contenido restringido.",
-    "unlock": "Descubrir"
+    "unlock": "Descubrir",
+    "enter_pin": "PIN del Modo Infantil"
   },
   "audiobook": {
     "chapters": "Capítulos de audiolibros",
@@ -2058,7 +2074,8 @@
     "play": "Reproducir",
     "calculating_timeline": "Calculando la línea de tiempo...",
     "calculating": "Calculando...",
-    "merge_short": "Combinar audio"
+    "merge_short": "Combinar audio",
+    "chapter_title": "Título del capítulo"
   },
   "podcasts": {
     "title": "Pódcasts",
@@ -2364,7 +2381,8 @@
     "updated": "Book request status updated",
     "update_failed": "Failed to update request status",
     "deleted": "Book request removed",
-    "delete_failed": "Failed to delete book request"
+    "delete_failed": "Failed to delete book request",
+    "filter_status": "Filtrar solicitudes por estado"
   },
   "read_along": {
     "title": "Lectura acompañada y Audio",

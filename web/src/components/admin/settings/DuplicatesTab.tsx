@@ -5,8 +5,6 @@ import {
   Copy,
   CheckCircle,
   Trash2,
-  ShieldCheck,
-  HardDrive,
 } from "lucide-react";
 import { useDuplicatesQuery, useDeleteBookFileMutation } from "@/hooks";
 import { getMediaUrl } from "@/config/api";

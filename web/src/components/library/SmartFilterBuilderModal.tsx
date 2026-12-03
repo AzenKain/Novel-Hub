@@ -9,6 +9,7 @@ import {
 import { toast } from "react-toastify";
 import {
   useCreateSmartFilterMutation,
+  useDebounce,
   useUpdateSmartFilterMutation,
 } from "@/hooks";
 import { useMetadataFacetQuery } from "@/hooks/useMetadataQueries";
@@ -162,10 +163,14 @@ export const SmartFilterBuilderModal: React.FC<
         <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 space-y-5">
           {/* Name field */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-semibold uppercase tracking-wider text-base-content/70">
+            <label
+              htmlFor="smart-filter-name"
+              className="block text-xs font-semibold uppercase tracking-wider text-base-content/70"
+            >
               {t("library.filter_name", "Filter Name")}
             </label>
             <input
+              id="smart-filter-name"
               type="text"
               placeholder={t(
                 "library.enter_filter_name",
@@ -302,10 +307,12 @@ const RuleRow: React.FC<RuleRowProps> = ({
             ? "formats"
             : null;
 
-  // Use facet query if applicable
+  const debouncedSearch = useDebounce(searchTerm, 250);
+
+  // Use facet query only when a facet rule field is active
   const { items: facetItems = [], isPending } = useMetadataFacetQuery(
     facetType || "authors",
-    { search: searchTerm },
+    { search: debouncedSearch, enabled: Boolean(facetType) },
   );
 
   return (
@@ -315,6 +322,7 @@ const RuleRow: React.FC<RuleRowProps> = ({
         <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
           {/* Field Selector */}
           <select
+            aria-label={t("library.filter_field", "Filter field")}
             className="select select-bordered h-10 min-h-10 text-sm rounded-xl flex-1 sm:w-44 shrink-0 focus:select-primary transition-all"
             value={rule.field}
             onChange={(e) => onChange("field", e.target.value)}
@@ -349,6 +357,7 @@ const RuleRow: React.FC<RuleRowProps> = ({
         <div className="flex-1 min-w-0 relative w-full">
           {rule.field === "status" && (
             <select
+              aria-label={t("library.rule_status", "Status")}
               className="select select-bordered h-10 min-h-10 text-sm rounded-xl w-full focus:select-primary transition-all"
               value={rule.value}
               onChange={(e) => onChange("value", e.target.value)}
@@ -361,6 +370,7 @@ const RuleRow: React.FC<RuleRowProps> = ({
 
           {rule.field === "rating_gte" && (
             <select
+              aria-label={t("library.rule_rating", "Rating")}
               className="select select-bordered h-10 min-h-10 text-sm rounded-xl w-full focus:select-primary transition-all"
               value={rule.value}
               onChange={(e) => onChange("value", e.target.value)}
@@ -377,6 +387,7 @@ const RuleRow: React.FC<RuleRowProps> = ({
             <div className="w-full relative">
               <input
                 type="text"
+                aria-label={t("library.search_value", "Filter value")}
                 placeholder={
                   rule.field === "format"
                     ? "EPUB, PDF, CBZ..."

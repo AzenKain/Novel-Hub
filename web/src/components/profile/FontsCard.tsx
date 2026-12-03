@@ -176,10 +176,11 @@ export const FontsCard: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="label label-text text-xs p-1">
+                <label htmlFor="custom-font-name" className="label label-text text-xs p-1">
                   {t("font.display_name", "Display Name")}
                 </label>
                 <input
+                  id="custom-font-name"
                   type="text"
                   placeholder="e.g. Bookerly, Literata"
                   value={name}
@@ -190,13 +191,14 @@ export const FontsCard: React.FC = () => {
               </div>
 
               <div>
-                <label className="label label-text text-xs p-1 flex justify-between">
+                <label htmlFor="custom-font-family" className="label label-text text-xs p-1 flex justify-between">
                   <span>{t("font.css_family", "Font Family (CSS)")}</span>
                   <span className="text-[10px] text-base-content/50">
                     {t("common.optional_auto", "Auto-detected")}
                   </span>
                 </label>
                 <input
+                  id="custom-font-family"
                   type="text"
                   placeholder={name ? name : "e.g. 'Bookerly', serif"}
                   value={fontFamily}
@@ -208,10 +210,11 @@ export const FontsCard: React.FC = () => {
 
             {sourceType === "file" ? (
               <div>
-                <label className="label label-text text-xs p-1">
+                <label htmlFor="custom-font-file" className="label label-text text-xs p-1">
                   {t("font.font_file", "Font File (.woff2, .woff, .ttf, .otf)")}
                 </label>
                 <input
+                  id="custom-font-file"
                   type="file"
                   accept=".woff2,.woff,.ttf,.otf"
                   onChange={(e) =>
@@ -223,13 +226,14 @@ export const FontsCard: React.FC = () => {
               </div>
             ) : (
               <div>
-                <label className="label label-text text-xs p-1">
+                <label htmlFor="custom-font-url" className="label label-text text-xs p-1">
                   {t(
                     "font.stylesheet_url",
                     "Google Fonts / CSS Stylesheet URL",
                   )}
                 </label>
                 <input
+                  id="custom-font-url"
                   type="url"
                   placeholder="https://fonts.googleapis.com/css2?family=Playfair+Display&display=swap"
                   value={fontUrl}
@@ -313,8 +317,9 @@ export const FontsCard: React.FC = () => {
                           }
                           className="btn btn-ghost btn-circle btn-xs text-error opacity-60 hover:opacity-100"
                           title={t("common.delete", "Delete")}
+                          aria-label={`${t("common.delete", "Delete")}: ${f.name}`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
                     </div>

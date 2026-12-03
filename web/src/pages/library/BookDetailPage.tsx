@@ -1,12 +1,10 @@
 import React, { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   BookOpen,
   Calendar,
   Download,
-  Info,
-  Loader2,
   Tag,
   User,
   ArrowLeft,
@@ -27,7 +25,6 @@ import {
   CloudDownload,
   CheckCircle2,
   Send,
-  FileText,
   Layers,
   Copy,
   ListPlus,
@@ -54,11 +51,8 @@ import {
   HighlightsExportCard,
   ReadAlongCard,
 } from "@/components/book-detail";
-import {
-  OfflineWarningModal,
-  offlineWarningSuppressed,
-  NotFoundView,
-} from "@/components/common";
+import { OfflineWarningModal, offlineWarningSuppressed } from "@/components/common/OfflineWarningModal";
+import { NotFoundView } from "@/components/common/NotFoundView";
 import { usePublicSettings } from "@/hooks/useSettings";
 import { hasPermission } from "@/utils/permission";
 import { toast } from "react-toastify";
@@ -72,6 +66,7 @@ import { useShallow } from "zustand/react/shallow";
 import {
   useBookQuery,
   useBookUserStateQuery,
+  useDocumentTitle,
   useTrackerReadingProgressQuery,
   useBookEngagementStatsQuery,
   useToggleBookmarkMutation,
@@ -82,6 +77,8 @@ import {
   useReadListsQuery,
   useAddReadListBookMutation,
 } from "@/hooks";
+
+const AUDIO_FILE_FORMATS = new Set(["mp3", "m4b", "m4a", "flac", "ogg", "wav", "aac"]);
 
 export const BookDetailPage: React.FC = () => {
   const { t } = useTranslation();
@@ -108,9 +105,6 @@ export const BookDetailPage: React.FC = () => {
       void queryClient.invalidateQueries({
         queryKey: ["trackerReadingProgress", book_id],
       });
-      void queryClient.invalidateQueries({
-        queryKey: ["bookUserState", book_id],
-      });
     }
   }, [book_id, queryClient]);
 
@@ -129,29 +123,28 @@ export const BookDetailPage: React.FC = () => {
     !!user,
   );
 
-  React.useEffect(() => {
-    if (book?.title) {
-      const siteTitle = publicSettings?.site?.title || "NovelHub";
-      const author = book.author_name ? ` - ${book.author_name}` : "";
-      document.title = `${book.title}${author} | ${siteTitle}`;
-    }
-  }, [book?.title, book?.author_name, publicSettings?.site?.title]);
+  useDocumentTitle(
+    book?.title
+      ? `${book.title}${book.author_name ? ` - ${book.author_name}` : ""}`
+      : undefined,
+  );
 
   // Single source of truth for the active file variant (dropdown == Read).
   const effectiveFileId =
     selectedFileId || readingProgress?.file_id || book?.files?.[0]?.id || "";
 
   // Chapter markers only apply to audio files; drives the audiobook card + reader cleanup.
-  const AUDIO_FILE_FORMATS = ["mp3", "m4b", "m4a", "flac", "ogg", "wav", "aac"];
   const hasAudioFile = !!book?.files?.some((file) =>
-    AUDIO_FILE_FORMATS.includes(file.format.toLowerCase()),
+    AUDIO_FILE_FORMATS.has(file.format.toLowerCase()),
   );
 
   const toggleBookmarkMutation = useToggleBookmarkMutation(book_id || "");
   const addBookToColMutation = useAddBookToCollectionMutation(book_id || "");
   const readListsQuery = useReadListsQuery(!!user);
-  const readLists =
-    readListsQuery.data?.pages.flatMap((page) => page.data || []) ?? [];
+  const readLists = useMemo(
+    () => readListsQuery.data?.pages.flatMap((page) => page.data || []) ?? [],
+    [readListsQuery.data],
+  );
   const addReadListBookMutation = useAddReadListBookMutation();
   const removeBookFromColMutation = useRemoveBookFromCollectionMutation(
     book_id || "",
@@ -163,7 +156,10 @@ export const BookDetailPage: React.FC = () => {
     ? userState?.bookmarked || false
     : guestIsBookmarked;
 
-  const meta = book ? parseMetadata(book.metadata_json) : {};
+  const meta = useMemo(
+    () => (book ? parseMetadata(book.metadata_json) : {}),
+    [book],
+  );
   const sanitizedDescription = useMemo(
     () =>
       DOMPurify.sanitize(
@@ -173,7 +169,7 @@ export const BookDetailPage: React.FC = () => {
       ),
     [book?.description, meta.description, t],
   );
-  const tags = toStringList(meta.subject);
+  const tags = useMemo(() => toStringList(meta.subject), [meta.subject]);
   const seriesEntry = seriesContext?.series?.[0];
   const nextInSeries = seriesContext?.next;
 
@@ -276,9 +272,9 @@ export const BookDetailPage: React.FC = () => {
           queryKey: ["bookUserState", book_id],
         });
         void queryClient.invalidateQueries({
-          queryKey: ["bookEngagementStats", book_id],
+          queryKey: ["bookEngagement", book_id],
         });
-      } catch (e) {
+      } catch {
         // ignore
       }
     }
@@ -296,9 +292,9 @@ export const BookDetailPage: React.FC = () => {
               queryKey: ["bookUserState", book_id],
             });
             void queryClient.invalidateQueries({
-              queryKey: ["bookEngagementStats", book_id],
+              queryKey: ["bookEngagement", book_id],
             });
-          } catch (e) {
+          } catch {
             // ignore
           }
         }
@@ -313,11 +309,32 @@ export const BookDetailPage: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="flex h-screen items-center justify-center bg-base-100">
-        <Loader2 className="w-10 h-10 animate-spin text-primary mb-4" />
-        <p className="text-base-content/60">
-          {t("common.loading", "Loading...")}
-        </p>
+      <div className="w-full pb-8" aria-busy="true" aria-label={t("common.loading", "Loading...")}>
+        <div className="flex items-center justify-between mb-4 mt-2">
+          <div className="skeleton h-8 w-20 rounded-lg" />
+          <div className="flex gap-2">
+            <div className="skeleton h-8 w-24 rounded-lg" />
+            <div className="skeleton h-8 w-24 rounded-lg" />
+          </div>
+        </div>
+        <div className="flex flex-col md:flex-row gap-6 lg:gap-8">
+          <div className="w-full md:w-1/3 lg:w-1/4 flex flex-col items-center gap-4">
+            <div className="skeleton w-48 md:w-full aspect-2/3 rounded-xl" />
+            <div className="skeleton w-full h-20 rounded-xl" />
+          </div>
+          <div className="w-full md:w-2/3 lg:w-3/4 flex flex-col gap-4">
+            <div className="skeleton h-10 w-3/4 rounded-lg" />
+            <div className="skeleton h-6 w-48 rounded-full" />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 my-2">
+              <div className="skeleton h-12 w-full rounded-lg" />
+              <div className="skeleton h-12 w-full rounded-lg" />
+              <div className="skeleton h-12 w-full rounded-lg" />
+              <div className="skeleton h-12 w-full rounded-lg" />
+            </div>
+            <div className="skeleton h-12 w-64 rounded-lg" />
+            <div className="skeleton h-40 w-full rounded-xl mt-2" />
+          </div>
+        </div>
       </div>
     );
   }
@@ -342,34 +359,35 @@ export const BookDetailPage: React.FC = () => {
       {/* Action Bar */}
       <div className="flex items-center justify-between mb-4 mt-2">
         <button
+          type="button"
           onClick={() => navigate("/")}
           className="btn btn-ghost btn-sm"
           title={t("common.back", "Back")}
           aria-label={t("common.back", "Back")}
         >
-          <ArrowLeft className="w-4 h-4 mr-1" />
+          <ArrowLeft className="w-4 h-4 mr-1" aria-hidden="true" />
           {t("common.back", "Back")}
         </button>
 
         <div className="flex items-center gap-1">
           {allowCollection && (
             <div className="dropdown dropdown-center sm:dropdown-end">
-              <div
-                tabIndex={0}
-                role="button"
+              <button
+                type="button"
                 className={`btn btn-ghost btn-sm ${(userState?.collections?.length || 0) > 0 ? "text-primary" : ""}`}
                 title={t("book.collection", "Collection")}
                 aria-label={t("book.collection", "Collection")}
+                aria-haspopup="menu"
               >
                 {(userState?.collections?.length || 0) > 0 ? (
-                  <FolderCheck className="w-4 h-4" />
+                  <FolderCheck className="w-4 h-4" aria-hidden="true" />
                 ) : (
-                  <FolderPlus className="w-4 h-4" />
+                  <FolderPlus className="w-4 h-4" aria-hidden="true" />
                 )}
                 <span className="hidden sm:inline ml-1">
                   {t("book.collection", "Collection")}
                 </span>
-              </div>
+              </button>
               <ul
                 tabIndex={0}
                 className="dropdown-content z-50 menu p-2 shadow-xl bg-base-100 rounded-2xl w-52 sm:w-56 max-w-[calc(100vw-2rem)] border border-base-200 mt-1.5 max-h-60 overflow-y-auto"
@@ -430,18 +448,18 @@ export const BookDetailPage: React.FC = () => {
           )}
           {allowCollection && (
             <div className="dropdown dropdown-center sm:dropdown-end">
-              <div
-                tabIndex={0}
-                role="button"
+              <button
+                type="button"
                 className="btn btn-ghost btn-sm"
                 title={t("library.readlists", "Read Lists")}
                 aria-label={t("library.readlists", "Read Lists")}
+                aria-haspopup="menu"
               >
-                <ListOrdered className="w-4 h-4" />
+                <ListOrdered className="w-4 h-4" aria-hidden="true" />
                 <span className="hidden sm:inline ml-1">
                   {t("library.readlists", "Read Lists")}
                 </span>
-              </div>
+              </button>
               <ul
                 tabIndex={0}
                 className="dropdown-content z-50 menu p-2 shadow-xl bg-base-100 rounded-2xl w-52 sm:w-56 max-w-[calc(100vw-2rem)] border border-base-200 mt-1.5 max-h-60 overflow-y-auto"
@@ -457,11 +475,12 @@ export const BookDetailPage: React.FC = () => {
                       type="button"
                       onClick={() => {
                         (document.activeElement as HTMLElement)?.blur();
-                        book_id &&
+                        if (book_id) {
                           addReadListBookMutation.mutate({
                             id: list.id,
                             bookId: book_id,
                           });
+                        }
                       }}
                     >
                       <span className="truncate">{list.name}</span>
@@ -473,6 +492,7 @@ export const BookDetailPage: React.FC = () => {
           )}
           {allowBookmark && (
             <button
+              type="button"
               onClick={() => {
                 if (!user) {
                   if (book_id) {
@@ -518,9 +538,9 @@ export const BookDetailPage: React.FC = () => {
               }
             >
               {isBookmarked ? (
-                <BookmarkMinus className="w-4 h-4" />
+                <BookmarkMinus className="w-4 h-4" aria-hidden="true" />
               ) : (
-                <BookmarkPlus className="w-4 h-4" />
+                <BookmarkPlus className="w-4 h-4" aria-hidden="true" />
               )}
               <span className="hidden sm:inline ml-1">
                 {isBookmarked
@@ -531,12 +551,13 @@ export const BookDetailPage: React.FC = () => {
           )}
           {allowSendEmail && (
             <button
+              type="button"
               onClick={() => setSendModalOpen(true)}
               className="btn btn-ghost btn-sm"
               title={t("send_to_device", "Send to Device")}
               aria-label={t("send_to_device", "Send to Device")}
             >
-              <Send className="w-4 h-4" />
+              <Send className="w-4 h-4" aria-hidden="true" />
               <span className="hidden sm:inline ml-1">
                 {t("send_to_device", "Send to Device")}
               </span>
@@ -544,12 +565,13 @@ export const BookDetailPage: React.FC = () => {
           )}
           {allowShare && (
             <button
+              type="button"
               onClick={handleShare}
               className="btn btn-ghost btn-sm"
               title={t("common.share", "Share")}
               aria-label={t("common.share", "Share")}
             >
-              <Share2 className="w-4 h-4" />
+              <Share2 className="w-4 h-4" aria-hidden="true" />
               <span className="hidden sm:inline ml-1">
                 {t("common.share", "Share")}
               </span>
@@ -566,8 +588,11 @@ export const BookDetailPage: React.FC = () => {
               <img
                 src={getMediaUrl(book.cover_url, book.id, book.updated_at)}
                 alt={book.title}
+                width={280}
+                height={420}
                 draggable={false}
-                loading="lazy"
+                loading="eager"
+                fetchPriority="high"
                 decoding="async"
                 onError={() => setImgError(true)}
                 className="w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105"
@@ -692,43 +717,35 @@ export const BookDetailPage: React.FC = () => {
               </button>
             </div>
             {seriesEntry && (
-              <div
-                className="badge badge-primary badge-outline mt-1 mb-2 text-sm px-3 py-1.5 h-auto text-left whitespace-normal leading-tight cursor-pointer hover:bg-primary hover:text-primary-content max-w-full inline-flex items-center gap-1.5 transition-colors shadow-2xs"
-                onClick={() =>
-                  navigate(
-                    `/?nav=series&facet=series&facet_id=${encodeURIComponent(seriesEntry.series_id)}&name=${encodeURIComponent(seriesEntry.series_name)}`,
-                  )
-                }
+              <Link
+                to={`/?nav=series&facet=series&facet_id=${encodeURIComponent(seriesEntry.series_id)}&name=${encodeURIComponent(seriesEntry.series_name)}`}
+                className="badge badge-primary badge-outline mt-1 mb-2 text-sm px-3 py-1.5 h-auto text-left whitespace-normal leading-tight hover:bg-primary hover:text-primary-content max-w-full inline-flex items-center gap-1.5 transition-colors shadow-2xs"
                 title={`${seriesEntry.series_name}${seriesEntry.series_index ? ` #${seriesEntry.series_index}` : ""}`}
               >
-                <Layers className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                <Layers className="w-3.5 h-3.5 shrink-0 opacity-70" aria-hidden="true" />
                 <span className="wrap-break-word line-clamp-2">
                   {seriesEntry.series_name}{" "}
                   {seriesEntry.series_index
                     ? `#${seriesEntry.series_index}`
                     : ""}
                 </span>
-              </div>
+              </Link>
             )}
           </div>
 
           {/* Tags immediately below title */}
           {tags.length > 0 && (
             <div className="flex flex-wrap gap-2 my-1 max-w-full">
-              {tags.map((tag, idx) => (
-                <span
-                  key={idx}
-                  className="badge badge-secondary badge-outline px-2.5 py-1.5 font-medium text-xs hover:bg-secondary hover:text-secondary-content transition-colors cursor-pointer shadow-2xs h-auto inline-flex items-center gap-1 max-w-full"
-                  onClick={() =>
-                    navigate(
-                      `/?nav=tags&facet=tag&name=${encodeURIComponent(tag)}`,
-                    )
-                  }
+              {tags.map((tag) => (
+                <Link
+                  key={tag}
+                  to={`/?nav=tags&facet=tag&name=${encodeURIComponent(tag)}`}
+                  className="badge badge-secondary badge-outline px-2.5 py-1.5 font-medium text-xs hover:bg-secondary hover:text-secondary-content transition-colors shadow-2xs h-auto inline-flex items-center gap-1 max-w-full"
                   title={tag}
                 >
-                  <Tag className="w-3 h-3 opacity-70 shrink-0" />
+                  <Tag className="w-3 h-3 opacity-70 shrink-0" aria-hidden="true" />
                   <span className="wrap-break-word line-clamp-2">{tag}</span>
-                </span>
+                </Link>
               ))}
             </div>
           )}
@@ -744,16 +761,12 @@ export const BookDetailPage: React.FC = () => {
                   label={t("book.author", "Author")}
                   value={
                     authorVal ? (
-                      <span
-                        className="text-primary font-medium text-sm cursor-pointer hover:underline"
-                        onClick={() =>
-                          navigate(
-                            `/?nav=authors&facet=author${book.author_id ? `&facet_id=${encodeURIComponent(book.author_id)}` : ""}&name=${encodeURIComponent(authorVal)}`,
-                          )
-                        }
+                      <Link
+                        to={`/?nav=authors&facet=author${book.author_id ? `&facet_id=${encodeURIComponent(book.author_id)}` : ""}&name=${encodeURIComponent(authorVal)}`}
+                        className="text-primary font-medium text-sm hover:underline"
                       >
                         {authorVal}
-                      </span>
+                      </Link>
                     ) : (
                       <span className="text-base-content/60 font-medium text-sm">
                         {t("common.unknown", "Unknown")}
@@ -773,16 +786,12 @@ export const BookDetailPage: React.FC = () => {
                   label={t("book.publisher", "Publisher")}
                   value={
                     publisherVal ? (
-                      <span
-                        className="text-primary font-medium text-sm cursor-pointer hover:underline"
-                        onClick={() =>
-                          navigate(
-                            `/?nav=publishers&facet=publisher&name=${encodeURIComponent(publisherVal)}`,
-                          )
-                        }
+                      <Link
+                        to={`/?nav=publishers&facet=publisher&name=${encodeURIComponent(publisherVal)}`}
+                        className="text-primary font-medium text-sm hover:underline"
                       >
                         {publisherVal}
-                      </span>
+                      </Link>
                     ) : (
                       <span className="text-base-content/60 font-medium text-sm">
                         {t("common.unknown", "Unknown")}
@@ -824,16 +833,12 @@ export const BookDetailPage: React.FC = () => {
                   label={t("book.language", "Language")}
                   value={
                     langVal ? (
-                      <span
-                        className="text-primary font-medium text-sm cursor-pointer hover:underline uppercase"
-                        onClick={() =>
-                          navigate(
-                            `/?nav=languages&facet=language&name=${encodeURIComponent(langVal)}`,
-                          )
-                        }
+                      <Link
+                        to={`/?nav=languages&facet=language&name=${encodeURIComponent(langVal)}`}
+                        className="text-primary font-medium text-sm hover:underline uppercase"
                       >
                         {langVal}
-                      </span>
+                      </Link>
                     ) : (
                       <span className="text-base-content/60 font-medium text-sm">
                         {t("common.unknown", "Unknown")}
@@ -861,6 +866,7 @@ export const BookDetailPage: React.FC = () => {
                   {/* Primary Read CTA */}
                   {allowRead && (
                     <button
+                      type="button"
                       onClick={() =>
                         navigate(
                           `/reader/${encodeURIComponent(book.id)}?file_id=${encodeURIComponent(
@@ -873,14 +879,14 @@ export const BookDetailPage: React.FC = () => {
                     >
                       {hasReadingHistory ? (
                         <>
-                          <Play className="w-4 h-4 fill-current shrink-0" />
+                          <Play className="w-4 h-4 fill-current shrink-0" aria-hidden="true" />
                           <span className="whitespace-nowrap">
                             {t("reader.continue_reading", "Continue Reading")}
                           </span>
                         </>
                       ) : (
                         <>
-                          <BookOpen className="w-4 h-4 shrink-0" />
+                          <BookOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
                           <span className="whitespace-nowrap">
                             {t("reader.read", "Read Now")}
                           </span>
@@ -893,6 +899,7 @@ export const BookDetailPage: React.FC = () => {
                   <select
                     className="select select-bordered select-md font-medium max-w-52.5 shrink-0"
                     value={effectiveFileId}
+                    aria-label={t("book.select_file_variant", "Select book file format")}
                     onChange={(e) => setSelectedFileId(e.target.value)}
                   >
                     {(book.files || []).map((file) => {
@@ -939,6 +946,7 @@ export const BookDetailPage: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2.5 pt-1.5">
                   {allowRead && hasReadingHistory && (
                     <button
+                      type="button"
                       onClick={() =>
                         navigate(
                           `/reader/${encodeURIComponent(book.id)}?file_id=${encodeURIComponent(
@@ -953,13 +961,14 @@ export const BookDetailPage: React.FC = () => {
                         "Start from Beginning",
                       )}
                     >
-                      <RotateCcw className="w-4 h-4 shrink-0" />
+                      <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>{t("reader.start_over", "Start Over")}</span>
                     </button>
                   )}
 
                   {allowRead && allowOffline && (
                     <button
+                      type="button"
                       className="btn btn-outline btn-md h-10 min-h-10 px-4 text-sm font-medium gap-2"
                       disabled={
                         offline.status === "downloading" ||
@@ -983,14 +992,14 @@ export const BookDetailPage: React.FC = () => {
                         </>
                       ) : offline.status === "ready" ? (
                         <>
-                          <CheckCircle2 className="w-4 h-4 text-success shrink-0" />
+                          <CheckCircle2 className="w-4 h-4 text-success shrink-0" aria-hidden="true" />
                           <span>
                             {t("offline.remove", "Remove offline copy")}
                           </span>
                         </>
                       ) : (
                         <>
-                          <CloudDownload className="w-4 h-4 shrink-0" />
+                          <CloudDownload className="w-4 h-4 shrink-0" aria-hidden="true" />
                           <span>{t("offline.save", "Save for offline")}</span>
                         </>
                       )}
@@ -1013,12 +1022,12 @@ export const BookDetailPage: React.FC = () => {
                               queryKey: ["bookUserState", book_id],
                             });
                             void queryClient.invalidateQueries({
-                              queryKey: ["bookEngagementStats", book_id],
+                              queryKey: ["bookEngagement", book_id],
                             });
                           }, 1000);
                         }}
                       >
-                        <Download className="w-4 h-4 shrink-0" />
+                        <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
                         <span>{t("common.download", "Download")}</span>
                       </a>
 
@@ -1055,7 +1064,7 @@ export const BookDetailPage: React.FC = () => {
                           "Add to download queue",
                         )}
                       >
-                        <ListPlus className="w-4 h-4 shrink-0" />
+                        <ListPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
                         <span>
                           {t(
                             "download_manager.add_to_queue_btn",
@@ -1072,9 +1081,9 @@ export const BookDetailPage: React.FC = () => {
 
           {/* Synopsis */}
           <div className="mt-4">
-            <h3 className="text-xl font-bold mb-3 flex items-center gap-2">
+            <h2 className="text-xl font-bold mb-3 flex items-center gap-2">
               {t("book.description", "Synopsis")}
-            </h3>
+            </h2>
             <div
               className="prose prose-sm md:prose-base dark:prose-invert max-w-none text-base-content/80 leading-relaxed"
               dangerouslySetInnerHTML={{
@@ -1098,20 +1107,22 @@ export const BookDetailPage: React.FC = () => {
               <p className="text-xs font-semibold uppercase tracking-wide opacity-60 mb-2">
                 {t("book.next_in_series", "Next in series")}
               </p>
-              <button
+              <Link
+                to={`/books/${encodeURIComponent(nextInSeries.book_id)}`}
                 className="flex items-center gap-3 w-full text-left p-3 rounded-xl border border-base-300 bg-base-100 hover:border-primary transition-colors"
-                onClick={() =>
-                  navigate(`/books/${encodeURIComponent(nextInSeries.book_id)}`)
-                }
               >
                 {nextInSeries.cover_url ? (
                   <img
                     src={getMediaUrl(nextInSeries.cover_url)}
                     alt=""
+                    width={40}
+                    height={56}
+                    loading="lazy"
+                    decoding="async"
                     className="w-10 h-14 object-cover rounded shrink-0"
                   />
                 ) : (
-                  <BookOpen className="w-6 h-6 opacity-50 shrink-0" />
+                  <BookOpen className="w-6 h-6 opacity-50 shrink-0" aria-hidden="true" />
                 )}
                 <div className="min-w-0">
                   <p className="text-sm font-medium truncate">
@@ -1124,7 +1135,7 @@ export const BookDetailPage: React.FC = () => {
                       : ""}
                   </p>
                 </div>
-              </button>
+              </Link>
             </div>
           )}
 
@@ -1170,7 +1181,7 @@ export const BookDetailPage: React.FC = () => {
         </div>
       </div>
 
-      {allowShare && (
+      {allowShare && shareOpen && (
         <ShareDialog
           open={shareOpen}
           book={book}
@@ -1182,7 +1193,7 @@ export const BookDetailPage: React.FC = () => {
         />
       )}
 
-      {allowSendEmail && (
+      {allowSendEmail && sendModalOpen && (
         <SendToKindleModal
           open={sendModalOpen}
           book={book}
@@ -1191,16 +1202,18 @@ export const BookDetailPage: React.FC = () => {
         />
       )}
 
-      <OfflineWarningModal
-        open={offlineWarningOpen}
-        title={book.title}
-        sizeBytes={offlineSizeBytes}
-        onCancel={() => setOfflineWarningOpen(false)}
-        onConfirm={() => {
-          setOfflineWarningOpen(false);
-          void offline.download();
-        }}
-      />
+      {offlineWarningOpen && (
+        <OfflineWarningModal
+          open={offlineWarningOpen}
+          title={book.title}
+          sizeBytes={offlineSizeBytes}
+          onCancel={() => setOfflineWarningOpen(false)}
+          onConfirm={() => {
+            setOfflineWarningOpen(false);
+            void offline.download();
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -95,9 +95,9 @@ export const UserDevicesCard: React.FC = () => {
           <HardDrive className="h-5 w-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <h3 className="text-base font-bold leading-tight text-base-content">
+          <h2 className="text-base font-bold leading-tight text-base-content">
             {t("device.management", "Multi-Device Delivery Center")}
-          </h3>
+          </h2>
           <p className="text-xs text-base-content/60 leading-relaxed mt-1">
             {t(
               "device.management_desc",
@@ -113,9 +113,9 @@ export const UserDevicesCard: React.FC = () => {
           className="p-4 rounded-xl bg-base-200/40 space-y-3"
         >
           <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-base-content/70">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-base-content/70">
               {t("device.register_device", "Register New Reading Device")}
-            </h4>
+            </h3>
             <button
               type="button"
               className="btn btn-ghost btn-xs"
@@ -133,10 +133,11 @@ export const UserDevicesCard: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-[11px] font-semibold text-base-content/70 mb-1">
+              <label htmlFor="device-name-input" className="block text-[11px] font-semibold text-base-content/70 mb-1">
                 {t("device.name_label", "Device Name")}
               </label>
               <input
+                id="device-name-input"
                 type="text"
                 placeholder="e.g. My Paperwhite 11"
                 value={name}
@@ -146,10 +147,11 @@ export const UserDevicesCard: React.FC = () => {
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-base-content/70 mb-1">
+              <label htmlFor="device-type-select" className="block text-[11px] font-semibold text-base-content/70 mb-1">
                 {t("device.type_label", "Device Type")}
               </label>
               <select
+                id="device-type-select"
                 value={deviceType}
                 onChange={(e) => setDeviceType(e.target.value)}
                 className="select select-bordered select-sm w-full text-xs"
@@ -162,12 +164,13 @@ export const UserDevicesCard: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-base-content/70 mb-1">
+              <label htmlFor="device-target-input" className="block text-[11px] font-semibold text-base-content/70 mb-1">
                 {deviceType === "koreader"
                   ? t("device.endpoint_label", "HTTP Endpoint")
                   : t("device.email_label", "Device Email")}
               </label>
               <input
+                id="device-target-input"
                 type={deviceType === "koreader" ? "text" : "email"}
                 placeholder={
                   deviceType === "koreader"
@@ -252,14 +255,16 @@ export const UserDevicesCard: React.FC = () => {
                 </div>
 
                 <button
+                  type="button"
                   className="btn btn-ghost btn-sm text-error hover:bg-error/10 btn-square rounded-lg shrink-0 ml-2"
                   title={t("common.delete", "Delete")}
+                  aria-label={`${t("common.delete", "Delete")}: ${device.name}`}
                   onClick={() =>
                     setDeviceToDelete({ id: device.id, name: device.name })
                   }
                   disabled={deleteMutation.isPending}
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
             ))}

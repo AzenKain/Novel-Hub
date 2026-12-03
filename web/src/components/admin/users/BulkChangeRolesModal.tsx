@@ -108,7 +108,12 @@ export const BulkChangeRolesModal: React.FC<BulkChangeRolesModalProps> = ({
   };
 
   return (
-    <div className="modal modal-open">
+    <div
+      className="modal modal-open"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("admin.bulk_change_roles_title", "Bulk Change Roles")}
+    >
       <div className="modal-box border border-primary/30 shadow-2xl max-w-lg max-h-[80dvh] sm:max-h-[85vh] p-0 overflow-hidden flex flex-col">
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-base-200 flex items-center justify-between gap-3 shrink-0 bg-base-100">
           <h3 className="font-bold text-lg text-primary flex items-center gap-2 leading-tight">

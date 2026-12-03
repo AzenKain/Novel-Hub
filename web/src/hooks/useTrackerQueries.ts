@@ -70,7 +70,6 @@ export function useTrackerReadingProgressQuery(
 }
 
 export function useMapBookTrackerMutation() {
-  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (input: MapTrackerInput) => {
       const res = await trackerService.mapBookTracker(

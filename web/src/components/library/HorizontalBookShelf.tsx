@@ -1,5 +1,6 @@
-import React, { useRef, useEffect, useState } from "react";
+import React, { useRef, useEffect, useState, useCallback } from "react";
 import { ChevronRight, ChevronLeft } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { BookCard } from "@/components/ui/BookCard";
 import type { Book } from "@/types";
 
@@ -16,9 +17,10 @@ interface HorizontalBookShelfProps {
   itemWidthClass?: string;
   className?: string;
   noCard?: boolean;
+  priority?: boolean;
 }
 
-export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = ({
+export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = React.memo(({
   books,
   onBookClick,
   title,
@@ -31,7 +33,9 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = ({
   itemWidthClass = "w-36 sm:w-44",
   className = "",
   noCard = false,
+  priority = false,
 }) => {
+  const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
   const isDownRef = useRef(false);
@@ -41,20 +45,31 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = ({
   const lastTimeRef = useRef(0);
   const velocityRef = useRef(0);
   const animIdRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
 
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
-  const updateScrollButtons = () => {
+  const updateScrollButtons = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
-    setCanScrollLeft(el.scrollLeft > 10);
-    setCanScrollRight(el.scrollLeft < el.scrollWidth - el.clientWidth - 10);
-  };
+    const nextLeft = el.scrollLeft > 10;
+    const nextRight = el.scrollLeft < el.scrollWidth - el.clientWidth - 10;
+    setCanScrollLeft((prev) => (prev === nextLeft ? prev : nextLeft));
+    setCanScrollRight((prev) => (prev === nextRight ? prev : nextRight));
+  }, []);
+
+  const scheduleScrollButtonsUpdate = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      updateScrollButtons();
+    });
+  }, [updateScrollButtons]);
 
   useEffect(() => {
     updateScrollButtons();
-  }, [books]);
+  }, [books, updateScrollButtons]);
 
   const stopInertia = () => {
     if (animIdRef.current !== null) {
@@ -110,7 +125,7 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = ({
       lastTimeRef.current = now;
 
       containerRef.current.scrollLeft = scrollLeftRef.current - deltaX;
-      updateScrollButtons();
+      scheduleScrollButtonsUpdate();
     };
 
     const onMouseUp = () => {
@@ -159,13 +174,19 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = ({
   useEffect(() => {
     return () => {
       stopInertia();
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
     };
   }, []);
 
-  const handleBookClick = (book: Book) => {
-    if (isDraggingRef.current) return;
-    onBookClick(book);
-  };
+  const handleBookClick = useCallback(
+    (book: Book) => {
+      if (isDraggingRef.current) return;
+      onBookClick(book);
+    },
+    [onBookClick],
+  );
 
   const content = (
     <>
@@ -178,7 +199,7 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = ({
                 {title}
               </h3>
               {subtitle && (
-                <p className="text-xs sm:text-sm text-base-content/50 truncate">
+                <p className="text-xs sm:text-sm text-base-content/65 truncate">
                   {subtitle}
                 </p>
               )}
@@ -193,8 +214,8 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = ({
                 onClick={onViewAll}
                 className="btn btn-ghost btn-xs text-xs font-bold text-primary hover:bg-primary/10 gap-1 rounded-lg cursor-pointer transition-colors"
               >
-                <span>{viewAllText || "Xem toàn bộ"}</span>
-                <ChevronRight className="w-3.5 h-3.5" />
+                <span>{viewAllText || t("common.view_all", "View All")}</span>
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -209,7 +230,7 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = ({
 
       {!books || books.length === 0 ? (
         emptyMessage ? (
-          <div className="rounded-xl border border-dashed border-base-300 bg-base-100 p-6 sm:p-8 text-center text-sm text-base-content/45 shadow-2xs">
+          <div className="rounded-xl border border-dashed border-base-300 bg-base-100 p-6 sm:p-8 text-center text-sm text-base-content/60 shadow-2xs">
             {emptyMessage}
           </div>
         ) : null
@@ -218,39 +239,43 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = ({
           {canScrollLeft && (
             <button
               type="button"
-              aria-label="Scroll shelf left"
+              aria-label={t("common.scroll_left", "Scroll left")}
               onClick={() => scrollByAmount(-480)}
-              className="hidden sm:flex absolute -left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 items-center justify-center rounded-full bg-base-100/90 hover:bg-base-100 border border-base-200/80 shadow-md text-base-content/80 hover:text-primary backdrop-blur-md transition-all duration-200 opacity-0 group-hover/shelf:opacity-100 hover:scale-110 active:scale-95 cursor-pointer"
+              className="hidden sm:flex absolute -left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 items-center justify-center rounded-full bg-base-100/90 hover:bg-base-100 border border-base-200/80 shadow-md text-base-content/80 hover:text-primary backdrop-blur-md transition-all duration-200 opacity-0 group-hover/shelf:opacity-100 focus-visible:opacity-100 hover:scale-110 active:scale-95 cursor-pointer"
             >
-              <ChevronLeft className="w-5 h-5" />
+              <ChevronLeft className="w-5 h-5" aria-hidden="true" />
             </button>
           )}
 
           {canScrollRight && (
             <button
               type="button"
-              aria-label="Scroll shelf right"
+              aria-label={t("common.scroll_right", "Scroll right")}
               onClick={() => scrollByAmount(480)}
-              className="hidden sm:flex absolute -right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 items-center justify-center rounded-full bg-base-100/90 hover:bg-base-100 border border-base-200/80 shadow-md text-base-content/80 hover:text-primary backdrop-blur-md transition-all duration-200 opacity-0 group-hover/shelf:opacity-100 hover:scale-110 active:scale-95 cursor-pointer"
+              className="hidden sm:flex absolute -right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 items-center justify-center rounded-full bg-base-100/90 hover:bg-base-100 border border-base-200/80 shadow-md text-base-content/80 hover:text-primary backdrop-blur-md transition-all duration-200 opacity-0 group-hover/shelf:opacity-100 focus-visible:opacity-100 hover:scale-110 active:scale-95 cursor-pointer"
             >
-              <ChevronRight className="w-5 h-5" />
+              <ChevronRight className="w-5 h-5" aria-hidden="true" />
             </button>
           )}
 
           <div
             ref={containerRef}
-            onScroll={updateScrollButtons}
+            onScroll={scheduleScrollButtonsUpdate}
             onMouseDown={handleMouseDown}
             onDragStart={(e) => e.preventDefault()}
             className="flex gap-3 sm:gap-4 overflow-x-auto pb-1 scrollbar-none snap-x snap-mandatory items-stretch select-none cursor-grab active:cursor-grabbing -mx-1 px-1"
             style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}
           >
-            {books.map((book) => (
+            {books.map((book, idx) => (
               <div
                 key={book.id}
                 className={`${itemWidthClass} shrink-0 flex flex-col snap-start pointer-events-auto`}
               >
-                <BookCard book={book} onClick={handleBookClick} />
+                <BookCard
+                  book={book}
+                  onClick={handleBookClick}
+                  priority={priority && idx < 4}
+                />
               </div>
             ))}
           </div>
@@ -270,4 +295,4 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = ({
   }
 
   return <div className={`relative ${className}`}>{content}</div>;
-};
+});

@@ -20,6 +20,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useAuthStore } from "@/stores";
 import {
   useChangePasswordMutation,
+  useDocumentTitle,
   useUpdateProfileMutation,
   useUploadAvatarMutation,
 } from "@/hooks";
@@ -53,6 +54,7 @@ export const ProfilePage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const currentTab = (searchParams.get("tab") as ProfileTab) || "account";
+  useDocumentTitle(t("profile.title", "User Profile"));
 
   const { user } = useAuthStore(
     useShallow((state) => ({
@@ -227,8 +229,9 @@ export const ProfilePage: React.FC = () => {
                 onClick={handleBack}
                 className="btn btn-circle btn-sm btn-ghost"
                 title={t("common.back", "Back")}
+                aria-label={t("common.back", "Back")}
               >
-                <ArrowLeft className="w-5 h-5" />
+                <ArrowLeft className="w-5 h-5" aria-hidden="true" />
               </button>
 
               <div className="relative group">
@@ -242,6 +245,9 @@ export const ProfilePage: React.FC = () => {
                           user?.updated_at,
                         )}
                         alt={fullName || user?.email}
+                        width={64}
+                        height={64}
+                        decoding="async"
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center font-bold text-xl text-base-content/60">
@@ -252,11 +258,17 @@ export const ProfilePage: React.FC = () => {
                     )}
                   </div>
                 </div>
-                <label className="absolute -bottom-1 -right-1 p-1.5 rounded-lg bg-primary text-primary-content cursor-pointer shadow-md hover:scale-105 transition-transform">
-                  <Camera className="w-3.5 h-3.5" />
+                <label
+                  htmlFor="profile-avatar-upload"
+                  aria-label={t("user.upload_avatar", "Upload avatar")}
+                  title={t("user.upload_avatar", "Upload avatar")}
+                  className="absolute -bottom-1 -right-1 p-1.5 rounded-lg bg-primary text-primary-content cursor-pointer shadow-md hover:scale-105 transition-transform focus-within:ring-2 focus-within:ring-primary"
+                >
+                  <Camera className="w-3.5 h-3.5" aria-hidden="true" />
                   <input
+                    id="profile-avatar-upload"
                     type="file"
-                    className="hidden"
+                    className="sr-only"
                     accept="image/png,image/jpeg,image/webp"
                     onChange={handleFileChange}
                   />
@@ -295,12 +307,20 @@ export const ProfilePage: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-1 mt-6 border-b border-base-content/10 overflow-x-auto custom-scrollbar">
+          <div
+            role="tablist"
+            aria-label={t("profile.title", "Profile sections")}
+            className="flex items-center gap-1 mt-6 border-b border-base-content/10 overflow-x-auto custom-scrollbar"
+          >
             {tabs.map((tab) => {
               const isActive = currentTab === tab.id;
               return (
                 <button
                   key={tab.id}
+                  id={`profile-tab-${tab.id}`}
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-controls="main-content"
                   type="button"
                   onClick={() => setTab(tab.id)}
                   className={`flex items-center gap-2 py-3 px-4 border-b-2 font-medium text-xs sm:text-sm transition-all whitespace-nowrap ${
@@ -324,7 +344,12 @@ export const ProfilePage: React.FC = () => {
       </div>
 
       {/* Main Tab Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6">
+      <main
+        id="main-content"
+        role="tabpanel"
+        aria-labelledby={`profile-tab-${currentTab}`}
+        className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6"
+      >
         {currentTab === "account" && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* General Profile Info Card */}
@@ -348,10 +373,11 @@ export const ProfilePage: React.FC = () => {
 
               <form onSubmit={handleSaveProfile} className="space-y-4">
                 <div>
-                  <label className="label label-text text-xs">
+                  <label htmlFor="profile-fullname" className="label label-text text-xs">
                     {t("profile.full_name", "Full Name")}
                   </label>
                   <input
+                    id="profile-fullname"
                     type="text"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
@@ -361,10 +387,11 @@ export const ProfilePage: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="label label-text text-xs">
+                  <label htmlFor="profile-email" className="label label-text text-xs">
                     {t("profile.email", "Email Address")}
                   </label>
                   <input
+                    id="profile-email"
                     type="email"
                     value={user?.email || ""}
                     disabled
@@ -433,10 +460,11 @@ export const ProfilePage: React.FC = () => {
                   )}
 
                   <div>
-                    <label className="label label-text text-xs">
+                    <label htmlFor="profile-current-pw" className="label label-text text-xs">
                       {t("profile.current_password", "Current Password")}
                     </label>
                     <input
+                      id="profile-current-pw"
                       type="password"
                       value={oldPassword}
                       onChange={(e) => setOldPassword(e.target.value)}
@@ -446,10 +474,11 @@ export const ProfilePage: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="label label-text text-xs">
+                    <label htmlFor="profile-new-pw" className="label label-text text-xs">
                       {t("profile.new_password", "New Password")}
                     </label>
                     <input
+                      id="profile-new-pw"
                       type="password"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
@@ -460,10 +489,11 @@ export const ProfilePage: React.FC = () => {
                   </div>
 
                   <div>
-                    <label className="label label-text text-xs">
+                    <label htmlFor="profile-confirm-pw" className="label label-text text-xs">
                       {t("profile.confirm_password", "Confirm New Password")}
                     </label>
                     <input
+                      id="profile-confirm-pw"
                       type="password"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}

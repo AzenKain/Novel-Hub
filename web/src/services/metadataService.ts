@@ -1,6 +1,5 @@
 import { api } from "@/config/api";
 import type {
-  CommonResponse,
   MetadataCount,
   MetadataFacetParams,
   OnlineMetadataResult,

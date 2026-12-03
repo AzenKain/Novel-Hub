@@ -1,12 +1,14 @@
 import { useAdminSettingsQuery, useUpdateAdminSettingsMutation } from "@/hooks";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { invalidatePublicSettings } from "@/hooks/useSettings";
-import { Check, Key, Loader2, Save, Shield, HelpCircle } from "lucide-react";
+import { Loader2, Save, Shield, HelpCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "react-toastify";
 
 export function OAuthSettings() {
   const { t } = useTranslation();
+  useDocumentTitle(t("settings.oauth.title", "OAuth & OIDC Settings"));
   const {
     data: adminSettings,
     isLoading: settingsLoading,
@@ -181,6 +183,7 @@ export function OAuthSettings() {
                       className="h-5 w-5"
                       viewBox="0 0 24 24"
                       fill="currentColor"
+                      aria-hidden="true"
                     >
                       <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
                       <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
@@ -202,6 +205,7 @@ export function OAuthSettings() {
                   <input
                     type="checkbox"
                     className="toggle toggle-primary toggle-sm"
+                    aria-label={t("settings.oauth.google_title", "Google OAuth")}
                     checked={googleEnabled}
                     onChange={(e) => setGoogleEnabled(e.target.checked)}
                   />
@@ -272,6 +276,7 @@ export function OAuthSettings() {
                       className="h-5 w-5"
                       viewBox="0 0 24 24"
                       fill="currentColor"
+                      aria-hidden="true"
                     >
                       <path
                         fillRule="evenodd"
@@ -294,6 +299,7 @@ export function OAuthSettings() {
                   <input
                     type="checkbox"
                     className="toggle toggle-primary toggle-sm"
+                    aria-label={t("settings.oauth.github_title", "GitHub OAuth")}
                     checked={githubEnabled}
                     onChange={(e) => setGithubEnabled(e.target.checked)}
                   />
@@ -364,6 +370,7 @@ export function OAuthSettings() {
                       className="h-5 w-5"
                       viewBox="0 0 24 24"
                       fill="currentColor"
+                      aria-hidden="true"
                     >
                       <path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.094 13.094 0 0 1-1.873-.894.077.077 0 0 1-.008-.128c.126-.093.252-.19.372-.287a.075.075 0 0 1 .077-.011c3.92 1.793 8.18 1.793 12.061 0a.073.073 0 0 1 .078.009c.12.099.246.195.373.289a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.894.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.156-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.156 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.156-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.156 2.418z" />
                     </svg>
@@ -382,6 +389,7 @@ export function OAuthSettings() {
                   <input
                     type="checkbox"
                     className="toggle toggle-primary toggle-sm"
+                    aria-label={t("settings.oauth.discord_title", "Discord OAuth")}
                     checked={discordEnabled}
                     onChange={(e) => setDiscordEnabled(e.target.checked)}
                   />
@@ -464,6 +472,7 @@ export function OAuthSettings() {
                   <input
                     type="checkbox"
                     className="toggle toggle-primary toggle-sm"
+                    aria-label={t("settings.oauth.oidc_title", "Custom OIDC")}
                     checked={oidcEnabled}
                     onChange={(e) => setOidcEnabled(e.target.checked)}
                   />

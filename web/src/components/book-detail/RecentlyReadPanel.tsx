@@ -56,7 +56,9 @@ export const RecentlyReadPanel: React.FC<RecentlyReadPanelProps> = ({
                   {cover_url ? (
                     <img
                       src={cover_url}
-                      alt={t("common.alt_cover", "Cover")}
+                      alt=""
+                      width={44}
+                      height={60}
                       loading="lazy"
                       decoding="async"
                       className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105"

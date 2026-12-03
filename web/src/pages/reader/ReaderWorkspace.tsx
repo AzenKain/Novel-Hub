@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
 
-import { NotFoundView } from "@/components/common";
+import "@/styles/reader.css";
+import { NotFoundView } from "@/components/common/NotFoundView";
 import {
   ReaderOverlays,
   ReaderReadAlongBar,
@@ -12,6 +13,7 @@ import {
   ReaderTopBar,
 } from "@/components/reader";
 import { getReaderThemeClasses } from "@/config/readerTheme";
+import { ensureReaderFontLoaded } from "@/utils/readerFonts";
 import { useAudiobookChaptersQuery } from "@/hooks/useAudiobookQueries";
 import { useAutoScroll } from "@/hooks/useAutoScroll";
 import { useBookSeriesQuery } from "@/hooks/useBooksQuery";
@@ -41,6 +43,8 @@ import { hasPermission } from "@/utils/permission";
 
 const ReaderWorkspaceInner = () => {
   const { book_id } = useParams<{ book_id: string }>();
+  const location = useLocation();
+  const isOfflineRoute = location.pathname.includes("/offline/");
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const file_id = searchParams.get("file_id") || undefined;
@@ -130,6 +134,10 @@ const ReaderWorkspaceInner = () => {
     linkColorHover,
   } = getReaderThemeClasses(reader.theme);
 
+  useEffect(() => {
+    ensureReaderFontLoaded(reader.fontFamily);
+  }, [reader.fontFamily]);
+
   useReadingStats(reader.book?.id, !reader.settingsOpen);
 
   const publicSettings = usePublicSettings();
@@ -151,13 +159,6 @@ const ReaderWorkspaceInner = () => {
       reader.chapters.some((c) => c.id === reader.currentChapter?.id),
   );
 
-  const { data: readerETA } = useReaderETAQuery(
-    user && hasPermission(user, "user.stats.read") ? book_id : undefined,
-  );
-  const { data: seriesContext } = useBookSeriesQuery(book_id || "");
-  const { data: audiobookChapters } = useAudiobookChaptersQuery(book_id || "");
-  const readListNext = useReadListNextQuery(readListId, book_id).data;
-
   const formatFlags = deriveReaderFormatFlags(
     book_id,
     reader.book,
@@ -176,6 +177,23 @@ const ReaderWorkspaceInner = () => {
     isCustomStage,
     rawFileUrl,
   } = formatFlags;
+
+  const { data: readerETA } = useReaderETAQuery(
+    !isOfflineRoute && user && hasPermission(user, "user.stats.read")
+      ? book_id
+      : undefined,
+  );
+  const { data: seriesContext } = useBookSeriesQuery(
+    !isOfflineRoute ? book_id || "" : "",
+  );
+  const { data: audiobookChapters } = useAudiobookChaptersQuery(
+    book_id || "",
+    isAudio && !isOfflineRoute,
+  );
+  const readListNext = useReadListNextQuery(
+    !isOfflineRoute ? readListId : undefined,
+    book_id,
+  ).data;
 
   const currentChapterIndex = reader.chapters.findIndex(
     (ch) => ch.id === reader.currentChapter?.id,
@@ -480,7 +498,11 @@ const ReaderWorkspaceInner = () => {
   });
 
   const handleReaderBack = () => {
-    window.history.length > 1 ? navigate(-1) : navigate("/");
+    if (window.history.length > 1) {
+      navigate(-1);
+    } else {
+      navigate("/");
+    }
   };
 
   const handleDocumentImageClick = useCallback(
@@ -607,6 +629,98 @@ const ReaderWorkspaceInner = () => {
     session.loadChapter,
   ]);
 
+  const documentStageProps = useMemo(
+    () => ({
+      pdfInitialPage: session.pdfInitialPage,
+      pdfJumpPage: session.pdfJumpPage,
+      onPdfJumpHandled: handlePdfJumpHandled,
+      onPdfOutlinesLoaded: session.setPdfOutlines,
+      onPdfPageChange: (page: number, total: number) => {
+        session.setPdfCurrentPage(page);
+        sync.handlePdfPageChange(page, total);
+      },
+      allowHighlights: allowHighlights && currentChapterExists,
+      highlights: highlightsState.highlights,
+      onCreatePdfHighlight: (
+        text: string,
+        pageNumber: number,
+        color: string,
+        note?: string,
+        isShared?: boolean,
+      ) =>
+        void highlightsState.addHighlight(
+          text,
+          pageNumber,
+          pageNumber,
+          color,
+          `pdf:page=${pageNumber}`,
+          note,
+          isShared,
+        ),
+      onOpenQuoteCard: (text: string) => handleOpenQuoteCard(text),
+      ttsSupported: tts.isSupported && allowTTS,
+      onPdfReadSelection: (text: string, range: Range | null) =>
+        tts.speakFromRange(range, "selection", text),
+      onPdfReadFromHere: (text: string, range: Range | null) =>
+        tts.speakFromRange(range, "fromRange", text),
+      deckInitialSlide: session.deckInitialSlide,
+      deckJumpSlide: session.deckJumpSlide,
+      onDeckJumpHandled: handleDeckJumpHandled,
+      onDeckSlideChange: sync.handleDeckSlideChange,
+      gridInitialSheet: session.gridInitialSheet,
+      gridJumpSheet: session.gridJumpSheet,
+      onGridJumpHandled: handleGridJumpHandled,
+      onGridSheetChange: sync.handleGridSheetChange,
+      wordInitialSection: session.wordInitialSection,
+      wordJumpSection: session.wordJumpSection,
+      onWordJumpHandled: handleWordJumpHandled,
+      onWordSectionChange: sync.handleWordSectionChange,
+      onDocumentImageClick: handleDocumentImageClick,
+      audiobookChapters: audiobookChapters ?? undefined,
+      audioInitialTime:
+        initialTimeParam !== null && Number.isFinite(parseFloat(initialTimeParam))
+          ? parseFloat(initialTimeParam)
+          : pendingFragmentRef.current?.startsWith("audio:")
+            ? parseFloat(pendingFragmentRef.current.slice(6))
+            : 0,
+      audioSeekTime: bookmarks.audioSeekTime,
+      onAudioBookmarksChange: bookmarks.setAudioBookmarks,
+      onRegisterAudioDeleteBookmark: (fn: (id: string) => void) => {
+        bookmarks.audioDeleteBookmarkRef.current = fn;
+      },
+      onAudioTimeUpdate: (sec: number) => {
+        lastAudioTimeRef.current = sec;
+        sync.handleAudioTimeUpdate(sec);
+      },
+      etaMinutes: readerETA?.eta_minutes,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      session.pdfInitialPage,
+      session.pdfJumpPage,
+      handlePdfJumpHandled,
+      allowHighlights,
+      currentChapterExists,
+      highlightsState.highlights,
+      tts.isSupported,
+      allowTTS,
+      session.deckInitialSlide,
+      session.deckJumpSlide,
+      handleDeckJumpHandled,
+      session.gridInitialSheet,
+      session.gridJumpSheet,
+      handleGridJumpHandled,
+      session.wordInitialSection,
+      session.wordJumpSection,
+      handleWordJumpHandled,
+      handleDocumentImageClick,
+      audiobookChapters,
+      initialTimeParam,
+      bookmarks.audioSeekTime,
+      readerETA?.eta_minutes,
+    ],
+  );
+
   if (reader.loading) {
     return (
       <div className="flex h-screen items-center justify-center bg-base-100 text-base-content">
@@ -643,6 +757,7 @@ const ReaderWorkspaceInner = () => {
         type="checkbox"
         className="drawer-toggle"
         checked={reader.sidebarOpen}
+        aria-label={t("common.toggle_sidebar", "Toggle sidebar")}
         onChange={(e) => readerActions.setSidebarOpen(e.target.checked)}
       />
 
@@ -776,59 +891,7 @@ const ReaderWorkspaceInner = () => {
           onComicTotalPagesChange={pagination.setComicTotalPages}
           onComicPagePrev={pagination.handleComicPagePrev}
           onComicPageNext={pagination.handleComicPageNext}
-          documentStageProps={{
-            pdfInitialPage: session.pdfInitialPage,
-            pdfJumpPage: session.pdfJumpPage,
-            onPdfJumpHandled: handlePdfJumpHandled,
-            onPdfOutlinesLoaded: session.setPdfOutlines,
-            onPdfPageChange: (page, total) => {
-              session.setPdfCurrentPage(page);
-              sync.handlePdfPageChange(page, total);
-            },
-            allowHighlights: allowHighlights && currentChapterExists,
-            highlights: highlightsState.highlights,
-            onCreatePdfHighlight: (text, pageNumber, color, note, isShared) =>
-              void highlightsState.addHighlight(
-                text,
-                pageNumber,
-                pageNumber,
-                color,
-                `pdf:page=${pageNumber}`,
-                note,
-                isShared,
-              ),
-            onOpenQuoteCard: (text) => handleOpenQuoteCard(text),
-            ttsSupported: tts.isSupported && allowTTS,
-            onPdfReadSelection: (text, range) =>
-              tts.speakFromRange(range, "selection", text),
-            onPdfReadFromHere: (text, range) =>
-              tts.speakFromRange(range, "fromRange", text),
-            deckInitialSlide: session.deckInitialSlide,
-            deckJumpSlide: session.deckJumpSlide,
-            onDeckJumpHandled: handleDeckJumpHandled,
-            onDeckSlideChange: sync.handleDeckSlideChange,
-            gridInitialSheet: session.gridInitialSheet,
-            gridJumpSheet: session.gridJumpSheet,
-            onGridJumpHandled: handleGridJumpHandled,
-            onGridSheetChange: sync.handleGridSheetChange,
-            wordInitialSection: session.wordInitialSection,
-            wordJumpSection: session.wordJumpSection,
-            onWordJumpHandled: handleWordJumpHandled,
-            onWordSectionChange: sync.handleWordSectionChange,
-            onDocumentImageClick: handleDocumentImageClick,
-            audiobookChapters: audiobookChapters ?? undefined,
-            audioInitialTime,
-            audioSeekTime: bookmarks.audioSeekTime,
-            onAudioBookmarksChange: bookmarks.setAudioBookmarks,
-            onRegisterAudioDeleteBookmark: (fn) => {
-              bookmarks.audioDeleteBookmarkRef.current = fn;
-            },
-            onAudioTimeUpdate: (sec) => {
-              lastAudioTimeRef.current = sec;
-              sync.handleAudioTimeUpdate(sec);
-            },
-            etaMinutes: readerETA?.eta_minutes,
-          }}
+          documentStageProps={documentStageProps}
           nextInReadList={nextInReadList}
           nextInSeries={nextInSeries}
           onGoToNextInReadList={goToNextInReadList}

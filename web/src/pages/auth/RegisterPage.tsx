@@ -1,5 +1,6 @@
 import { OTPCodeStep, PasswordStrength, TopNav } from "@/components/common";
-import { usePublicSettings, useRegisterMutation } from "@/hooks";
+import { withBasePath } from "@/config/basePath";
+import { useDocumentTitle, usePublicSettings, useRegisterMutation } from "@/hooks";
 import { BookOpen, Loader2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,9 +9,9 @@ import { Link, useNavigate } from "react-router-dom";
 export function RegisterPage() {
   const navigate = useNavigate();
   const { t } = useTranslation();
+  useDocumentTitle(t("auth.create_account", "Create Account"));
   const settings = usePublicSettings();
-  const siteLogo = settings?.site?.logo || "/logo.svg";
-  const siteTitle = settings?.site?.title || "NovelHub";
+  const siteLogo = withBasePath(settings?.site?.logo || "/logo.svg");
   const registerMutation = useRegisterMutation();
 
   const [form, setForm] = useState({ email: "", password: "", full_name: "" });
@@ -45,21 +46,26 @@ export function RegisterPage() {
     return (
       <div className="min-h-screen bg-base-100 flex flex-col font-sans">
         <TopNav showSidebarToggle={false} />
-        <div className="flex-1 flex items-center justify-center p-4">
+        <main
+          id="main-content"
+          className="flex-1 flex items-center justify-center p-4"
+        >
           <div className="card w-full max-w-md bg-base-100 shadow-xl border border-base-200 text-center">
             <div className="card-body items-center gap-4">
               {siteLogo ? (
                 <img
                   src={siteLogo}
                   alt={t("common.alt_logo", "Logo")}
+                  width={56}
+                  height={56}
                   className="w-14 h-14 object-contain drop-shadow-xs"
                 />
               ) : (
-                <BookOpen size={40} className="text-base-content/30" />
+                <BookOpen size={40} className="text-base-content/30" aria-hidden="true" />
               )}
-              <h2 className="text-xl font-bold">
+              <h1 className="text-xl font-bold">
                 {t("auth.registration_disabled", "Registration Disabled")}
-              </h2>
+              </h1>
               <p className="text-sm text-base-content/60">
                 {t(
                   "auth.registration_disabled_desc",
@@ -71,7 +77,7 @@ export function RegisterPage() {
               </Link>
             </div>
           </div>
-        </div>
+        </main>
       </div>
     );
   }
@@ -79,7 +85,10 @@ export function RegisterPage() {
   return (
     <div className="min-h-screen bg-base-100 flex flex-col font-sans">
       <TopNav showSidebarToggle={false} />
-      <div className="flex-1 flex items-center justify-center p-4">
+      <main
+        id="main-content"
+        className="flex-1 flex items-center justify-center p-4"
+      >
         <div className="card w-full max-w-md bg-base-100 shadow-xl border border-base-200">
           <div className="card-body">
             <div className="flex flex-col items-center gap-2 mb-4">
@@ -87,16 +96,18 @@ export function RegisterPage() {
                 <img
                   src={siteLogo}
                   alt={t("common.alt_logo", "Logo")}
+                  width={56}
+                  height={56}
                   className="w-14 h-14 object-contain drop-shadow-xs"
                 />
               ) : (
                 <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
-                  <BookOpen size={28} className="text-primary" />
+                  <BookOpen size={28} className="text-primary" aria-hidden="true" />
                 </div>
               )}
-              <h2 className="text-2xl font-bold">
+              <h1 className="text-2xl font-bold">
                 {t("auth.create_account", "Create Account")}
-              </h2>
+              </h1>
               <p className="text-sm text-base-content/60">
                 {t(
                   "auth.register_desc",
@@ -107,12 +118,13 @@ export function RegisterPage() {
 
             <form onSubmit={handleSubmit} className="flex flex-col gap-3">
               <div className="form-control">
-                <label className="label">
+                <label htmlFor="reg-email" className="label">
                   <span className="label-text font-semibold">
                     {t("auth.email", "Email")}
                   </span>
                 </label>
                 <input
+                  id="reg-email"
                   type="email"
                   placeholder="account@example.com"
                   className="input input-bordered w-full"
@@ -140,12 +152,13 @@ export function RegisterPage() {
                     </div>
                   )}
                   <div className="form-control">
-                    <label className="label">
+                    <label htmlFor="reg-fullname" className="label">
                       <span className="label-text font-semibold">
                         {t("auth.full_name", "Full Name")}
                       </span>
                     </label>
                     <input
+                      id="reg-fullname"
                       type="text"
                       placeholder={t("auth.optional", "(optional)")}
                       className="input input-bordered w-full"
@@ -156,12 +169,13 @@ export function RegisterPage() {
                     />
                   </div>
                   <div className="form-control">
-                    <label className="label">
+                    <label htmlFor="reg-password" className="label">
                       <span className="label-text font-semibold">
                         {t("auth.password", "Password")}
                       </span>
                     </label>
                     <input
+                      id="reg-password"
                       type="password"
                       placeholder={t(
                         "auth.password_min",
@@ -181,12 +195,13 @@ export function RegisterPage() {
                     )}
                   </div>
                   <div className="form-control">
-                    <label className="label">
+                    <label htmlFor="reg-confirm-password" className="label">
                       <span className="label-text font-semibold">
                         {t("settings.confirm_password", "Confirm new password")}
                       </span>
                     </label>
                     <input
+                      id="reg-confirm-password"
                       type="password"
                       placeholder={t(
                         "auth.password_min",
@@ -230,7 +245,7 @@ export function RegisterPage() {
             </div>
           </div>
         </div>
-      </div>
+      </main>
     </div>
   );
 }

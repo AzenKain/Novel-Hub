@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Loader2,
@@ -12,10 +12,16 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { useDuplicatesQuery, useDeleteBookFileMutation } from "@/hooks";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { getMediaUrl } from "@/config/api";
 import { toast } from "react-toastify";
-import { DeleteConfirmModal } from "@/components/admin";
 import { useQueryClient } from "@tanstack/react-query";
+
+const DeleteConfirmModal = lazy(() =>
+  import("@/components/admin/books/DeleteConfirmModal").then((m) => ({
+    default: m.DeleteConfirmModal,
+  })),
+);
 
 type ConfirmState =
   | { type: "single"; file_id: string; title: string }
@@ -25,6 +31,7 @@ type ConfirmState =
 
 export const Duplicates: React.FC = () => {
   const { t } = useTranslation();
+  useDocumentTitle(t("admin.duplicates", "Duplicate Files"));
   const queryClient = useQueryClient();
   const {
     data: duplicateGroups = [],
@@ -48,10 +55,6 @@ export const Duplicates: React.FC = () => {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
   };
 
-  const totalFiles = duplicateGroups.reduce(
-    (sum, g) => sum + (g.files?.length || 0),
-    0,
-  );
   const wastedBytes = duplicateGroups.reduce((sum, g) => {
     if (!g.files || g.files.length <= 1) return sum;
     const singleSize = g.files[0]?.size_bytes || 0;
@@ -208,6 +211,7 @@ export const Duplicates: React.FC = () => {
             </p>
           </div>
           <button
+            type="button"
             onClick={async () => {
               await queryClient.invalidateQueries({
                 queryKey: ["admin", "duplicates"],
@@ -217,6 +221,7 @@ export const Duplicates: React.FC = () => {
             }}
             className="btn btn-square btn-ghost btn-sm sm:hidden shrink-0"
             title={t("settings.refresh", "Refresh")}
+            aria-label={t("settings.refresh", "Refresh")}
             disabled={isFetching}
           >
             <RefreshCw
@@ -246,6 +251,7 @@ export const Duplicates: React.FC = () => {
             </span>
           </div>
           <button
+            type="button"
             onClick={async () => {
               await queryClient.invalidateQueries({
                 queryKey: ["admin", "duplicates"],
@@ -255,6 +261,7 @@ export const Duplicates: React.FC = () => {
             }}
             className="btn btn-square btn-ghost btn-sm sm:btn-md hidden sm:inline-flex"
             title={t("settings.refresh", "Refresh")}
+            aria-label={t("settings.refresh", "Refresh")}
             disabled={isFetching}
           >
             <RefreshCw
@@ -373,6 +380,10 @@ export const Duplicates: React.FC = () => {
                               checked={isSelected}
                               onChange={() => toggleSelectFile(file.file_id)}
                               className="checkbox checkbox-primary checkbox-sm shrink-0"
+                              aria-label={
+                                file.book_title ||
+                                t("common.untitled", "Untitled Book")
+                              }
                             />
 
                             {/* Cover Thumbnail */}
@@ -383,6 +394,10 @@ export const Duplicates: React.FC = () => {
                                   file.book_id,
                                 )}
                                 alt={file.book_title}
+                                width={48}
+                                height={64}
+                                loading="lazy"
+                                decoding="async"
                                 className="w-12 h-16 object-cover rounded-lg shadow-sm border border-base-300 shrink-0"
                               />
                             ) : (
@@ -439,12 +454,14 @@ export const Duplicates: React.FC = () => {
                               {t("admin.keep_this_only", "Keep Only This")}
                             </button>
                             <button
+                              type="button"
                               onClick={() =>
                                 openDeleteSingle(file.file_id, file.book_title)
                               }
                               disabled={isItemDeleting || isDeleting}
                               className="btn btn-ghost btn-square btn-sm text-error hover:bg-error/10"
                               title={t("common.delete", "Delete")}
+                              aria-label={`${t("common.delete", "Delete")} ${file.book_title || ""}`}
                             >
                               {isItemDeleting ? (
                                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -465,14 +482,18 @@ export const Duplicates: React.FC = () => {
       </div>
 
       {/* Delete Confirmation Modal */}
-      <DeleteConfirmModal
-        open={Boolean(confirmState)}
-        title={renderModalContent().title}
-        message={renderModalContent().message}
-        loading={isDeleting}
-        onClose={() => setConfirmState(null)}
-        onConfirm={() => void handleConfirmDelete()}
-      />
+      {confirmState && (
+        <Suspense fallback={null}>
+          <DeleteConfirmModal
+            open
+            title={renderModalContent().title}
+            message={renderModalContent().message}
+            loading={isDeleting}
+            onClose={() => setConfirmState(null)}
+            onConfirm={() => void handleConfirmDelete()}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

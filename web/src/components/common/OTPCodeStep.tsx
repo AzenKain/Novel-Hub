@@ -60,12 +60,13 @@ export function OTPCodeStep({ email, purpose, onVerified }: Props) {
             })}
           </p>
           <div className="form-control">
-            <label className="label">
+            <label htmlFor="otp-code-input" className="label">
               <span className="label-text font-semibold">
                 {t("auth.otp_code", "Verification code")}
               </span>
             </label>
             <input
+              id="otp-code-input"
               type="text"
               inputMode="numeric"
               autoComplete="one-time-code"

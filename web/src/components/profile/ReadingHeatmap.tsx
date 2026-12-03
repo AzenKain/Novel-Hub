@@ -118,7 +118,7 @@ export const ReadingHeatmap: React.FC<ReadingHeatmapProps> = ({
 
   if (isLoading) {
     return (
-      <div className={`${className} flex items-center justify-center p-6`}>
+      <div className={`${className} flex items-center justify-center p-6 min-h-[160px]`}>
         <span className="loading loading-spinner loading-sm text-primary"></span>
       </div>
     );

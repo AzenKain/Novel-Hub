@@ -3,6 +3,7 @@ import {
   useReviewsQuery,
   useDebounce,
 } from "@/hooks";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { useReviewAdminStore } from "@/stores";
 import {
   AlertCircle,
@@ -23,6 +24,7 @@ import { DiscordMarkdown } from "@/components/common";
 
 export function Reviews() {
   const { t } = useTranslation();
+  useDocumentTitle(t("admin.reviews", "Reviews"));
   const queryClient = useQueryClient();
   const {
     reviews,
@@ -176,6 +178,7 @@ export function Reviews() {
           </p>
         </div>
         <button
+          type="button"
           onClick={async () => {
             setPage(0);
             await queryClient.invalidateQueries({
@@ -186,6 +189,7 @@ export function Reviews() {
           }}
           className="btn btn-square btn-ghost btn-sm sm:btn-md shrink-0"
           title={t("admin.operations.refresh", "Refresh")}
+          aria-label={t("admin.operations.refresh", "Refresh")}
           disabled={isFetching}
         >
           <RefreshCw
@@ -210,6 +214,10 @@ export function Reviews() {
                   "admin.search_reviews_placeholder",
                   "Search by book title, user, email, or content...",
                 )}
+                aria-label={t(
+                  "admin.search_reviews_placeholder",
+                  "Search by book title, user, email, or content...",
+                )}
                 className="input input-bordered w-full min-w-0 pl-9 sm:pl-10 pr-8 focus:input-primary h-9 sm:h-10 text-xs sm:text-sm rounded-xl bg-base-100"
               />
               {search && (
@@ -218,6 +226,7 @@ export function Reviews() {
                   onClick={() => setSearch("")}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 p-1 text-base-content/40 hover:text-base-content rounded-full cursor-pointer"
                   title={t("common.clear", "Clear")}
+                  aria-label={t("common.clear", "Clear")}
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -370,12 +379,14 @@ export function Reviews() {
                       </div>
                     </div>
                     <button
+                      type="button"
                       onClick={() => setReviewToDelete(review)}
                       disabled={
                         deleting === `${review.book_id}-${review.user_id}`
                       }
                       className="btn btn-ghost btn-sm text-error hover:bg-error/10 shrink-0"
                       title={t("admin.review_delete", "Delete review")}
+                      aria-label={t("admin.review_delete", "Delete review")}
                     >
                       {deleting === `${review.book_id}-${review.user_id}` ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -408,7 +419,10 @@ export function Reviews() {
       </div>
 
       {/* Delete Confirmation Modal */}
-      <dialog className={`modal ${reviewToDelete ? "modal-open" : ""}`}>
+      <dialog
+        className={`modal ${reviewToDelete ? "modal-open" : ""}`}
+        aria-label={t("admin.review_delete_title", "Delete Review")}
+      >
         <div className="modal-box max-w-md max-h-[80dvh] sm:max-h-[85vh] p-0 overflow-hidden flex flex-col">
           <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-base-200 flex items-center justify-between gap-3 shrink-0 bg-base-100">
             <h3 className="font-bold text-lg text-error flex items-center gap-2 leading-tight">

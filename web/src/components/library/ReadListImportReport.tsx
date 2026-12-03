@@ -20,8 +20,10 @@ export const ReadListImportReport: React.FC<ReadListImportReportProps> = ({
 }) => {
   const { t } = useTranslation();
 
+  if (!open) return null;
+
   return (
-    <dialog className={`modal ${open ? "modal-open" : ""}`}>
+    <dialog open className="modal modal-open" role="dialog" aria-modal="true">
       <div className="modal-box max-w-lg max-h-[80dvh] sm:max-h-[85vh] p-0 overflow-hidden flex flex-col">
         <div className="px-5 py-3.5 border-b border-base-200 flex items-center justify-between gap-3 shrink-0 bg-base-100">
           <h3 className="flex items-center gap-2 text-lg font-bold leading-tight">

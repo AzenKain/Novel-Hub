@@ -772,7 +772,14 @@
     "remove": "移除",
     "auto": "自动",
     "status": "状态",
-    "actions": "操作"
+    "actions": "操作",
+    "main_navigation": "主导航",
+    "scroll_left": "向左滚动",
+    "scroll_right": "向右滚动",
+    "select": "选择",
+    "show_all": "显示全部 ({{count}})",
+    "show_less": "收起",
+    "skip_to_content": "跳至主要内容"
   },
   "library": {
     "selected": "已选择",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "移除成员失败",
     "collection_updated": "合集更新成功",
     "fail_update_collection": "更新合集失败",
-    "edit_or_share": "编辑与共享"
+    "edit_or_share": "编辑与共享",
+    "club_invite_role": "邀请角色",
+    "filter_field": "筛选字段",
+    "select_book": "选择 {{title}}",
+    "sort_books": "排序书籍"
   },
   "user": {
     "profile": "资料",
@@ -1570,7 +1581,8 @@
     "status_reading": "正在阅读",
     "status_read": "已读",
     "status_completed": "已完成",
-    "status_abandoned": "已弃读"
+    "status_abandoned": "已弃读",
+    "select_file_variant": "选择书籍文件格式"
   },
   "settings": {
     "title": "设置",
@@ -1746,7 +1758,10 @@
     "event_request_created": "新求书请求",
     "event_request_approved": "求书已批准",
     "event_request_fulfilled": "求书已入库",
-    "event_request_rejected": "求书已拒绝"
+    "event_request_rejected": "求书已拒绝",
+    "smtp_tab": "邮件 / SMTP",
+    "webhooks_tab": "Webhooks",
+    "customization_tab": "自定义"
   },
   "email": {
     "invalid": "请输入有效的邮箱地址",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "6 位 PIN 码不正确",
     "enter_pin_title": "输入 6 位 PIN 码",
     "enter_pin_desc": "输入您的 6 位数 PIN 码以退出儿童模式并访问受限内容。",
-    "unlock": "开锁"
+    "unlock": "开锁",
+    "enter_pin": "儿童模式 PIN 码"
   },
   "audiobook": {
     "chapters": "有声读物章节",
@@ -2058,7 +2074,8 @@
     "play": "播放",
     "calculating_timeline": "正在计算时间线...",
     "calculating": "正在计算...",
-    "merge_short": "合并有声书"
+    "merge_short": "合并有声书",
+    "chapter_title": "章节标题"
   },
   "podcasts": {
     "title": "播客",
@@ -2364,7 +2381,8 @@
     "updated": "求书状态已更新",
     "update_failed": "更新状态失败",
     "deleted": "求书请求已删除",
-    "delete_failed": "删除请求失败"
+    "delete_failed": "删除请求失败",
+    "filter_status": "按状态筛选请求"
   },
   "read_along": {
     "title": "伴读与有声书配对",

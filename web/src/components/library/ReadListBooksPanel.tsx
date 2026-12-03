@@ -131,12 +131,15 @@ export const ReadListBooksPanel: React.FC<ReadListBooksPanelProps> = ({
                     <img
                       src={coverUrl}
                       alt={entry.book.title}
+                      width={44}
+                      height={62}
                       loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover"
                     />
                   ) : (
                     <div className="grid h-full w-full place-items-center bg-primary/10 text-primary">
-                      <BookOpen className="h-5 w-5" />
+                      <BookOpen className="h-5 w-5" aria-hidden="true" />
                     </div>
                   )}
                 </div>
@@ -155,30 +158,39 @@ export const ReadListBooksPanel: React.FC<ReadListBooksPanelProps> = ({
               {!readOnly && (
                 <div className="flex shrink-0 items-center gap-1">
                   <button
+                    type="button"
                     className="btn btn-ghost btn-xs btn-square"
                     disabled={index === 0 || isReordering}
                     onClick={() => onReorder(movedOrder(books, index, index - 1))}
                     title={t("library.readlist_move_up", "Move up")}
+                    aria-label={t("library.readlist_move_up", "Move up")}
                   >
-                    <ChevronUp className="h-3.5 w-3.5" />
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-xs btn-square"
                     disabled={index === books.length - 1 || isReordering}
                     onClick={() => onReorder(movedOrder(books, index, index + 1))}
                     title={t("library.readlist_move_down", "Move down")}
+                    aria-label={t("library.readlist_move_down", "Move down")}
                   >
-                    <ChevronDown className="h-3.5 w-3.5" />
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-xs btn-square text-error hover:bg-error/10"
                     onClick={() => onRemove(entry.book.id)}
                     title={t(
                       "library.readlist_remove_book",
                       "Remove from read list",
                     )}
+                    aria-label={t(
+                      "library.readlist_remove_book",
+                      "Remove from read list",
+                    )}
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
               )}

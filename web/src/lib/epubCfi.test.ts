@@ -16,7 +16,7 @@ describe("EPUB CFI Utilities", () => {
       </div>
     `;
 
-    const firstParagraphTextNode = container.querySelector("p")?.firstChild!;
+    const firstParagraphTextNode = container.querySelector("p")!.firstChild!;
     expect(firstParagraphTextNode).toBeDefined();
 
     const cfi = generateCfi(
@@ -38,7 +38,7 @@ describe("EPUB CFI Utilities", () => {
     const container = document.createElement("div");
     container.innerHTML = `<p>Hello <span>World</span> and <b>everyone</b>!</p>`;
 
-    const bTextNode = container.querySelector("b")?.firstChild!;
+    const bTextNode = container.querySelector("b")!.firstChild!;
     expect(bTextNode).toBeDefined();
 
     const cfi = generateCfi(container, bTextNode, 3, 1, "chapter-2");
@@ -54,8 +54,8 @@ describe("EPUB CFI Utilities", () => {
     const container = document.createElement("div");
     container.innerHTML = `<div><p>Hello <span>World</span> text</p></div>`;
 
-    const startNode = container.querySelector("p")?.firstChild!;
-    const endNode = container.querySelector("span")?.firstChild!;
+    const startNode = container.querySelector("p")!.firstChild!;
+    const endNode = container.querySelector("span")!.firstChild!;
 
     const range = document.createRange();
     range.setStart(startNode, 2);

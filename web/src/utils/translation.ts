@@ -141,8 +141,8 @@ export async function translateText(
       sourceLang === "auto"
         ? `autodetect|${myMemoryLang}`
         : `${sourceLang}|${myMemoryLang}`;
-    const url = `https:
-      langPair
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(
+      langPair,
     )}`;
 
     const res = await fetch(url);
@@ -162,8 +162,8 @@ export async function translateText(
   // 3. Fallback to Lingva Translate API
   try {
     const lingvaLang = targetLang === "zh-CN" ? "zh" : targetLang.split("-")[0];
-    const url = `https:
-      lingvaLang
+    const url = `https://lingva.ml/api/v1/${encodeURIComponent(sourceLang)}/${encodeURIComponent(
+      lingvaLang,
     )}/${encodeURIComponent(text)}`;
 
     const res = await fetch(url);

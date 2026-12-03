@@ -1,23 +1,29 @@
-import { settingsService } from "@/services";
+import { queryClient } from "@/config/queryClient";
+import { settingsService } from "@/services/settingsService";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { useAuthStore } from "@/stores/authStore";
 import type { PublicSettings } from "@/types";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { useShallow } from "zustand/react/shallow";
 
-let fetching = false;
-let initialFetchDone = false;
+const PUBLIC_SETTINGS_KEY = ["publicSettings"] as const;
 
-function applySiteSettingsToDOM(settings: PublicSettings | null) {
-  if (!settings?.site) return;
+export function applySiteSettingsToDOM(settings: PublicSettings | null): void {
+  if (typeof document === "undefined" || !settings?.site) return;
   const site = settings.site;
 
-  if (site.title) {
+  if (site.title && (!document.title || document.title === "NovelHub")) {
     document.title = site.title;
   }
 
+  if (site.description) {
+    const metaDesc = document.querySelector("meta[name='description']");
+    if (metaDesc) {
+      metaDesc.setAttribute("content", site.description);
+    }
+  }
+
   if (site.favicon) {
-    let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement;
+    let link = document.querySelector("link[rel~='icon']") as HTMLLinkElement | null;
     if (!link) {
       link = document.createElement("link");
       link.rel = "icon";
@@ -27,45 +33,49 @@ function applySiteSettingsToDOM(settings: PublicSettings | null) {
   }
 }
 
+/**
+ * Shared cached public settings hook backed by React Query so consumers don't
+ * trigger duplicate fetches or redundant DOM mutations on auth transitions.
+ */
 export function usePublicSettings(): PublicSettings | null {
-  const { publicSettings } = useSettingsStore(
-    useShallow((state) => ({ publicSettings: state.publicSettings })),
-  );
-  const { user } = useAuthStore(useShallow((state) => ({ user: state.user })));
+  const storeSettings = useSettingsStore((s) => s.publicSettings);
+
+  const { data } = useQuery({
+    queryKey: PUBLIC_SETTINGS_KEY,
+    queryFn: async () => {
+      const res = await settingsService.getPublic();
+      const next = res.data || null;
+      useSettingsStore.getState().setPublicSettings(next);
+      return next;
+    },
+    staleTime: 5 * 60 * 1000,
+    gcTime: 10 * 60 * 1000,
+    retry: 1,
+  });
+
+  return data ?? storeSettings;
+}
+
+/**
+ * Syncs public site metadata (title, description, favicon) to `document` once at root.
+ */
+export function useSyncPublicSettingsDOM(): void {
+  const settings = usePublicSettings();
 
   useEffect(() => {
-    applySiteSettingsToDOM(publicSettings);
-
-    if (initialFetchDone || fetching) return;
-    fetching = true;
-
-    settingsService
-      .getPublic()
-      .then((res) => {
-        useSettingsStore.getState().setPublicSettings(res.data || null);
-        initialFetchDone = true;
-        fetching = false;
-      })
-      .catch(() => {
-        fetching = false;
-      });
-  }, [user]);
-
-  useEffect(() => {
-    applySiteSettingsToDOM(publicSettings);
-  }, [publicSettings]);
-
-  return publicSettings;
+    applySiteSettingsToDOM(settings);
+  }, [settings]);
 }
 
 export async function invalidatePublicSettings(): Promise<void> {
-  fetching = false;
   try {
     const res = await settingsService.getPublic();
-    useSettingsStore.getState().setPublicSettings(res.data || null);
-    applySiteSettingsToDOM(res.data || null);
-    initialFetchDone = true;
+    const next = res.data || null;
+    useSettingsStore.getState().setPublicSettings(next);
+    queryClient.setQueryData(PUBLIC_SETTINGS_KEY, next);
+    applySiteSettingsToDOM(next);
   } catch {
     useSettingsStore.getState().setPublicSettings(null);
+    await queryClient.invalidateQueries({ queryKey: PUBLIC_SETTINGS_KEY });
   }
 }

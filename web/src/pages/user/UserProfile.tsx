@@ -28,11 +28,10 @@ import { toast } from "react-toastify";
 import { useShallow } from "zustand/react/shallow";
 import { X, User, Key, Activity } from "lucide-react";
 
-export const UserProfile = () => {
-  const { user, isProfileModalOpen, setProfileModalOpen } = useAuthStore(
+const UserProfileContent = () => {
+  const { user, setProfileModalOpen } = useAuthStore(
     useShallow((state) => ({
       user: state.user,
-      isProfileModalOpen: state.isProfileModalOpen,
       setProfileModalOpen: state.setProfileModalOpen,
     })),
   );
@@ -204,9 +203,7 @@ export const UserProfile = () => {
 
   return (
     <>
-      <dialog
-        className={`modal ${isProfileModalOpen && user ? "modal-open" : ""}`}
-      >
+      <dialog open role="dialog" aria-modal="true" className="modal modal-open">
         {user && (
           <div className="modal-box max-w-4xl w-11/12 max-h-[80dvh] sm:max-h-[85vh] flex flex-col p-0 overflow-hidden rounded-2xl shadow-2xl border border-base-300 bg-base-100">
             {/* Fixed Header */}
@@ -296,14 +293,14 @@ export const UserProfile = () => {
                           </span>
                         </div>
                         <div className="flex flex-wrap gap-2 mt-2">
-                          <label className="btn btn-xs btn-primary cursor-pointer">
+                          <label className="btn btn-xs btn-primary cursor-pointer focus-within:ring-2 focus-within:ring-primary">
                             <span className="font-medium">
                               {t("user.upload_avatar", "Upload Photo")}
                             </span>
                             <input
                               type="file"
                               accept="image/*"
-                              className="hidden"
+                              className="sr-only"
                               onChange={handleFileChange}
                             />
                           </label>
@@ -372,11 +369,15 @@ export const UserProfile = () => {
                   {/* Profile Edit Form */}
                   <form onSubmit={handleSave} className="space-y-3">
                     <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
-                      <label className="text-xs font-bold uppercase tracking-wider text-base-content/70 w-28 shrink-0">
+                      <label
+                        htmlFor="profile-modal-fullname"
+                        className="text-xs font-bold uppercase tracking-wider text-base-content/70 w-28 shrink-0"
+                      >
                         {t("user.full_name", "Full Name")}
                       </label>
                       <div className="flex-1 flex gap-2 w-full">
                         <input
+                          id="profile-modal-fullname"
                           type="text"
                           className="input input-bordered input-sm flex-1 focus:input-primary"
                           value={fullName}
@@ -425,6 +426,7 @@ export const UserProfile = () => {
                         <input
                           type="password"
                           autoComplete="current-password"
+                          aria-label={t("user.current_password", "Current password")}
                           className="input input-bordered input-sm w-full focus:input-primary"
                           value={oldPassword}
                           onChange={(e) => setOldPassword(e.target.value)}
@@ -437,6 +439,7 @@ export const UserProfile = () => {
                         <input
                           type="password"
                           autoComplete="new-password"
+                          aria-label={t("user.new_password", "New password")}
                           className="input input-bordered input-sm w-full focus:input-primary"
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
@@ -446,6 +449,7 @@ export const UserProfile = () => {
                         <input
                           type="password"
                           autoComplete="new-password"
+                          aria-label={t("user.confirm_password", "Confirm new password")}
                           className="input input-bordered input-sm w-full focus:input-primary"
                           value={confirmPassword}
                           onChange={(e) => setConfirmPassword(e.target.value)}
@@ -555,4 +559,17 @@ export const UserProfile = () => {
       )}
     </>
   );
+};
+
+export const UserProfile = () => {
+  const { user, isProfileModalOpen } = useAuthStore(
+    useShallow((state) => ({
+      user: state.user,
+      isProfileModalOpen: state.isProfileModalOpen,
+    })),
+  );
+
+  if (!isProfileModalOpen || !user) return null;
+
+  return <UserProfileContent />;
 };

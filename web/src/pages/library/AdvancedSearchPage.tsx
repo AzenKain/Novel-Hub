@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { useSearchParams, useNavigate, Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -18,11 +18,12 @@ import {
 } from "lucide-react";
 
 import { TopNav } from "@/components/common/TopNav";
-import { BookGrid } from "@/components/ui/BookGrid";
+import { BookGrid, BookGridSkeleton } from "@/components/ui/BookGrid";
 import { useBooksQuery } from "@/hooks/useBooksQuery";
 import { useAdvancedSearchFacets } from "@/hooks/useAdvancedSearchQueries";
 import { useDebounce } from "@/hooks/useDebounce";
-import type { MetadataCount } from "@/types";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import type { Book, MetadataCount } from "@/types";
 
 export const AdvancedSearchPage: React.FC = () => {
   const { t } = useTranslation();
@@ -54,6 +55,14 @@ export const AdvancedSearchPage: React.FC = () => {
   );
 
   const [isFilterPanelOpen, setIsFilterPanelOpen] = useState(true);
+  const [showAllFormats, setShowAllFormats] = useState(false);
+
+  useDocumentTitle(t("search.advanced_title", "Advanced Search"));
+
+  const handleBookClick = useCallback(
+    (book: Book) => navigate(`/books/${encodeURIComponent(book.id)}`),
+    [navigate],
+  );
 
   useEffect(() => {
     setQueryInput(searchParams.get("q") || searchParams.get("search") || "");
@@ -194,6 +203,28 @@ export const AdvancedSearchPage: React.FC = () => {
     return Array.from(set);
   }, [formats]);
 
+  const formatCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const f of formats) {
+      map.set(f.name.toLowerCase(), f.book_count);
+    }
+    return map;
+  }, [formats]);
+
+  const visibleFormats = useMemo(() => {
+    if (showAllFormats) return availableFormats;
+    const populated = availableFormats.filter(
+      (fmt) => formatCountMap.has(fmt) || fmt === selectedFormat.toLowerCase(),
+    );
+    if (populated.length >= 10) return populated;
+    const result = [...populated];
+    for (const fmt of availableFormats) {
+      if (result.length >= 10) break;
+      if (!result.includes(fmt)) result.push(fmt);
+    }
+    return result;
+  }, [availableFormats, formatCountMap, selectedFormat, showAllFormats]);
+
   const hasActiveFilters = Boolean(
     debouncedQuery.trim() ||
     selectedFormat ||
@@ -225,7 +256,10 @@ export const AdvancedSearchPage: React.FC = () => {
     <div className="min-h-screen bg-base-200/40 flex flex-col font-sans text-base-content">
       <TopNav showSidebarToggle={false} />
 
-      <div className="flex-1 container mx-auto p-4 sm:p-6 lg:p-8 max-w-[1700px] w-full flex flex-col gap-4 sm:gap-6">
+      <main
+        id="main-content"
+        className="flex-1 container mx-auto p-4 sm:p-6 lg:p-8 max-w-[1700px] w-full flex flex-col gap-4 sm:gap-6"
+      >
           {/* Page Header — matches PodcastsPage / OfflineBooksPage pattern */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 sm:gap-3">
@@ -298,6 +332,10 @@ export const AdvancedSearchPage: React.FC = () => {
                   "search.input_placeholder",
                   "Enter title, author, description, or keyword...",
                 )}
+                aria-label={t(
+                  "search.input_placeholder",
+                  "Enter title, author, description, or keyword...",
+                )}
                 className="input input-bordered input-md w-full pl-12 pr-10 rounded-xl bg-base-100 shadow-2xs font-medium text-sm transition-all"
                 value={queryInput}
                 onChange={(e) => setQueryInput(e.target.value)}
@@ -309,9 +347,10 @@ export const AdvancedSearchPage: React.FC = () => {
                     setQueryInput("");
                     updateUrlParams({ q: "" });
                   }}
-                  className="absolute inset-y-0 right-0 pr-3 flex items-center text-base-content/40 hover:text-base-content transition-colors"
+                  aria-label={t("common.clear", "Clear search")}
+                  className="absolute inset-y-0 right-0 pr-3 flex items-center text-base-content/50 hover:text-base-content transition-colors"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -328,10 +367,10 @@ export const AdvancedSearchPage: React.FC = () => {
           {isFilterPanelOpen && (
             <div className="bg-base-100 border border-base-200 shadow-sm rounded-3xl p-5 space-y-5 animate-in fade-in slide-in-from-top-3">
               <div className="flex items-center justify-between border-b border-base-200 pb-3">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-base-content/70 flex items-center gap-2">
-                  <Filter className="w-4 h-4 text-primary" />
+                <h2 className="text-sm font-bold uppercase tracking-wider text-base-content/75 flex items-center gap-2">
+                  <Filter className="w-4 h-4 text-primary" aria-hidden="true" />
                   {t("search.filter_options", "Refine Results")}
-                </h3>
+                </h2>
                 {hasActiveFilters && (
                   <span className="text-xs text-primary font-medium">
                     {t("search.active_filters_count", "Filters applied")}
@@ -341,10 +380,10 @@ export const AdvancedSearchPage: React.FC = () => {
 
               {/* Format Filter Chips */}
               <div className="space-y-2">
-                <label className="text-xs font-bold uppercase tracking-wider text-base-content/50 flex items-center gap-1.5">
-                  <FileType className="w-3.5 h-3.5" />
+                <span className="text-xs font-bold uppercase tracking-wider text-base-content/65 flex items-center gap-1.5">
+                  <FileType className="w-3.5 h-3.5" aria-hidden="true" />
                   {t("search.format", "File Format")}
-                </label>
+                </span>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
@@ -360,10 +399,8 @@ export const AdvancedSearchPage: React.FC = () => {
                   >
                     {t("common.all", "All Formats")}
                   </button>
-                  {availableFormats.map((fmt) => {
-                    const facetItem = formats.find(
-                      (f) => f.name.toLowerCase() === fmt.toLowerCase(),
-                    );
+                  {visibleFormats.map((fmt) => {
+                    const count = formatCountMap.get(fmt.toLowerCase());
                     return (
                       <button
                         key={fmt}
@@ -379,10 +416,23 @@ export const AdvancedSearchPage: React.FC = () => {
                             : "btn-ghost bg-base-200/60 hover:bg-base-200"
                         }`}
                       >
-                        {fmt} {facetItem ? `(${facetItem.book_count})` : ""}
+                        {fmt} {count !== undefined ? `(${count})` : ""}
                       </button>
                     );
                   })}
+                  {availableFormats.length > visibleFormats.length || showAllFormats ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllFormats((prev) => !prev)}
+                      className="btn btn-xs sm:btn-sm btn-ghost text-primary rounded-xl"
+                    >
+                      {showAllFormats
+                        ? t("common.show_less", "Show less")
+                        : t("common.show_all", "Show all ({{count}})", {
+                            count: availableFormats.length,
+                          })}
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
@@ -390,11 +440,15 @@ export const AdvancedSearchPage: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
                 {/* Series Select */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-base-content/60 flex items-center gap-1.5">
-                    <Layers className="w-3.5 h-3.5 text-primary" />
+                  <label
+                    htmlFor="adv-series-select"
+                    className="text-xs font-bold text-base-content/70 flex items-center gap-1.5"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
                     {t("library.facets.series", "Series")}
                   </label>
                   <select
+                    id="adv-series-select"
                     className="select select-bordered select-md w-full rounded-xl bg-base-100 shadow-2xs text-sm font-medium"
                     value={selectedSeries}
                     onChange={(e) => {
@@ -415,11 +469,15 @@ export const AdvancedSearchPage: React.FC = () => {
 
                 {/* Author Select */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-base-content/60 flex items-center gap-1.5">
-                    <User className="w-3.5 h-3.5 text-primary" />
+                  <label
+                    htmlFor="adv-author-select"
+                    className="text-xs font-bold text-base-content/70 flex items-center gap-1.5"
+                  >
+                    <User className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
                     {t("library.facets.authors", "Author")}
                   </label>
                   <select
+                    id="adv-author-select"
                     className="select select-bordered select-md w-full rounded-xl bg-base-100 shadow-2xs text-sm font-medium"
                     value={selectedAuthor}
                     onChange={(e) => {
@@ -440,11 +498,15 @@ export const AdvancedSearchPage: React.FC = () => {
 
                 {/* Publisher Select */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-base-content/60 flex items-center gap-1.5">
-                    <Building2 className="w-3.5 h-3.5 text-primary" />
+                  <label
+                    htmlFor="adv-publisher-select"
+                    className="text-xs font-bold text-base-content/70 flex items-center gap-1.5"
+                  >
+                    <Building2 className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
                     {t("library.facets.publishers", "Publisher")}
                   </label>
                   <select
+                    id="adv-publisher-select"
                     className="select select-bordered select-md w-full rounded-xl bg-base-100 shadow-2xs text-sm font-medium"
                     value={selectedPublisher}
                     onChange={(e) => {
@@ -465,11 +527,15 @@ export const AdvancedSearchPage: React.FC = () => {
 
                 {/* Language Select */}
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-base-content/60 flex items-center gap-1.5">
-                    <Globe className="w-3.5 h-3.5 text-primary" />
+                  <label
+                    htmlFor="adv-language-select"
+                    className="text-xs font-bold text-base-content/70 flex items-center gap-1.5"
+                  >
+                    <Globe className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
                     {t("library.facets.languages", "Language")}
                   </label>
                   <select
+                    id="adv-language-select"
                     className="select select-bordered select-md w-full rounded-xl bg-base-100 shadow-2xs text-sm font-medium"
                     value={selectedLanguage}
                     onChange={(e) => {
@@ -492,81 +558,105 @@ export const AdvancedSearchPage: React.FC = () => {
               {/* Active Filter Badges */}
               {hasActiveFilters && (
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-base-200">
-                  <span className="text-xs font-bold text-base-content/50 uppercase mr-1">
+                  <span className="text-xs font-bold text-base-content/60 uppercase mr-1">
                     {t("search.applied", "Applied:")}
                   </span>
                   {queryInput && (
                     <span className="badge badge-primary badge-sm gap-1.5 py-2 px-3 rounded-lg font-medium">
                       {t("search.query_label", "Query")}: "{queryInput}"
-                      <X
-                        className="w-3 h-3 cursor-pointer hover:opacity-80"
+                      <button
+                        type="button"
                         onClick={() => {
                           setQueryInput("");
                           updateUrlParams({ q: "" });
                         }}
-                      />
+                        aria-label={t("common.remove", "Remove filter")}
+                        className="hover:opacity-80"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
                     </span>
                   )}
                   {selectedFormat && (
                     <span className="badge badge-secondary badge-sm gap-1.5 py-2 px-3 rounded-lg uppercase font-bold">
                       {t("search.format", "Format")}: {selectedFormat}
-                      <X
-                        className="w-3 h-3 cursor-pointer hover:opacity-80"
+                      <button
+                        type="button"
                         onClick={() => {
                           setSelectedFormat("");
                           updateUrlParams({ format: "" });
                         }}
-                      />
+                        aria-label={t("common.remove", "Remove filter")}
+                        className="hover:opacity-80"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
                     </span>
                   )}
                   {selectedSeries && (
                     <span className="badge badge-accent badge-sm gap-1.5 py-2 px-3 rounded-lg font-medium">
                       {t("library.facets.series", "Series")}: {selectedSeries}
-                      <X
-                        className="w-3 h-3 cursor-pointer hover:opacity-80"
+                      <button
+                        type="button"
                         onClick={() => {
                           setSelectedSeries("");
                           updateUrlParams({ series: "" });
                         }}
-                      />
+                        aria-label={t("common.remove", "Remove filter")}
+                        className="hover:opacity-80"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
                     </span>
                   )}
                   {selectedAuthor && (
                     <span className="badge badge-info badge-sm gap-1.5 py-2 px-3 rounded-lg font-medium">
                       {t("library.facets.authors", "Author")}: {selectedAuthor}
-                      <X
-                        className="w-3 h-3 cursor-pointer hover:opacity-80"
+                      <button
+                        type="button"
                         onClick={() => {
                           setSelectedAuthor("");
                           updateUrlParams({ author: "" });
                         }}
-                      />
+                        aria-label={t("common.remove", "Remove filter")}
+                        className="hover:opacity-80"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
                     </span>
                   )}
                   {selectedPublisher && (
                     <span className="badge badge-neutral badge-sm gap-1.5 py-2 px-3 rounded-lg font-medium">
                       {t("library.facets.publishers", "Publisher")}:{" "}
                       {selectedPublisher}
-                      <X
-                        className="w-3 h-3 cursor-pointer hover:opacity-80"
+                      <button
+                        type="button"
                         onClick={() => {
                           setSelectedPublisher("");
                           updateUrlParams({ publisher: "" });
                         }}
-                      />
+                        aria-label={t("common.remove", "Remove filter")}
+                        className="hover:opacity-80"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
                     </span>
                   )}
                   {selectedLanguage && (
                     <span className="badge badge-ghost badge-sm gap-1.5 py-2 px-3 rounded-lg font-medium">
                       {t("library.facets.languages", "Language")}:{" "}
                       {selectedLanguage}
-                      <X
-                        className="w-3 h-3 cursor-pointer hover:opacity-80"
+                      <button
+                        type="button"
                         onClick={() => {
                           setSelectedLanguage("");
                           updateUrlParams({ language: "" });
                         }}
-                      />
+                        aria-label={t("common.remove", "Remove filter")}
+                        className="hover:opacity-80"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
                     </span>
                   )}
                 </div>
@@ -589,18 +679,14 @@ export const AdvancedSearchPage: React.FC = () => {
             </div>
 
             {isLoading ? (
-              <div className="py-16 text-center space-y-3">
-                <span className="loading loading-spinner loading-lg text-primary"></span>
-                <p className="text-xs text-base-content/60 font-medium">
-                  {t("common.loading", "Loading books...")}
-                </p>
-              </div>
+              <BookGridSkeleton count={12} compact />
             ) : books.length > 0 ? (
               <>
                 <BookGrid
                   books={books}
-                  onBookClick={(book) => navigate(`/books/${book.id}`)}
+                  onBookClick={handleBookClick}
                   compact
+                  priorityCount={6}
                 />
                 {hasNextPage && (
                   <div className="text-center pt-6">
@@ -625,12 +711,12 @@ export const AdvancedSearchPage: React.FC = () => {
             ) : (
               <div className="bg-base-100 border border-base-200 rounded-3xl p-12 text-center space-y-4">
                 <div className="w-16 h-16 rounded-full bg-primary/10 text-primary grid place-items-center mx-auto">
-                  <BookOpen className="w-8 h-8" />
+                  <BookOpen className="w-8 h-8" aria-hidden="true" />
                 </div>
                 <div className="max-w-md mx-auto space-y-1">
-                  <h3 className="text-lg font-bold text-base-content">
+                  <h2 className="text-lg font-bold text-base-content">
                     {t("search.no_results_title", "No matching books found")}
-                  </h3>
+                  </h2>
                   <p className="text-xs text-base-content/60">
                     {t(
                       "search.no_results_desc",
@@ -644,14 +730,14 @@ export const AdvancedSearchPage: React.FC = () => {
                     onClick={handleResetFilters}
                     className="btn btn-primary btn-sm rounded-xl font-bold gap-2"
                   >
-                    <RotateCcw className="w-4 h-4" />
+                    <RotateCcw className="w-4 h-4" aria-hidden="true" />
                     {t("search.reset_filters", "Clear All Filters")}
                   </button>
                 )}
               </div>
             )}
           </div>
-        </div>
-      </div>
+      </main>
+    </div>
   );
 };

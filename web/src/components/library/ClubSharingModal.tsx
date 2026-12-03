@@ -199,12 +199,13 @@ export function ClubSharingModal({
 
         <div className="space-y-3">
           <div className="form-control">
-            <label className="label py-1">
+            <label htmlFor="club-name-input" className="label py-1">
               <span className="label-text text-xs font-medium">
                 {t("common.name", "Name")}
               </span>
             </label>
             <input
+              id="club-name-input"
               type="text"
               className="input input-bordered input-sm w-full"
               value={name}
@@ -215,12 +216,13 @@ export function ClubSharingModal({
           </div>
 
           <div className="form-control">
-            <label className="label py-1">
+            <label htmlFor="club-desc-input" className="label py-1">
               <span className="label-text text-xs font-medium">
                 {t("common.description", "Description")}
               </span>
             </label>
             <textarea
+              id="club-desc-input"
               className="textarea textarea-bordered textarea-sm w-full"
               rows={2}
               value={description}
@@ -235,12 +237,13 @@ export function ClubSharingModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="form-control">
-              <label className="label py-1">
+              <label htmlFor="club-visibility-select" className="label py-1">
                 <span className="label-text text-xs font-medium">
                   {t("library.visibility_label", "Visibility")}
                 </span>
               </label>
               <select
+                id="club-visibility-select"
                 className="select select-bordered select-sm w-full"
                 value={visibility}
                 onChange={(e) =>
@@ -319,6 +322,10 @@ export function ClubSharingModal({
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="email"
+                  aria-label={t(
+                    "library.club_invite_email_placeholder",
+                    "Invite member by email...",
+                  )}
                   className="input input-bordered input-sm w-full sm:flex-1 min-w-0"
                   placeholder={t(
                     "library.club_invite_email_placeholder",
@@ -330,6 +337,7 @@ export function ClubSharingModal({
                 />
                 <div className="flex gap-2 shrink-0">
                   <select
+                    aria-label={t("library.club_invite_role", "Invite role")}
                     className="select select-bordered select-sm flex-1 sm:flex-initial"
                     value={inviteRole}
                     onChange={(e) =>
@@ -389,6 +397,7 @@ export function ClubSharingModal({
                       <div className="flex items-center gap-1.5 shrink-0">
                         {canManage ? (
                           <select
+                            aria-label={`${m.full_name || m.email} ${t("admin.role", "Role")}`}
                             className="select select-bordered select-xs"
                             value={m.role}
                             onChange={(e) =>
@@ -418,13 +427,18 @@ export function ClubSharingModal({
                             type="button"
                             className="btn btn-ghost btn-xs text-error"
                             onClick={() => void handleRemove(m.user_id)}
+                            aria-label={
+                              isSelf
+                                ? t("library.club_leave", "Leave club")
+                                : t("common.remove", "Remove")
+                            }
                             title={
                               isSelf
                                 ? t("library.club_leave", "Leave club")
                                 : t("common.remove", "Remove")
                             }
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         )}
                       </div>

@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { Filter, X } from "lucide-react";
 import { useGridQuery } from "@/hooks/useGridQuery";
 import type {
-  GridCell,
   GridCellPos,
   GridColumnFilters,
   GridReaderProps,

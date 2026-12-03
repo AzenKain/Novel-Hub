@@ -6,7 +6,7 @@ import React, {
   useCallback,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { BookmarkPlus, ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { getSideTapRatio } from "@/constants";
 import { sanitizeReaderHtml } from "@/utils/readerHtml";
 import { useReaderStore } from "@/stores/readerStore";

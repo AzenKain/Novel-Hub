@@ -334,6 +334,7 @@ export interface BookCardProps {
   book: Book;
   onClick: (book: Book) => void;
   compact?: boolean;
+  priority?: boolean;
   selected?: boolean;
   selectionIndex?: number;
   onSelectToggle?: (book: Book) => void;

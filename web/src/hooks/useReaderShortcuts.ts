@@ -87,10 +87,18 @@ export function useReaderShortcuts({
       if (scrollLayout || isCustomStage || isComicFormat) return;
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        rtlPaging ? onPageNext() : onPagePrev();
+        if (rtlPaging) {
+          onPageNext();
+        } else {
+          onPagePrev();
+        }
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        rtlPaging ? onPagePrev() : onPageNext();
+        if (rtlPaging) {
+          onPagePrev();
+        } else {
+          onPageNext();
+        }
       }
     };
 

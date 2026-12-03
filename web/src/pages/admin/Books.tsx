@@ -1,17 +1,4 @@
-import {
-  BookActionModal,
-  CalibreImportModal,
-  DeleteConfirmModal,
-  ManageLibrariesModal,
-  UploadBooksModal,
-  ConvertBookModal,
-  MergeAudiobookModal,
-  BulkConvertModal,
-  BulkEditMetadataModal,
-  BookDoctorModal,
-} from "@/components/admin";
-import { BookCard } from "@/components/ui";
-import { BulkDeleteModal } from "@/components/library";
+import { BookCard } from "@/components/ui/BookCard";
 import { API_BASE, getMediaUrl } from "@/config/api";
 import { BOOK_FILE_ACCEPT } from "@/constants";
 import {
@@ -20,6 +7,7 @@ import {
   useCreateLibraryMutation,
   useDebounce,
   useDeleteLibraryMutation,
+  useDocumentTitle,
   useLibrariesQuery,
   useUpdateLibraryMutation,
 } from "@/hooks";
@@ -66,11 +54,67 @@ import {
   X,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import { useShallow } from "zustand/react/shallow";
+
+const BookActionModal = React.lazy(() =>
+  import("@/components/admin/books/BookActionModal").then((m) => ({
+    default: m.BookActionModal,
+  })),
+);
+const CalibreImportModal = React.lazy(() =>
+  import("@/components/admin/books/CalibreImportModal").then((m) => ({
+    default: m.CalibreImportModal,
+  })),
+);
+const DeleteConfirmModal = React.lazy(() =>
+  import("@/components/admin/books/DeleteConfirmModal").then((m) => ({
+    default: m.DeleteConfirmModal,
+  })),
+);
+const ManageLibrariesModal = React.lazy(() =>
+  import("@/components/admin/books/ManageLibrariesModal").then((m) => ({
+    default: m.ManageLibrariesModal,
+  })),
+);
+const UploadBooksModal = React.lazy(() =>
+  import("@/components/admin/books/UploadBooksModal").then((m) => ({
+    default: m.UploadBooksModal,
+  })),
+);
+const ConvertBookModal = React.lazy(() =>
+  import("@/components/admin/books/ConvertBookModal").then((m) => ({
+    default: m.ConvertBookModal,
+  })),
+);
+const MergeAudiobookModal = React.lazy(() =>
+  import("@/components/admin/books/MergeAudiobookModal").then((m) => ({
+    default: m.MergeAudiobookModal,
+  })),
+);
+const BulkConvertModal = React.lazy(() =>
+  import("@/components/admin/books/BulkConvertModal").then((m) => ({
+    default: m.BulkConvertModal,
+  })),
+);
+const BulkEditMetadataModal = React.lazy(() =>
+  import("@/components/admin/books/BulkEditMetadataModal").then((m) => ({
+    default: m.BulkEditMetadataModal,
+  })),
+);
+const BookDoctorModal = React.lazy(() =>
+  import("@/components/admin/books/BookDoctorModal").then((m) => ({
+    default: m.BookDoctorModal,
+  })),
+);
+const BulkDeleteModal = React.lazy(() =>
+  import("@/components/library/BulkOperationModals").then((m) => ({
+    default: m.BulkDeleteModal,
+  })),
+);
 
 const MERGEABLE_FORMATS = new Set([
   "m4a",
@@ -84,6 +128,7 @@ const MERGEABLE_FORMATS = new Set([
 
 export function Books() {
   const { t } = useTranslation();
+  useDocumentTitle(t("admin.books", "Books"));
   const queryClient = useQueryClient();
   const store = useBookAdminStore(
     useShallow((state) => ({
@@ -264,6 +309,22 @@ export function Books() {
     [booksPages],
   );
 
+  const selectedIndexMap = useMemo(
+    () => new Map(selectedBookIds.map((id, i) => [id, i])),
+    [selectedBookIds],
+  );
+
+  const bookMetaMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof parseMetadata>>();
+    for (const book of books) {
+      map.set(
+        book.id,
+        book.metadata_json ? parseMetadata(book.metadata_json) : {},
+      );
+    }
+    return map;
+  }, [books]);
+
   const selectedBooks = useMemo(() => {
     const bookMap = new Map(books.map((b) => [b.id, b]));
     return selectedBookIds
@@ -327,6 +388,7 @@ export function Books() {
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
+            type="button"
             onClick={async () => {
               await queryClient.invalidateQueries({ queryKey: ["books"] });
               await refetch();
@@ -334,9 +396,11 @@ export function Books() {
             }}
             className="btn btn-square btn-ghost btn-sm sm:btn-md"
             title={t("settings.refresh", "Refresh list")}
+            aria-label={t("settings.refresh", "Refresh list")}
             disabled={isFetching}
           >
             <RefreshCw
+              aria-hidden="true"
               className={`h-4 w-4 sm:h-5 sm:w-5 ${isFetching ? "animate-spin" : ""}`}
             />
           </button>
@@ -351,10 +415,14 @@ export function Books() {
             {/* Search, Library Filter & View Switcher */}
             <div className="flex flex-1 flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 min-w-0">
               <div className="relative flex-1 min-w-50 sm:min-w-60 max-w-md">
-                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-base-content/40 pointer-events-none z-10" />
+                <Search
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-base-content/50 pointer-events-none z-10"
+                  aria-hidden="true"
+                />
                 <input
                   type="text"
                   placeholder={t("admin.search_placeholder", "Search books...")}
+                  aria-label={t("admin.search_placeholder", "Search books...")}
                   className="input input-bordered input-sm sm:input-md w-full pl-9.5 bg-base-100 rounded-xl"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
@@ -365,6 +433,7 @@ export function Books() {
                 <select
                   className="select select-bordered select-sm sm:select-md bg-base-100 rounded-xl min-w-35 sm:min-w-40 flex-1 sm:flex-initial"
                   value={selectedLibraryId}
+                  aria-label={t("admin.all_libraries", "Filter by library")}
                   onChange={(e) => setSelectedLibraryId(e.target.value)}
                 >
                   <option value="">
@@ -379,18 +448,24 @@ export function Books() {
 
                 <div className="join border border-base-200 rounded-xl p-0.5 bg-base-100 shrink-0">
                   <button
+                    type="button"
                     onClick={() => setViewMode("grid")}
                     className={`join-item btn btn-xs sm:btn-sm ${viewMode === "grid" ? "btn-primary font-bold" : "btn-ghost text-base-content/70"}`}
                     title={t("admin.grid_view", "Grid view")}
+                    aria-label={t("admin.grid_view", "Grid view")}
+                    aria-pressed={viewMode === "grid"}
                   >
-                    <LayoutGrid className="w-4 h-4" />
+                    <LayoutGrid className="w-4 h-4" aria-hidden="true" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => setViewMode("table")}
                     className={`join-item btn btn-xs sm:btn-sm ${viewMode === "table" ? "btn-primary font-bold" : "btn-ghost text-base-content/70"}`}
                     title={t("admin.table_view", "Table view")}
+                    aria-label={t("admin.table_view", "Table view")}
+                    aria-pressed={viewMode === "table"}
                   >
-                    <List className="w-4 h-4" />
+                    <List className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -580,16 +655,15 @@ export function Books() {
               {viewMode === "grid" ? (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-4 mb-8">
                   {books.map((book) => {
-                    const selIndex = selectedBookIds.indexOf(book.id);
+                    const selIndex = selectedIndexMap.get(book.id);
+                    const isSelected = selIndex !== undefined;
                     return (
                       <BookCard
                         key={book.id}
                         book={book}
                         onClick={() => setActionBook(book)}
-                        selected={selIndex !== -1}
-                        selectionIndex={
-                          selIndex !== -1 ? selIndex + 1 : undefined
-                        }
+                        selected={isSelected}
+                        selectionIndex={isSelected ? selIndex + 1 : undefined}
                         onSelectToggle={() => toggleSelectBook(book.id)}
                       />
                     );
@@ -605,6 +679,7 @@ export function Books() {
                             type="checkbox"
                             className="checkbox checkbox-sm checkbox-primary"
                             checked={isAllSelected}
+                            aria-label={t("common.select_all", "Select all books")}
                             onChange={toggleSelectAll}
                           />
                         </th>
@@ -624,11 +699,9 @@ export function Books() {
                     </thead>
                     <tbody>
                       {books.map((book) => {
-                        const selIndex = selectedBookIds.indexOf(book.id);
-                        const isSelected = selIndex !== -1;
-                        const meta = book.metadata_json
-                          ? parseMetadata(book.metadata_json)
-                          : {};
+                        const selIndex = selectedIndexMap.get(book.id);
+                        const isSelected = selIndex !== undefined;
+                        const meta = bookMetaMap.get(book.id) || {};
                         const seriesName = meta.series
                           ? meta.series_index
                             ? `${meta.series} #${meta.series_index}`
@@ -656,7 +729,15 @@ export function Books() {
                               className="text-center"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <div
+                              <button
+                                type="button"
+                                role="checkbox"
+                                aria-checked={isSelected}
+                                aria-label={
+                                  isSelected
+                                    ? `${t("common.selected", "Selected")} #${selIndex + 1}: ${book.title}`
+                                    : `${t("common.select", "Select")}: ${book.title}`
+                                }
                                 onClick={() => toggleSelectBook(book.id)}
                                 className="inline-flex items-center justify-center cursor-pointer select-none"
                                 title={
@@ -690,11 +771,12 @@ export function Books() {
                                     </span>
                                   ) : null}
                                 </div>
-                              </div>
+                              </button>
                             </td>
                             <td>
-                              <div
-                                className="flex items-center gap-3 cursor-pointer"
+                              <button
+                                type="button"
+                                className="flex w-full items-center gap-3 text-left cursor-pointer"
                                 onClick={() => setActionBook(book)}
                               >
                                 <div className="w-10 h-14 bg-base-300 rounded shadow-xs overflow-hidden shrink-0 relative flex items-center justify-center">
@@ -705,12 +787,15 @@ export function Books() {
                                         book.id,
                                         book.updated_at,
                                       )}
-                                      alt={book.title}
+                                      alt=""
+                                      width={40}
+                                      height={56}
                                       loading="lazy"
+                                      decoding="async"
                                       className="w-full h-full object-cover"
                                     />
                                   ) : (
-                                    <span className="text-[9px] font-bold opacity-40 text-center px-1 uppercase">
+                                    <span className="text-[9px] font-bold opacity-50 text-center px-1 uppercase">
                                       {t("book.novel_label")}
                                     </span>
                                   )}
@@ -723,7 +808,7 @@ export function Books() {
                                     {book.title}
                                   </div>
                                   {book.files && book.files.length > 0 && (
-                                    <div className="text-xs opacity-50 flex items-center gap-1.5 mt-0.5">
+                                    <div className="text-xs opacity-60 flex items-center gap-1.5 mt-0.5">
                                       <span className="badge badge-ghost badge-xs uppercase font-mono">
                                         {book.files[0].format}
                                       </span>
@@ -735,7 +820,7 @@ export function Books() {
                                     </div>
                                   )}
                                 </div>
-                              </div>
+                              </button>
                             </td>
                             <td className="text-sm opacity-80">
                               <span
@@ -763,6 +848,7 @@ export function Books() {
                                 onClick={(e) => e.stopPropagation()}
                               >
                                 <button
+                                  type="button"
                                   onClick={() => {
                                     navigate(
                                       `/reader/${book.id}${file_id ? `?file_id=${encodeURIComponent(file_id)}` : ""}`,
@@ -770,31 +856,38 @@ export function Books() {
                                   }}
                                   className="btn btn-ghost btn-xs btn-square"
                                   title={t("reader.read", "Read")}
+                                  aria-label={`${t("reader.read", "Read")}: ${book.title}`}
                                 >
-                                  <Eye className="w-4 h-4 text-primary" />
+                                  <Eye className="w-4 h-4 text-primary" aria-hidden="true" />
                                 </button>
                                 {hasEpub && (
                                   <button
+                                    type="button"
                                     onClick={() => setDoctorBook(book)}
                                     className="btn btn-ghost btn-xs btn-square text-primary"
                                     title={t("doctor.button", "Book Doctor")}
+                                    aria-label={`${t("doctor.button", "Book Doctor")}: ${book.title}`}
                                   >
-                                    <Stethoscope className="w-4 h-4" />
+                                    <Stethoscope className="w-4 h-4" aria-hidden="true" />
                                   </button>
                                 )}
                                 <button
+                                  type="button"
                                   onClick={() => openEditModal(book)}
                                   className="btn btn-ghost btn-xs btn-square"
                                   title={t("admin.edit", "Edit")}
+                                  aria-label={`${t("admin.edit", "Edit")}: ${book.title}`}
                                 >
-                                  <Edit3 className="w-4 h-4 text-base-content/70" />
+                                  <Edit3 className="w-4 h-4 text-base-content/70" aria-hidden="true" />
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => setBookToDelete(book)}
                                   className="btn btn-ghost btn-xs btn-square text-error"
                                   title={t("admin.delete", "Delete")}
+                                  aria-label={`${t("admin.delete", "Delete")}: ${book.title}`}
                                 >
-                                  <Trash2 className="w-4 h-4" />
+                                  <Trash2 className="w-4 h-4" aria-hidden="true" />
                                 </button>
                               </div>
                             </td>
@@ -826,54 +919,58 @@ export function Books() {
         </div>
       </div>
 
-      <BookActionModal
-        book={actionBook}
-        onClose={() => setActionBook(null)}
-        onRead={(book) => {
-          const file_id = book.files?.[0]?.id;
-          setActionBook(null);
-          navigate(
-            `/reader/${book.id}${file_id ? `?file_id=${encodeURIComponent(file_id)}` : ""}`,
-          );
-        }}
-        onDoctor={(book) => {
-          setActionBook(null);
-          setDoctorBook(book);
-        }}
-        onEdit={(book) => {
-          setActionBook(null);
-          openEditModal(book);
-        }}
-        onDelete={(book) => {
-          setActionBook(null);
-          setBookToDelete(book);
-        }}
-        onArchive={(book) => {
-          setActionBook(null);
-          void store.archiveBook(book.id, book.status !== "archived");
-        }}
-        onConvert={(book) => {
-          setActionBook(null);
-          setConvertBook(book);
-        }}
-        onMerge={(book) => {
-          setActionBook(null);
-          setMergeBook(book);
-        }}
-        onDownload={(book) => {
-          if (!book.files?.length) return;
-          const { addDownload, open } = useDownloadManagerStore.getState();
-          addDownload({
-            bookId: book.id,
-            fileId: book.files[0]?.id,
-            title: book.title,
-            coverUrl: book.cover_url,
-            format: book.files[0]?.format || "EPUB",
-            sizeBytes: book.files[0]?.size_bytes,
-          });
-          open();
-        }}
-      />
+      {actionBook && (
+        <Suspense fallback={null}>
+          <BookActionModal
+            book={actionBook}
+            onClose={() => setActionBook(null)}
+            onRead={(book) => {
+              const file_id = book.files?.[0]?.id;
+              setActionBook(null);
+              navigate(
+                `/reader/${book.id}${file_id ? `?file_id=${encodeURIComponent(file_id)}` : ""}`,
+              );
+            }}
+            onDoctor={(book) => {
+              setActionBook(null);
+              setDoctorBook(book);
+            }}
+            onEdit={(book) => {
+              setActionBook(null);
+              openEditModal(book);
+            }}
+            onDelete={(book) => {
+              setActionBook(null);
+              setBookToDelete(book);
+            }}
+            onArchive={(book) => {
+              setActionBook(null);
+              void store.archiveBook(book.id, book.status !== "archived");
+            }}
+            onConvert={(book) => {
+              setActionBook(null);
+              setConvertBook(book);
+            }}
+            onMerge={(book) => {
+              setActionBook(null);
+              setMergeBook(book);
+            }}
+            onDownload={(book) => {
+              if (!book.files?.length) return;
+              const { addDownload, open } = useDownloadManagerStore.getState();
+              addDownload({
+                bookId: book.id,
+                fileId: book.files[0]?.id,
+                title: book.title,
+                coverUrl: book.cover_url,
+                format: book.files[0]?.format || "EPUB",
+                sizeBytes: book.files[0]?.size_bytes,
+              });
+              open();
+            }}
+          />
+        </Suspense>
+      )}
 
       {editingBook && (
         <dialog className="modal modal-open">
@@ -1477,7 +1574,7 @@ export function Books() {
                               return meta.identifier
                                 ? JSON.stringify(meta.identifier, null, 2)
                                 : "No identifiers found";
-                            } catch (e) {
+                            } catch {
                               return "Invalid JSON";
                             }
                           })()}
@@ -1519,200 +1616,240 @@ export function Books() {
         </dialog>
       )}
 
-      <UploadBooksModal
-        open={showUploadModal}
-        libraries={libraries}
-        uploadLibraryId={uploadLibraryId}
-        uploading={uploading}
-        accept={BOOK_FILE_ACCEPT}
-        onClose={() => setShowUploadModal(false)}
-        onLibraryChange={setUploadLibraryId}
-        onUploadFiles={handleUploadFiles}
-      />
-
-      {canImportCalibre && (
-        <CalibreImportModal
-          open={showCalibreModal}
-          libraries={libraries}
-          importing={calibreImportMutation.isPending}
-          onClose={() => setShowCalibreModal(false)}
-          onImport={(path, library_id) => {
-            calibreImportMutation.mutate(
-              { path, library_id: library_id || undefined },
-              {
-                onSuccess: (data) => {
-                  toast.success(
-                    t("admin.calibre_import_success", {
-                      count: data.imported_count,
-                    }),
-                  );
-                  setShowCalibreModal(false);
-                },
-                onError: (err) => {
-                  toast.error(err instanceof Error ? err.message : String(err));
-                },
-              },
-            );
-          }}
-        />
+      {showUploadModal && (
+        <Suspense fallback={null}>
+          <UploadBooksModal
+            open={showUploadModal}
+            libraries={libraries}
+            uploadLibraryId={uploadLibraryId}
+            uploading={uploading}
+            accept={BOOK_FILE_ACCEPT}
+            onClose={() => setShowUploadModal(false)}
+            onLibraryChange={setUploadLibraryId}
+            onUploadFiles={handleUploadFiles}
+          />
+        </Suspense>
       )}
 
-      <ManageLibrariesModal
-        open={showLibraryModal}
-        libraries={libraries}
-        newLibraryName={newLibraryName}
-        onClose={() => setShowLibraryModal(false)}
-        onNameChange={setNewLibraryName}
-        onCreate={handleCreateLibrary}
-        onRename={(id, name) =>
-          updateLibraryMutation.mutate(
-            { id, name },
-            {
-              onSuccess: () =>
-                toast.success(t("admin.library_renamed", "Library renamed")),
-            },
-          )
-        }
-        onDelete={setLibraryToDelete}
-      />
+      {canImportCalibre && showCalibreModal && (
+        <Suspense fallback={null}>
+          <CalibreImportModal
+            open={showCalibreModal}
+            libraries={libraries}
+            importing={calibreImportMutation.isPending}
+            onClose={() => setShowCalibreModal(false)}
+            onImport={(path, library_id) => {
+              calibreImportMutation.mutate(
+                { path, library_id: library_id || undefined },
+                {
+                  onSuccess: (data) => {
+                    toast.success(
+                      t("admin.calibre_import_success", {
+                        count: data.imported_count,
+                      }),
+                    );
+                    setShowCalibreModal(false);
+                  },
+                  onError: (err) => {
+                    toast.error(err instanceof Error ? err.message : String(err));
+                  },
+                },
+              );
+            }}
+          />
+        </Suspense>
+      )}
 
-      <DeleteConfirmModal
-        open={Boolean(bookToDelete)}
-        title={t("admin.delete_book")}
-        message={
-          <>
-            Are you sure you want to delete book{" "}
-            <strong>{bookToDelete?.title}</strong>? This will permanently delete
-            the EPUB file and all associated reading data from the server.
-          </>
-        }
-        onClose={() => setBookToDelete(null)}
-        onConfirm={() => {
-          if (bookToDelete) {
-            void store.deleteBook(bookToDelete.id);
-            setBookToDelete(null);
-          }
-        }}
-      />
+      {showLibraryModal && (
+        <Suspense fallback={null}>
+          <ManageLibrariesModal
+            open={showLibraryModal}
+            libraries={libraries}
+            newLibraryName={newLibraryName}
+            onClose={() => setShowLibraryModal(false)}
+            onNameChange={setNewLibraryName}
+            onCreate={handleCreateLibrary}
+            onRename={(id, name) =>
+              updateLibraryMutation.mutate(
+                { id, name },
+                {
+                  onSuccess: () =>
+                    toast.success(t("admin.library_renamed", "Library renamed")),
+                },
+              )
+            }
+            onDelete={setLibraryToDelete}
+          />
+        </Suspense>
+      )}
 
-      <DeleteConfirmModal
-        open={Boolean(libraryToDelete)}
-        title={t("admin.delete_library_title", "Delete library permanently")}
-        expectedConfirmationText={libraryToDelete?.name}
-        message={
-          <div className="space-y-2.5">
-            <p>
-              {t(
-                "admin.delete_library_confirm_msg",
-                "Are you sure you want to delete the library {{name}}?",
-                { name: libraryToDelete?.name },
-              )}
-            </p>
-            <div className="rounded-xl bg-error/10 border border-error/20 p-3 text-xs text-error font-medium leading-relaxed">
-              ⚠️ <strong>{t("admin.danger_warning", "Danger warning:")}</strong>{" "}
-              {t(
-                "admin.delete_library_danger_desc",
-                "This will permanently delete all books, chapters, files and reading data belonging to this library. This data CANNOT be recovered!",
-              )}
-            </div>
-          </div>
-        }
-        onClose={() => setLibraryToDelete(null)}
-        onConfirm={() => {
-          if (libraryToDelete) {
-            deleteLibraryMutation.mutate(libraryToDelete.id, {
-              onSuccess: () => {
-                toast.success(
-                  t(
-                    "admin.library_delete_queued",
-                    "Library deletion request received. The process is running in the background.",
-                  ),
-                );
-                if (selectedLibraryId === libraryToDelete.id)
-                  setSelectedLibraryId("");
-                if (uploadLibraryId === libraryToDelete.id)
-                  setUploadLibraryId("");
-              },
-            });
-            setLibraryToDelete(null);
-          }
-        }}
-      />
+      {bookToDelete && (
+        <Suspense fallback={null}>
+          <DeleteConfirmModal
+            open={Boolean(bookToDelete)}
+            title={t("admin.delete_book")}
+            message={
+              <>
+                Are you sure you want to delete book{" "}
+                <strong>{bookToDelete?.title}</strong>? This will permanently
+                delete the EPUB file and all associated reading data from the
+                server.
+              </>
+            }
+            onClose={() => setBookToDelete(null)}
+            onConfirm={() => {
+              if (bookToDelete) {
+                void store.deleteBook(bookToDelete.id);
+                setBookToDelete(null);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
-      <DeleteConfirmModal
-        open={deleteFileId !== null}
-        title={t("admin.delete_file", "Delete file format")}
-        message={t(
-          "admin.confirm_delete_file",
-          "Are you sure you want to delete this file format?",
-        )}
-        onClose={() => setDeleteFileId(null)}
-        onConfirm={() => {
-          if (deleteFileId) {
-            void deleteBookFile(deleteFileId);
-            setDeleteFileId(null);
-          }
-        }}
-      />
+      {libraryToDelete && (
+        <Suspense fallback={null}>
+          <DeleteConfirmModal
+            open={Boolean(libraryToDelete)}
+            title={t("admin.delete_library_title", "Delete library permanently")}
+            expectedConfirmationText={libraryToDelete?.name}
+            message={
+              <div className="space-y-2.5">
+                <p>
+                  {t(
+                    "admin.delete_library_confirm_msg",
+                    "Are you sure you want to delete the library {{name}}?",
+                    { name: libraryToDelete?.name },
+                  )}
+                </p>
+                <div className="rounded-xl bg-error/10 border border-error/20 p-3 text-xs text-error font-medium leading-relaxed">
+                  ⚠️{" "}
+                  <strong>
+                    {t("admin.danger_warning", "Danger warning:")}
+                  </strong>{" "}
+                  {t(
+                    "admin.delete_library_danger_desc",
+                    "This will permanently delete all books, chapters, files and reading data belonging to this library. This data CANNOT be recovered!",
+                  )}
+                </div>
+              </div>
+            }
+            onClose={() => setLibraryToDelete(null)}
+            onConfirm={() => {
+              if (libraryToDelete) {
+                deleteLibraryMutation.mutate(libraryToDelete.id, {
+                  onSuccess: () => {
+                    toast.success(
+                      t(
+                        "admin.library_delete_queued",
+                        "Library deletion request received. The process is running in the background.",
+                      ),
+                    );
+                    if (selectedLibraryId === libraryToDelete.id)
+                      setSelectedLibraryId("");
+                    if (uploadLibraryId === libraryToDelete.id)
+                      setUploadLibraryId("");
+                  },
+                });
+                setLibraryToDelete(null);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
-      <BulkDeleteModal
-        isOpen={showBulkDeleteModal}
-        bookIds={selectedBookIds}
-        onClose={() => setShowBulkDeleteModal(false)}
-        onSuccess={() => {
-          setSelectedBookIds([]);
-        }}
-      />
+      {deleteFileId !== null && (
+        <Suspense fallback={null}>
+          <DeleteConfirmModal
+            open={deleteFileId !== null}
+            title={t("admin.delete_file", "Delete file format")}
+            message={t(
+              "admin.confirm_delete_file",
+              "Are you sure you want to delete this file format?",
+            )}
+            onClose={() => setDeleteFileId(null)}
+            onConfirm={() => {
+              if (deleteFileId) {
+                void deleteBookFile(deleteFileId);
+                setDeleteFileId(null);
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {showBulkDeleteModal && (
+        <Suspense fallback={null}>
+          <BulkDeleteModal
+            isOpen={showBulkDeleteModal}
+            bookIds={selectedBookIds}
+            onClose={() => setShowBulkDeleteModal(false)}
+            onSuccess={() => {
+              setSelectedBookIds([]);
+            }}
+          />
+        </Suspense>
+      )}
 
       {convertBook && (
-        <ConvertBookModal
-          open={!!convertBook}
-          bookId={convertBook.id}
-          files={convertBook.files || []}
-          onClose={() => setConvertBook(null)}
-        />
+        <Suspense fallback={null}>
+          <ConvertBookModal
+            open={!!convertBook}
+            bookId={convertBook.id}
+            files={convertBook.files || []}
+            onClose={() => setConvertBook(null)}
+          />
+        </Suspense>
       )}
 
       {mergeBook && (
-        <MergeAudiobookModal
-          open={!!mergeBook}
-          book_id={mergeBook.id!}
-          title={mergeBook.title}
-          files={mergeBook.files || []}
-          onClose={() => setMergeBook(null)}
-        />
+        <Suspense fallback={null}>
+          <MergeAudiobookModal
+            open={!!mergeBook}
+            book_id={mergeBook.id!}
+            title={mergeBook.title}
+            files={mergeBook.files || []}
+            onClose={() => setMergeBook(null)}
+          />
+        </Suspense>
       )}
 
       {showBulkConvertModal && (
-        <BulkConvertModal
-          open={showBulkConvertModal}
-          books={selectedBooks}
-          onClose={() => {
-            setShowBulkConvertModal(false);
-            setSelectedBookIds([]);
-          }}
-        />
+        <Suspense fallback={null}>
+          <BulkConvertModal
+            open={showBulkConvertModal}
+            books={selectedBooks}
+            onClose={() => {
+              setShowBulkConvertModal(false);
+              setSelectedBookIds([]);
+            }}
+          />
+        </Suspense>
       )}
 
       {showBulkEditModal && (
-        <BulkEditMetadataModal
-          isOpen={showBulkEditModal}
-          books={selectedBooks}
-          onClose={() => setShowBulkEditModal(false)}
-          onSuccess={() => {
-            setSelectedBookIds([]);
-            void queryClient.invalidateQueries({ queryKey: ["books"] });
-          }}
-        />
+        <Suspense fallback={null}>
+          <BulkEditMetadataModal
+            isOpen={showBulkEditModal}
+            books={selectedBooks}
+            onClose={() => setShowBulkEditModal(false)}
+            onSuccess={() => {
+              setSelectedBookIds([]);
+              void queryClient.invalidateQueries({ queryKey: ["books"] });
+            }}
+          />
+        </Suspense>
       )}
 
       {doctorBook && (
-        <BookDoctorModal
-          bookId={doctorBook.id}
-          bookTitle={doctorBook.title}
-          isOpen={!!doctorBook}
-          onClose={() => setDoctorBook(null)}
-        />
+        <Suspense fallback={null}>
+          <BookDoctorModal
+            bookId={doctorBook.id}
+            bookTitle={doctorBook.title}
+            isOpen={!!doctorBook}
+            onClose={() => setDoctorBook(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

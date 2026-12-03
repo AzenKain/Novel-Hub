@@ -18,8 +18,7 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { bookService } from "@/services/bookService";
 
-import type { Book } from "@/types";
-import { isConvertibleBookFile } from "@/types";
+import { isConvertibleBookFile, type Book } from "@/types";
 
 type BookActionModalProps = {
   book: Book | null;

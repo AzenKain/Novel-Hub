@@ -13,7 +13,6 @@ import {
   Activity,
   Archive,
   CheckCheck,
-  ChevronDown,
   Copy,
   Database,
   FileText,
@@ -99,7 +98,7 @@ export function JobsTab() {
             ),
         );
       }
-    } catch (err) {
+    } catch {
       toast.error(t("admin.operations.action_failed", "Action failed"));
     } finally {
       setSettingUpInbox(false);
@@ -247,6 +246,7 @@ export function JobsTab() {
         </div>
 
         <button
+          type="button"
           className="btn btn-sm btn-ghost gap-1.5 text-xs h-8 shrink-0 px-2 sm:px-3"
           disabled={jobs.isFetching}
           onClick={async () => {
@@ -266,9 +266,11 @@ export function JobsTab() {
             ]);
             toast.info(t("common.refreshed", "Data refreshed"));
           }}
-          title={t("admin.operations.refresh")}
+          title={t("admin.operations.refresh", "Refresh")}
+          aria-label={t("admin.operations.refresh", "Refresh")}
         >
           <RefreshCw
+            aria-hidden="true"
             className={`w-3.5 h-3.5 ${jobs.isFetching ? "animate-spin" : ""}`}
           />
           <span className="hidden sm:inline">
@@ -375,6 +377,7 @@ export function JobsTab() {
                 </label>
                 <select
                   className="select select-bordered w-full rounded-xl bg-base-100"
+                  aria-label={t("admin.operations.select_library", "Select Library")}
                   value={selectedInboxLib}
                   onChange={(e) => {
                     setSelectedInboxLib(e.target.value);
@@ -403,9 +406,11 @@ export function JobsTab() {
                       {setupInboxPath}
                     </span>
                     <button
+                      type="button"
                       onClick={handleCopyInboxPath}
                       className="btn btn-ghost btn-xs h-7 w-7 p-0 rounded-lg text-primary shrink-0"
                       title={t("common.copy", "Copy")}
+                      aria-label={t("common.copy", "Copy")}
                     >
                       {copiedInboxPath ? (
                         <CheckCheck className="w-3.5 h-3.5" />

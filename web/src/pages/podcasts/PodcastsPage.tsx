@@ -2,6 +2,7 @@ import { TopNav } from "@/components/common/TopNav";
 import { DeleteConfirmModal } from "@/components/admin/books/DeleteConfirmModal";
 import {
   useDeletePodcastMutation,
+  useDocumentTitle,
   useDownloadEpisodeMutation,
   useLibrariesQuery,
   usePodcastEpisodesQuery,
@@ -39,9 +40,11 @@ function formatDuration(secs?: number | null): string {
 
 export const PodcastsPage: React.FC = () => {
   const { t } = useTranslation();
+  useDocumentTitle(t("podcasts.title", "Podcasts"));
   const [feedURL, setFeedURL] = useState("");
   const [libraryID, setLibraryID] = useState("");
   const [activePodcastId, setActivePodcastId] = useState<string | null>(null);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Podcast | null>(null);
 
   const activeDownloads = usePodcastDownloadStore(
@@ -99,6 +102,7 @@ export const PodcastsPage: React.FC = () => {
   };
 
   const handleRefresh = (podcast: Podcast) => {
+    setRefreshingId(podcast.id);
     refreshMutation.mutate(podcast.id, {
       onSuccess: () =>
         toast.success(t("podcasts.refresh_queued", "Refresh queued")),
@@ -108,6 +112,7 @@ export const PodcastsPage: React.FC = () => {
             ? err.message
             : t("podcasts.refresh_failed", "Failed to refresh"),
         ),
+      onSettled: () => setRefreshingId((cur) => (cur === podcast.id ? null : cur)),
     });
   };
 
@@ -132,7 +137,10 @@ export const PodcastsPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-base-200/40 flex flex-col font-sans">
       <TopNav showSidebarToggle={false} />
-      <div className="flex-1 container mx-auto p-4 sm:p-6 lg:p-8 max-w-[1700px] w-full flex flex-col gap-6">
+      <main
+        id="main-content"
+        className="flex-1 container mx-auto p-4 sm:p-6 lg:p-8 max-w-[1700px] w-full flex flex-col gap-6"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 sm:gap-3">
             <Link
@@ -141,14 +149,14 @@ export const PodcastsPage: React.FC = () => {
               aria-label={t("library.back_to_library", "Back to Library")}
               title={t("library.back_to_library", "Back to Library")}
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               <span className="hidden sm:inline whitespace-nowrap">
                 {t("library.back_to_library", "Back to Library")}
               </span>
             </Link>
             <div className="h-5 sm:h-6 w-px bg-base-300 shrink-0" />
             <h1 className="flex items-center gap-2 text-lg sm:text-xl font-black text-base-content">
-              <PodcastIcon className="h-5 w-5 text-primary shrink-0" />
+              <PodcastIcon className="h-5 w-5 text-primary shrink-0" aria-hidden="true" />
               <span>{t("podcasts.title", "Podcasts")}</span>
             </h1>
           </div>
@@ -156,10 +164,14 @@ export const PodcastsPage: React.FC = () => {
 
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end w-full">
           <div className="flex-1">
-            <label className="block text-xs font-bold text-base-content/80 mb-1.5 pl-1">
+            <label
+              htmlFor="podcast-feed-url"
+              className="block text-xs font-bold text-base-content/80 mb-1.5 pl-1"
+            >
               {t("podcasts.feed_url", "Feed URL")}
             </label>
             <input
+              id="podcast-feed-url"
               type="url"
               className="input input-bordered input-md w-full rounded-xl bg-base-100 shadow-2xs text-sm font-medium"
               placeholder="https://example.com/feed.xml"
@@ -168,10 +180,14 @@ export const PodcastsPage: React.FC = () => {
             />
           </div>
           <div className="sm:w-56">
-            <label className="block text-xs font-bold text-base-content/80 mb-1.5 pl-1">
+            <label
+              htmlFor="podcast-library-select"
+              className="block text-xs font-bold text-base-content/80 mb-1.5 pl-1"
+            >
               {t("podcasts.library", "Library")}
             </label>
             <select
+              id="podcast-library-select"
               className="select select-bordered select-md w-full rounded-xl bg-base-100 shadow-2xs text-sm font-medium"
               value={libraryID}
               onChange={(e) => setLibraryID(e.target.value)}
@@ -221,15 +237,19 @@ export const PodcastsPage: React.FC = () => {
               return (
                 <div
                   key={podcast.id}
-                  className={`rounded-2xl border transition-all shadow-2xs cursor-pointer ${
+                  className={`rounded-2xl border transition-all shadow-2xs ${
                     isActive
                       ? "border-primary bg-primary/5 ring-1 ring-primary/30"
                       : "border-base-200 bg-base-100 hover:border-primary/40 hover:shadow-md"
                   }`}
-                  onClick={() => setActivePodcastId(podcast.id)}
                 >
                   <div className="p-4 sm:p-5">
-                    <div className="flex items-start gap-3.5">
+                    <button
+                      type="button"
+                      onClick={() => setActivePodcastId(podcast.id)}
+                      aria-pressed={isActive}
+                      className="flex w-full items-start gap-3.5 text-left"
+                    >
                       {podcast.cover_url &&
                       (podcast.cover_url.startsWith("http://") ||
                         podcast.cover_url.startsWith("https://")) ? (
@@ -237,6 +257,10 @@ export const PodcastsPage: React.FC = () => {
                           <img
                             src={podcast.cover_url}
                             alt={podcast.title}
+                            width={56}
+                            height={56}
+                            loading="lazy"
+                            decoding="async"
                             className="h-14 w-14 object-cover"
                             onError={(e) => {
                               e.currentTarget.style.display = "none";
@@ -245,36 +269,33 @@ export const PodcastsPage: React.FC = () => {
                               );
                             }}
                           />
-                          <div className="flex h-14 w-14 items-center justify-center bg-primary/10 text-primary">
-                            <Rss className="h-6 w-6" />
+                          <div className="hidden h-14 w-14 items-center justify-center bg-primary/10 text-primary">
+                            <Rss className="h-6 w-6" aria-hidden="true" />
                           </div>
                         </div>
                       ) : (
                         <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary border border-primary/20 shadow-2xs">
-                          <Rss className="h-6 w-6" />
+                          <Rss className="h-6 w-6" aria-hidden="true" />
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
-                        <h3 className="truncate font-bold text-base-content text-sm sm:text-base">
+                        <h2 className="truncate font-bold text-base-content text-sm sm:text-base">
                           {podcast.title}
-                        </h3>
+                        </h2>
                         {podcast.author && (
                           <p className="truncate text-xs text-base-content/60 mt-0.5">
                             {podcast.author}
                           </p>
                         )}
-                        <p className="text-xs text-base-content/50 mt-1">
+                        <p className="text-xs text-base-content/60 mt-1">
                           {t("podcasts.episode_count", "{{count}} episodes", {
                             count: podcast.episode_count ?? 0,
                           })}
                         </p>
                       </div>
-                    </div>
-                    <div
-                      className="mt-4 flex items-center justify-between pt-3 border-t border-base-200"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-base-content/70">
+                    </button>
+                    <div className="mt-4 flex items-center justify-between pt-3 border-t border-base-200">
+                      <label className="flex cursor-pointer items-center gap-1.5 text-xs font-medium text-base-content/75">
                         <input
                           type="checkbox"
                           className="toggle toggle-primary toggle-xs"
@@ -285,20 +306,26 @@ export const PodcastsPage: React.FC = () => {
                       </label>
                       <div className="ml-auto flex items-center gap-1">
                         <button
+                          type="button"
                           className="btn btn-ghost btn-xs btn-square rounded-lg"
                           title={t("podcasts.refresh", "Refresh")}
+                          aria-label={`${t("podcasts.refresh", "Refresh")}: ${podcast.title}`}
+                          disabled={refreshingId === podcast.id}
                           onClick={() => handleRefresh(podcast)}
                         >
                           <RefreshCw
-                            className={`h-4 w-4 ${refreshMutation.isPending ? "animate-spin" : ""}`}
+                            aria-hidden="true"
+                            className={`h-4 w-4 ${refreshingId === podcast.id ? "animate-spin" : ""}`}
                           />
                         </button>
                         <button
+                          type="button"
                           className="btn btn-ghost btn-xs btn-square text-error rounded-lg hover:bg-error/10"
                           title={t("common.delete", "Delete")}
+                          aria-label={`${t("common.delete", "Delete")}: ${podcast.title}`}
                           onClick={() => setDeleteTarget(podcast)}
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -402,8 +429,11 @@ export const PodcastsPage: React.FC = () => {
                           </td>
                           <td className="text-right py-3 pr-4 sm:pr-5">
                             {ep.downloaded ? (
-                              <span className="text-xs text-success font-medium inline-flex items-center gap-1 px-1">
-                                <Check className="h-4 w-4" />
+                              <span
+                                className="text-xs text-success font-medium inline-flex items-center gap-1 px-1"
+                                aria-label={t("podcasts.downloaded", "Downloaded")}
+                              >
+                                <Check className="h-4 w-4" aria-hidden="true" />
                                 <span className="hidden sm:inline">
                                   {t("podcasts.downloaded", "Downloaded")}
                                 </span>
@@ -426,12 +456,14 @@ export const PodcastsPage: React.FC = () => {
                               </div>
                             ) : (
                               <button
+                                type="button"
                                 className="btn btn-ghost btn-xs btn-square rounded-lg"
                                 title={t("podcasts.download", "Download")}
+                                aria-label={`${t("podcasts.download", "Download")}: ${ep.title}`}
                                 disabled={downloadMutation.isPending}
                                 onClick={() => handleDownload(ep.id, ep.title)}
                               >
-                                <Download className="h-4 w-4" />
+                                <Download className="h-4 w-4" aria-hidden="true" />
                               </button>
                             )}
                           </td>
@@ -444,7 +476,7 @@ export const PodcastsPage: React.FC = () => {
             )}
           </div>
         )}
-      </div>
+      </main>
 
       {deleteTarget && (
         <DeleteConfirmModal

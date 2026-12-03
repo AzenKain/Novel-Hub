@@ -95,8 +95,26 @@ func TestHashedAssetsKeepTheLongMaxAge(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("%s returned %d", match, resp.StatusCode)
 	}
-	if got := resp.Header.Get("Cache-Control"); !strings.Contains(got, "31536000") {
-		t.Errorf("hashed asset %s lost its long max-age: %q", match, got)
+	if got := resp.Header.Get("Cache-Control"); !strings.Contains(got, "31536000") || !strings.Contains(got, "immutable") {
+		t.Errorf("hashed asset %s lost its long immutable max-age: %q", match, got)
+	}
+}
+
+func TestRobotsTxtIsServedAsPlainText(t *testing.T) {
+	app, _, err := setupTestAppWithDB(t)
+	if err != nil {
+		t.Fatalf("failed to setup app: %v", err)
+	}
+
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/robots.txt", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/robots.txt returned %d; run `cd web && bun run build` first", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/plain") {
+		t.Errorf("/robots.txt Content-Type = %q, want text/plain (not SPA HTML)", ct)
 	}
 }
 

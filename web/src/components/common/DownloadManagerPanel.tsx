@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router-dom";
 import { useShallow } from "zustand/react/shallow";
@@ -64,21 +64,37 @@ export const DownloadManagerPanel: React.FC = () => {
       location.pathname,
     );
 
+  const { activeItems, completedItems, downloadingItems, queuedItems, failedItems } =
+    useMemo(() => {
+      const active: typeof items = [];
+      const completed: typeof items = [];
+      const downloading: typeof items = [];
+      const queued: typeof items = [];
+      const failed: typeof items = [];
+      for (const item of items) {
+        if (item.status === "completed") {
+          completed.push(item);
+        } else if (item.status === "downloading") {
+          active.push(item);
+          downloading.push(item);
+        } else if (item.status === "queued") {
+          active.push(item);
+          queued.push(item);
+        } else if (item.status === "failed") {
+          active.push(item);
+          failed.push(item);
+        }
+      }
+      return {
+        activeItems: active,
+        completedItems: completed,
+        downloadingItems: downloading,
+        queuedItems: queued,
+        failedItems: failed,
+      };
+    }, [items]);
+
   if (isExcludedRoute) return null;
-
-  const activeItems = items.filter(
-    (i) =>
-      i.status === "downloading" ||
-      i.status === "queued" ||
-      i.status === "failed",
-  );
-  const completedItems = items.filter((i) => i.status === "completed");
-
-  const downloadingItems = activeItems.filter(
-    (i) => i.status === "downloading",
-  );
-  const queuedItems = activeItems.filter((i) => i.status === "queued");
-  const failedItems = activeItems.filter((i) => i.status === "failed");
 
   const formatSpeed = (bytesPerSec?: number) => {
     if (!bytesPerSec) return "";
@@ -153,7 +169,15 @@ export const DownloadManagerPanel: React.FC = () => {
         className="fixed inset-0 bg-black/50 z-100 transition-opacity"
         onClick={close}
       />
-      <div className="fixed top-0 right-0 h-full w-full sm:max-w-md md:max-w-lg bg-base-100 shadow-2xl z-101 flex flex-col transform transition-transform duration-300">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t("download_manager.title", "Downloads")}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") close();
+        }}
+        className="fixed top-0 right-0 h-full w-full sm:max-w-md md:max-w-lg bg-base-100 shadow-2xl z-101 flex flex-col transform transition-transform duration-300"
+      >
         <div className="flex items-center justify-between p-3.5 sm:p-4 border-b border-base-300">
           <div className="flex items-center gap-2 font-bold text-base sm:text-lg">
             <Download className="w-5 h-5 text-primary" />
@@ -252,6 +276,10 @@ export const DownloadManagerPanel: React.FC = () => {
                             <img
                               src={getMediaUrl(item.coverUrl, item.bookId)}
                               alt=""
+                              width={40}
+                              height={56}
+                              loading="lazy"
+                              decoding="async"
                               className="w-10 h-14 object-cover rounded shadow-sm"
                             />
                           ) : (
@@ -277,17 +305,20 @@ export const DownloadManagerPanel: React.FC = () => {
                               )}
                             </div>
                             <progress
+                              aria-label={item.title}
                               className="progress progress-primary w-full h-1.5"
                               value={item.progress}
                               max="100"
                             ></progress>
                           </div>
                           <button
+                            type="button"
                             onClick={() => removeDownload(item.id)}
-                            className="btn btn-ghost btn-square btn-sm text-base-content/50 hover:text-error"
+                            className="btn btn-ghost btn-square btn-sm text-base-content/60 hover:text-error"
                             title={t("common.cancel", "Cancel")}
+                            aria-label={t("common.cancel", "Cancel")}
                           >
-                            <X className="w-4 h-4" />
+                            <X className="w-4 h-4" aria-hidden="true" />
                           </button>
                         </div>
                       ))}
@@ -328,6 +359,10 @@ export const DownloadManagerPanel: React.FC = () => {
                             <img
                               src={getMediaUrl(item.coverUrl, item.bookId)}
                               alt=""
+                              width={40}
+                              height={56}
+                              loading="lazy"
+                              decoding="async"
                               className="w-10 h-14 object-cover rounded shadow-sm opacity-80"
                             />
                           ) : (
@@ -350,21 +385,28 @@ export const DownloadManagerPanel: React.FC = () => {
                           </div>
                           <div className="flex flex-col gap-1">
                             <button
+                              type="button"
                               onClick={() => retryDownload(item.id)}
                               className="btn btn-ghost btn-square btn-sm hover:text-primary"
                               title={t(
                                 "download_manager.redownload",
                                 "Re-download",
                               )}
+                              aria-label={t(
+                                "download_manager.redownload",
+                                "Re-download",
+                              )}
                             >
-                              <RotateCcw className="w-4 h-4" />
+                              <RotateCcw className="w-4 h-4" aria-hidden="true" />
                             </button>
                             <button
+                              type="button"
                               onClick={() => removeDownload(item.id)}
-                              className="btn btn-ghost btn-square btn-sm text-base-content/50 hover:text-error"
+                              className="btn btn-ghost btn-square btn-sm text-base-content/60 hover:text-error"
                               title={t("common.delete", "Delete")}
+                              aria-label={t("common.delete", "Delete")}
                             >
-                              <X className="w-4 h-4" />
+                              <X className="w-4 h-4" aria-hidden="true" />
                             </button>
                           </div>
                         </div>
@@ -409,6 +451,10 @@ export const DownloadManagerPanel: React.FC = () => {
                             <img
                               src={getMediaUrl(item.coverUrl, item.bookId)}
                               alt=""
+                              width={40}
+                              height={56}
+                              loading="lazy"
+                              decoding="async"
                               className="w-10 h-14 object-cover rounded shadow-sm"
                             />
                           ) : (
@@ -424,28 +470,35 @@ export const DownloadManagerPanel: React.FC = () => {
                               <span className="text-xs font-semibold text-base-content/70 uppercase">
                                 {item.format}
                               </span>
-                              <span className="text-xs text-base-content/50">
+                              <span className="text-xs text-base-content/60">
                                 {formatFileSize(item.sizeBytes || 0)}
                               </span>
                             </div>
                           </div>
                           <div className="flex items-center gap-1">
                             <button
+                              type="button"
                               onClick={() => resumeQueue()}
                               className="btn btn-ghost btn-square btn-sm text-primary hover:bg-primary/10"
                               title={t(
                                 "download_manager.start_downloads",
                                 "Start Downloads",
                               )}
+                              aria-label={t(
+                                "download_manager.start_downloads",
+                                "Start Downloads",
+                              )}
                             >
-                              <Play className="w-4 h-4" />
+                              <Play className="w-4 h-4" aria-hidden="true" />
                             </button>
                             <button
+                              type="button"
                               onClick={() => removeDownload(item.id)}
-                              className="btn btn-ghost btn-square btn-sm text-base-content/50 hover:text-error"
+                              className="btn btn-ghost btn-square btn-sm text-base-content/60 hover:text-error"
                               title={t("common.cancel", "Cancel")}
+                              aria-label={t("common.cancel", "Cancel")}
                             >
-                              <X className="w-4 h-4" />
+                              <X className="w-4 h-4" aria-hidden="true" />
                             </button>
                           </div>
                         </div>
@@ -486,6 +539,10 @@ export const DownloadManagerPanel: React.FC = () => {
                         <img
                           src={getMediaUrl(item.coverUrl, item.bookId)}
                           alt=""
+                          width={40}
+                          height={56}
+                          loading="lazy"
+                          decoding="async"
                           className="w-10 h-14 object-cover rounded shadow-sm"
                         />
                       ) : (

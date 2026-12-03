@@ -21,11 +21,11 @@ import {
 import { ThemeController, LanguageSwitcher } from "@/components/ui";
 import { useShallow } from "zustand/react/shallow";
 import { hasPermission } from "@/utils/permission";
-import { metadataNavIds } from "@/lib/libraryMetadata";
 import { useDebounce } from "@/hooks";
 import { usePublicSettings } from "@/hooks/useSettings";
 import { bookService } from "@/services";
 import { getMediaUrl } from "@/config/api";
+import { withBasePath } from "@/config/basePath";
 import { useQuery } from "@tanstack/react-query";
 import type { Book } from "@/types";
 
@@ -35,7 +35,7 @@ interface TopNavProps {
   alwaysShowLogo?: boolean;
 }
 
-export const TopNav: React.FC<TopNavProps> = ({
+export const TopNav: React.FC<TopNavProps> = React.memo(({
   showSidebarToggle = false,
   hideAuthButtons = false,
   alwaysShowLogo = false,
@@ -46,10 +46,9 @@ export const TopNav: React.FC<TopNavProps> = ({
   const isAuthPage =
     hideAuthButtons ||
     ["/login", "/register", "/forgot-password"].includes(location.pathname);
-  const { user, setProfileModalOpen, logout, setLoginModalOpen } = useAuthStore(
+  const { user, logout, setLoginModalOpen } = useAuthStore(
     useShallow((state) => ({
       user: state.user,
-      setProfileModalOpen: state.setProfileModalOpen,
       logout: state.logout,
       setLoginModalOpen: state.setLoginModalOpen,
     })),
@@ -57,23 +56,19 @@ export const TopNav: React.FC<TopNavProps> = ({
   const {
     search,
     setSearch,
-    activeNav,
-    setActiveNav,
     activeFacet,
     setActiveFacet,
   } = useLibraryStore(
     useShallow((state) => ({
       search: state.search,
       setSearch: state.setSearch,
-      activeNav: state.activeNav,
-      setActiveNav: state.setActiveNav,
       activeFacet: state.activeFacet,
       setActiveFacet: state.setActiveFacet,
     })),
   );
 
   const publicSettings = usePublicSettings();
-  const siteLogo = publicSettings?.site?.logo || "/logo.svg";
+  const siteLogo = publicSettings?.site?.logo || withBasePath("/logo.svg");
   const siteTitle = publicSettings?.site?.title || "NovelHub";
 
   const [localQuery, setLocalQuery] = useState(search || "");
@@ -87,6 +82,7 @@ export const TopNav: React.FC<TopNavProps> = ({
   }, [search]);
 
   useEffect(() => {
+    if (!popoverOpen) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (
         searchContainerRef.current &&
@@ -97,7 +93,7 @@ export const TopNav: React.FC<TopNavProps> = ({
     };
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  }, [popoverOpen]);
 
   const isOffline = location.pathname.startsWith("/offline");
 
@@ -159,7 +155,13 @@ export const TopNav: React.FC<TopNavProps> = ({
   };
 
   return (
-    <div className="navbar sticky top-0 z-30 flex-wrap gap-2 backdrop-blur-md bg-base-100/85 shadow-xs border-b border-base-200/80 px-3 sm:px-4 transition-colors duration-200">
+    <header className="navbar sticky top-0 z-30 flex-wrap gap-2 backdrop-blur-md bg-base-100/85 shadow-xs border-b border-base-200/80 px-3 sm:px-4 transition-colors duration-200">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 btn btn-sm btn-primary"
+      >
+        {t("common.skip_to_content", "Skip to main content")}
+      </a>
       {showSidebarToggle ? (
         <div className="flex items-center gap-1.5 flex-none">
           <div className="lg:hidden">
@@ -168,7 +170,7 @@ export const TopNav: React.FC<TopNavProps> = ({
               aria-label={t("common.toggle_sidebar", "Toggle Sidebar")}
               className="btn btn-square btn-ghost btn-sm sm:btn-md"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-5 h-5" aria-hidden="true" />
             </label>
           </div>
           <Link
@@ -182,7 +184,10 @@ export const TopNav: React.FC<TopNavProps> = ({
               <img
                 src={siteLogo}
                 alt={t("common.alt_logo", "Logo")}
-                className="h-9 w-auto max-w-12 object-contain drop-shadow-xs"
+                width={36}
+                height={36}
+                decoding="async"
+                className="h-9 w-9 object-contain drop-shadow-xs"
               />
             ) : (
               <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-primary/20 bg-linear-to-br from-primary to-secondary font-bold text-primary-content text-xs shadow-xs">
@@ -204,7 +209,10 @@ export const TopNav: React.FC<TopNavProps> = ({
             <img
               src={siteLogo}
               alt={t("common.alt_logo", "Logo")}
-              className="h-9 w-auto max-w-12 object-contain drop-shadow-xs"
+              width={36}
+              height={36}
+              decoding="async"
+              className="h-9 w-9 object-contain drop-shadow-xs"
             />
           ) : (
             <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-primary/20 bg-linear-to-br from-primary to-secondary font-bold text-primary-content text-xs shadow-xs">
@@ -257,7 +265,11 @@ export const TopNav: React.FC<TopNavProps> = ({
               className="w-full relative"
             >
               <input
-                type="text"
+                type="search"
+                aria-label={t(
+                  "library.search_placeholder",
+                  "Search title, author, series, tag...",
+                )}
                 placeholder={t(
                   "library.search_placeholder",
                   "Search title, author, series, tag...",
@@ -301,8 +313,8 @@ export const TopNav: React.FC<TopNavProps> = ({
             !activeFacet &&
             popoverOpen &&
             localQuery.trim().length > 0 && (
-              <div className="absolute top-full left-0 right-0 mt-1.5 bg-base-100 border border-base-200 shadow-2xl rounded-2xl p-2 z-50 overflow-hidden animate-in fade-in slide-in-from-top-2">
-                <div className="px-3 py-1.5 text-xs font-bold text-base-content/50 uppercase tracking-wider flex items-center justify-between">
+              <div className="absolute top-full left-0 right-0 mt-1.5 bg-base-100 border border-base-200 shadow-2xl rounded-2xl p-2 z-50 overflow-hidden">
+                <div className="px-3 py-1.5 text-xs font-bold text-base-content/65 uppercase tracking-wider flex items-center justify-between">
                   <span>
                     {t("library.quick_search_results", "Quick Results")}
                   </span>
@@ -331,7 +343,11 @@ export const TopNav: React.FC<TopNavProps> = ({
                         {book.cover_url ? (
                           <img
                             src={getMediaUrl(book.cover_url)}
-                            alt={book.title}
+                            alt=""
+                            width={40}
+                            height={56}
+                            loading="lazy"
+                            decoding="async"
                             className="w-10 h-14 object-cover rounded-md bg-base-200 shrink-0 shadow-2xs group-hover:scale-105 transition-transform"
                           />
                         ) : (
@@ -378,7 +394,10 @@ export const TopNav: React.FC<TopNavProps> = ({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-0.5 sm:gap-2">
+      <nav
+        aria-label={t("common.main_navigation", "Main navigation")}
+        className="flex shrink-0 items-center gap-0.5 sm:gap-2"
+      >
         <div
           className="sm:tooltip sm:tooltip-bottom"
           data-tip={t("common.theme", "Theme")}
@@ -476,9 +495,11 @@ export const TopNav: React.FC<TopNavProps> = ({
                 className="sm:tooltip sm:tooltip-bottom"
                 data-tip={t("user.profile", "Profile")}
               >
-                <div
+                <button
+                  type="button"
                   tabIndex={0}
-                  role="button"
+                  aria-haspopup="menu"
+                  aria-label={t("user.profile", "Profile")}
                   className="btn btn-ghost btn-circle btn-sm sm:btn-md avatar border border-base-300"
                 >
                   <div className="w-7 h-7 sm:w-9 sm:h-9 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold">
@@ -489,8 +510,11 @@ export const TopNav: React.FC<TopNavProps> = ({
                           undefined,
                           user.updated_at,
                         )}
-                        alt={t("common.alt_avatar")}
+                        alt=""
+                        width={36}
+                        height={36}
                         loading="lazy"
+                        decoding="async"
                         onError={(e) => {
                           e.currentTarget.style.display = "none";
                           const fallback = e.currentTarget.nextElementSibling;
@@ -509,7 +533,7 @@ export const TopNav: React.FC<TopNavProps> = ({
                         : user.email.charAt(0).toUpperCase()}
                     </span>
                   </div>
-                </div>
+                </button>
               </div>
               <ul
                 tabIndex={0}
@@ -577,7 +601,7 @@ export const TopNav: React.FC<TopNavProps> = ({
             {t("auth.login", "Login")}
           </button>
         ) : null}
-      </div>
-    </div>
+      </nav>
+    </header>
   );
-};
+});

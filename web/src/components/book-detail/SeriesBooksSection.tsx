@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Layers, ChevronRight, ChevronLeft, BookOpen } from "lucide-react";
 import { useSeriesBooksQuery } from "@/hooks/useBooksQuery";
@@ -19,7 +19,6 @@ export const SeriesBooksSection: React.FC<SeriesBooksSectionProps> = ({
   seriesName,
 }) => {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const { data: books = [], isLoading } = useSeriesBooksQuery(
     seriesId,
     Boolean(seriesId),
@@ -163,11 +162,6 @@ export const SeriesBooksSection: React.FC<SeriesBooksSectionProps> = ({
     }
   };
 
-  const handleBookClick = (b: Book) => {
-    if (isDraggingRef.current) return;
-    navigate(`/books/${encodeURIComponent(b.id)}`);
-  };
-
   if (!seriesId || (books.length <= 1 && !isLoading)) {
     return null;
   }
@@ -176,10 +170,10 @@ export const SeriesBooksSection: React.FC<SeriesBooksSectionProps> = ({
     <div className="pt-4 border-t border-base-200 mt-4">
       <div className="flex items-center justify-between gap-2 mb-3 min-w-0">
         <div className="flex items-center gap-2 min-w-0 flex-wrap sm:flex-nowrap">
-          <Layers className="w-4 h-4 text-primary shrink-0" />
-          <h3 className="text-base font-bold text-base-content shrink-0">
+          <Layers className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
+          <h2 className="text-base font-bold text-base-content shrink-0">
             {t("book.in_same_series", "Books in this Series")}
-          </h3>
+          </h2>
           <span
             className="badge badge-sm badge-ghost font-medium truncate max-w-45 sm:max-w-xs md:max-w-sm"
             title={seriesName}
@@ -187,17 +181,13 @@ export const SeriesBooksSection: React.FC<SeriesBooksSectionProps> = ({
             {seriesName}
           </span>
         </div>
-        <button
-          onClick={() =>
-            navigate(
-              `/?nav=series&facet=series&facet_id=${encodeURIComponent(seriesId)}&name=${encodeURIComponent(seriesName)}`,
-            )
-          }
+        <Link
+          to={`/?nav=series&facet=series&facet_id=${encodeURIComponent(seriesId)}&name=${encodeURIComponent(seriesName)}`}
           className="btn btn-ghost btn-xs gap-1 text-primary hover:bg-primary/10 shrink-0"
         >
           <span>{t("common.view_all", "View All")}</span>
-          <ChevronRight className="w-3.5 h-3.5" />
-        </button>
+          <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+        </Link>
       </div>
 
       {isLoading ? (
@@ -217,22 +207,22 @@ export const SeriesBooksSection: React.FC<SeriesBooksSectionProps> = ({
           {canScrollLeft && (
             <button
               type="button"
-              aria-label="Scroll series left"
+              aria-label={t("common.scroll_left", "Scroll left")}
               onClick={() => scrollByAmount(-360)}
               className="hidden sm:flex absolute -left-3 top-1/2 -translate-y-1/2 z-20 w-8 h-8 items-center justify-center rounded-full bg-base-100/90 hover:bg-base-100 border border-base-200/80 shadow-md text-base-content/80 hover:text-primary backdrop-blur-md transition-all duration-200 opacity-0 group-hover/series:opacity-100 hover:scale-110 active:scale-95 cursor-pointer"
             >
-              <ChevronLeft className="w-4 h-4" />
+              <ChevronLeft className="w-4 h-4" aria-hidden="true" />
             </button>
           )}
 
           {canScrollRight && (
             <button
               type="button"
-              aria-label="Scroll series right"
+              aria-label={t("common.scroll_right", "Scroll right")}
               onClick={() => scrollByAmount(360)}
               className="hidden sm:flex absolute -right-3 top-1/2 -translate-y-1/2 z-20 w-8 h-8 items-center justify-center rounded-full bg-base-100/90 hover:bg-base-100 border border-base-200/80 shadow-md text-base-content/80 hover:text-primary backdrop-blur-md transition-all duration-200 opacity-0 group-hover/series:opacity-100 hover:scale-110 active:scale-95 cursor-pointer"
             >
-              <ChevronRight className="w-4 h-4" />
+              <ChevronRight className="w-4 h-4" aria-hidden="true" />
             </button>
           )}
 
@@ -246,10 +236,13 @@ export const SeriesBooksSection: React.FC<SeriesBooksSectionProps> = ({
             {books.map((b: Book) => {
               const isCurrent = b.id === currentBookId;
               return (
-                <div
+                <Link
                   key={b.id}
-                  onClick={() => handleBookClick(b)}
-                  className={`group w-28 shrink-0 cursor-pointer flex flex-col gap-1.5 transition-transform hover:-translate-y-1 ${
+                  to={`/books/${encodeURIComponent(b.id)}`}
+                  onClick={(e) => {
+                    if (isDraggingRef.current) e.preventDefault();
+                  }}
+                  className={`group w-28 shrink-0 flex flex-col gap-1.5 transition-transform hover:-translate-y-1 ${
                     isCurrent ? "opacity-100" : "opacity-85 hover:opacity-100"
                   }`}
                 >
@@ -258,13 +251,16 @@ export const SeriesBooksSection: React.FC<SeriesBooksSectionProps> = ({
                       <img
                         src={getMediaUrl(b.cover_url)}
                         alt={b.title}
+                        width={112}
+                        height={160}
                         className="w-full h-full object-cover pointer-events-none"
                         loading="lazy"
+                        decoding="async"
                         draggable={false}
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-base-content/40">
-                        <BookOpen className="w-8 h-8" />
+                        <BookOpen className="w-8 h-8" aria-hidden="true" />
                       </div>
                     )}
 
@@ -288,7 +284,7 @@ export const SeriesBooksSection: React.FC<SeriesBooksSectionProps> = ({
                       </p>
                     )}
                   </div>
-                </div>
+                </Link>
               );
             })}
           </div>

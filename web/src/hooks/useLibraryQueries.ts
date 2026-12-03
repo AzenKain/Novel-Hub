@@ -3,7 +3,6 @@ import { useConvertJobStore } from "@/stores";
 import {
   DEFAULT_CONVERT_TARGETS,
   type ClubMember,
-  type Collection,
   type ConvertBookPayload,
   type BulkConvertPayload,
   DuplicateGroupResult,
@@ -11,7 +10,6 @@ import {
   LibraryStats,
   MergeBooksPayload,
   PotentialDuplicateResult,
-  ReadingHistory,
   SmartCollection,
   SmartCollectionRule,
   type UpsertClubMemberPayload,

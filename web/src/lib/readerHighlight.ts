@@ -136,7 +136,7 @@ export const setActiveSelectionHighlight = (
       } else {
         (CSS as any).highlights.delete("reader-active-selection");
       }
-    } catch (e) {}
+    } catch {}
   }
 };
 
@@ -144,7 +144,7 @@ export const clearActiveSelectionHighlight = () => {
   if (typeof CSS !== "undefined" && "highlights" in CSS) {
     try {
       (CSS as any).highlights.delete("reader-active-selection");
-    } catch (e) {}
+    } catch {}
   }
 };
 
@@ -162,7 +162,7 @@ export const clearHighlight = () => {
   if (typeof CSS !== "undefined" && "highlights" in CSS) {
     try {
       (CSS as any).highlights.delete("tts-active-word");
-    } catch (e) {}
+    } catch {}
   }
 };
 
@@ -508,7 +508,7 @@ export const getTextFromHereFromSaved = (
     fromHereRange.selectNodeContents(container);
     fromHereRange.setStart(targetNode, saved.offset);
     return fromHereRange.toString().trim();
-  } catch (e) {
+  } catch {
     return saved.selectedText;
   }
 };
@@ -769,10 +769,10 @@ export const highlightTextRangeFromNode = (
               }
             }
           }
-        } catch (e) {}
+        } catch {}
       });
     }
-  } catch (e) {}
+  } catch {}
 };
 
 export const highlightTextRange = (
@@ -893,7 +893,7 @@ export const getVisibleTtsStartPoint = (
             }
             break;
           }
-        } catch (e) {}
+        } catch {}
       }
       textNodeIndex++;
     }
@@ -977,7 +977,7 @@ export const getVisibleTtsStartPoint = (
             }
             break;
           }
-        } catch (e) {}
+        } catch {}
       }
       textNodeIndex++;
     }
@@ -1004,7 +1004,7 @@ export const getVisibleTtsStartPoint = (
           },
         };
       }
-    } catch (e) {}
+    } catch {}
   }
 
   const fullText = extractTextFromHtml(container.innerHTML, container);
@@ -1129,7 +1129,7 @@ export const scrollToTextOffset = (
         : range.startContainer.parentElement;
     el?.scrollIntoView({ block: "center", behavior: "smooth" });
     return true;
-  } catch (e) {
+  } catch {
     return false;
   }
 };
@@ -1340,7 +1340,7 @@ export const scrollToSearchMatch = (
       el.scrollIntoView({ block: "center", behavior: "smooth" });
     }
     return true;
-  } catch (e) {
+  } catch {
     return false;
   }
 };
@@ -1371,7 +1371,7 @@ export const getSelectionInfo = (container: HTMLElement, range: Range) => {
     fromHereRange.selectNodeContents(container);
     fromHereRange.setStart(textNode, textOffset);
     textFromHere = fromHereRange.toString().trim();
-  } catch (e) {}
+  } catch {}
 
   return {
     selectedText,
@@ -1443,7 +1443,7 @@ export const createRangeFromCharOffset = (
         Math.min(endNodeOffset, endNode.textContent?.length || 0),
       );
       return range;
-    } catch (e) {
+    } catch {
       return null;
     }
   }
@@ -1487,7 +1487,7 @@ export const applyUserHighlights = (
       for (const color of Object.keys(colorGroups)) {
         try {
           (CSS as any).highlights.delete(`user-highlight-${color}`);
-        } catch (e) {}
+        } catch {}
       }
     }
     return;
@@ -1551,7 +1551,7 @@ export const applyUserHighlights = (
               idx + match[0].length,
             );
           }
-        } catch (e) {}
+        } catch {}
       } else {
         range = createRangeFromCharOffset(
           container,
@@ -1632,7 +1632,7 @@ export const applyUserHighlights = (
         } else {
           (CSS as any).highlights.delete(`user-highlight-${color}`);
         }
-      } catch (e) {}
+      } catch {}
     }
   }
 };

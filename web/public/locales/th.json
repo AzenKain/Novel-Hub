@@ -772,7 +772,14 @@
     "remove": "ลบออก",
     "auto": "อัตโนมัติ",
     "status": "สถานะ",
-    "actions": "การดำเนินการ"
+    "actions": "การดำเนินการ",
+    "main_navigation": "การนำทางหลัก",
+    "scroll_left": "เลื่อนไปทางซ้าย",
+    "scroll_right": "เลื่อนไปทางขวา",
+    "select": "เลือก",
+    "show_all": "แสดงทั้งหมด ({{count}})",
+    "show_less": "แสดงน้อยลง",
+    "skip_to_content": "ข้ามไปยังเนื้อหาหลัก"
   },
   "library": {
     "selected": "ที่เลือก",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "Failed to remove member",
     "collection_updated": "Collection updated successfully",
     "fail_update_collection": "Failed to update collection",
-    "edit_or_share": "Edit & Share"
+    "edit_or_share": "Edit & Share",
+    "club_invite_role": "บทบาทคำเชิญ",
+    "filter_field": "ช่องกรอง",
+    "select_book": "เลือก {{title}}",
+    "sort_books": "เรียงลำดับหนังสือ"
   },
   "user": {
     "profile": "โปรไฟล์",
@@ -1570,7 +1581,8 @@
     "status_reading": "กำลังอ่าน",
     "status_read": "อ่านแล้ว",
     "status_completed": "เสร็จสิ้น",
-    "status_abandoned": "เลิกอ่าน"
+    "status_abandoned": "เลิกอ่าน",
+    "select_file_variant": "เลือกรูปแบบไฟล์หนังสือ"
   },
   "settings": {
     "title": "การตั้งค่า",
@@ -1746,7 +1758,10 @@
     "event_request_created": "Book Request Created",
     "event_request_approved": "Book Request Approved",
     "event_request_fulfilled": "Book Request Fulfilled",
-    "event_request_rejected": "Book Request Declined"
+    "event_request_rejected": "Book Request Declined",
+    "smtp_tab": "อีเมล / SMTP",
+    "webhooks_tab": "เว็บฮุก",
+    "customization_tab": "การปรับแต่ง"
   },
   "email": {
     "invalid": "กรุณากรอกที่อยู่อีเมลให้ถูกต้อง",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "PIN 6 หลักไม่ถูกต้อง",
     "enter_pin_title": "กรอกรหัส PIN 6 หลัก",
     "enter_pin_desc": "ป้อน PIN 6 หลักของคุณเพื่อออกจากโหมดเด็กและเข้าถึงเนื้อหาที่ถูกจำกัด",
-    "unlock": "ปลดล็อค"
+    "unlock": "ปลดล็อค",
+    "enter_pin": "รหัส PIN โหมดเด็ก"
   },
   "audiobook": {
     "chapters": "หนังสือเสียงบทต่างๆ",
@@ -2058,7 +2074,8 @@
     "play": "เล่น",
     "calculating_timeline": "กำลังคำนวณไทม์ไลน์...",
     "calculating": "กำลังคำนวณ...",
-    "merge_short": "รวมไฟล์เสียง"
+    "merge_short": "รวมไฟล์เสียง",
+    "chapter_title": "ชื่อบท"
   },
   "podcasts": {
     "title": "พอดแคสต์",
@@ -2364,7 +2381,8 @@
     "updated": "Book request status updated",
     "update_failed": "Failed to update request status",
     "deleted": "Book request removed",
-    "delete_failed": "Failed to delete book request"
+    "delete_failed": "Failed to delete book request",
+    "filter_status": "กรองคำขอตามสถานะ"
   },
   "read_along": {
     "title": "อ่านพร้อมเสียง & การจับคู่ออดิโอบุ๊ก",

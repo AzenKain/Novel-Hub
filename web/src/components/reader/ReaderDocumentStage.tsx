@@ -2,7 +2,12 @@ import React from "react";
 
 import { API_BASE } from "@/config/api";
 import type { ReaderDocumentStageProps } from "@/types";
-import { AudioPlayer } from "./AudioPlayer";
+
+const AudioPlayer = React.lazy(() =>
+  import("./AudioPlayer").then((m) => ({
+    default: m.AudioPlayer,
+  })),
+);
 
 const PdfReader = React.lazy(() =>
   import("./PdfReader").then((m) => ({
@@ -161,22 +166,24 @@ export const ReaderDocumentStage: React.FC<ReaderDocumentStageProps> = ({
   if (isAudio) {
     return (
       <div className="flex-1 w-full h-full">
-        <AudioPlayer
-          rawUrl={rawUrl}
-          title={book.title}
-          author={book.author_name || "Unknown"}
-          cover_url={book.cover_url || `${API_BASE}/books/${book.id}/cover`}
-          chapters={audiobookChapters?.map((c) => ({
-            title: c.title,
-            start_sec: c.start_sec,
-            end_sec: c.end_sec,
-          }))}
-          initialTime={audioInitialTime}
-          seekToTime={audioSeekTime}
-          onBookmarksChange={onAudioBookmarksChange}
-          onRegisterDeleteBookmark={onRegisterAudioDeleteBookmark}
-          onTimeUpdate={onAudioTimeUpdate}
-        />
+        <React.Suspense fallback={stageSuspenseFallback}>
+          <AudioPlayer
+            rawUrl={rawUrl}
+            title={book.title}
+            author={book.author_name || "Unknown"}
+            cover_url={book.cover_url || `${API_BASE}/books/${book.id}/cover`}
+            chapters={audiobookChapters?.map((c) => ({
+              title: c.title,
+              start_sec: c.start_sec,
+              end_sec: c.end_sec,
+            }))}
+            initialTime={audioInitialTime}
+            seekToTime={audioSeekTime}
+            onBookmarksChange={onAudioBookmarksChange}
+            onRegisterDeleteBookmark={onRegisterAudioDeleteBookmark}
+            onTimeUpdate={onAudioTimeUpdate}
+          />
+        </React.Suspense>
         {etaMinutes !== undefined && etaMinutes > 0 && (
           <p className="text-center text-xs text-(--reader-ui-muted) mt-2">
             {t("reader.eta_left", "~{{minutes}} min left", {

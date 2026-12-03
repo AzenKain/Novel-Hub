@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Sliders,
@@ -11,8 +11,6 @@ import {
   Pause,
   Sparkles,
   Plus,
-  Eye,
-  Shield,
   CloudRain,
   Wind,
   Coffee,
@@ -33,19 +31,16 @@ export const CustomizationTab: React.FC = () => {
   const { t } = useTranslation();
   const {
     soundscapes,
-    isSoundscapesLoading,
     uploadSoundscape,
     isUploadingSoundscape,
     deleteSoundscape,
 
     customFonts,
-    isFontsLoading,
     uploadCustomFont,
     isUploadingFont,
     deleteCustomFont,
 
     customThemes,
-    isThemesLoading,
     createCustomTheme,
     deleteCustomTheme,
   } = useCustomization();
@@ -56,7 +51,17 @@ export const CustomizationTab: React.FC = () => {
   const [soundUrl, setSoundUrl] = useState("");
   const [soundFile, setSoundFile] = useState<File | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
-  const [audioPlayer, setAudioPlayer] = useState<HTMLAudioElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = "";
+        audioRef.current = null;
+      }
+    };
+  }, []);
 
   const [fontMode, setFontMode] = useState<"file" | "url">("file");
   const [fontName, setFontName] = useState("");
@@ -73,12 +78,12 @@ export const CustomizationTab: React.FC = () => {
 
   const handleTogglePlay = (streamUrl: string, id: string) => {
     if (playingId === id) {
-      audioPlayer?.pause();
+      audioRef.current?.pause();
       setPlayingId(null);
       return;
     }
-    if (audioPlayer) {
-      audioPlayer.pause();
+    if (audioRef.current) {
+      audioRef.current.pause();
     }
     const audio = new Audio(streamUrl);
     audio
@@ -87,7 +92,7 @@ export const CustomizationTab: React.FC = () => {
         toast.error(t("soundscape.play_failed", "Failed to play audio")),
       );
     audio.onended = () => setPlayingId(null);
-    setAudioPlayer(audio);
+    audioRef.current = audio;
     setPlayingId(id);
   };
 
@@ -421,6 +426,7 @@ export const CustomizationTab: React.FC = () => {
                         type="button"
                         onClick={() => handleTogglePlay(s.stream_url, s.id)}
                         className={`btn btn-circle btn-sm ${isPlaying ? "btn-primary" : "btn-outline"}`}
+                        aria-label={isPlaying ? `${t("common.pause", "Pause")} ${s.name}` : `${t("common.play", "Play")} ${s.name}`}
                       >
                         {isPlaying ? (
                           <Pause className="w-3.5 h-3.5" />
@@ -448,6 +454,7 @@ export const CustomizationTab: React.FC = () => {
                       onClick={() => deleteSoundscape(s.id)}
                       className="btn btn-ghost btn-circle btn-xs text-error opacity-60 hover:opacity-100"
                       title={t("common.delete", "Delete")}
+                      aria-label={`${t("common.delete", "Delete")} ${s.name}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -628,6 +635,7 @@ export const CustomizationTab: React.FC = () => {
                       onClick={() => deleteCustomFont(f.id)}
                       className="btn btn-ghost btn-circle btn-xs text-error opacity-60 hover:opacity-100 shrink-0"
                       title={t("common.delete", "Delete")}
+                      aria-label={`${t("common.delete", "Delete")} ${f.name}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -825,6 +833,7 @@ export const CustomizationTab: React.FC = () => {
                       onClick={() => deleteCustomTheme(th.id)}
                       className="btn btn-ghost btn-circle btn-xs text-error opacity-60 hover:opacity-100"
                       title={t("common.delete", "Delete")}
+                      aria-label={`${t("common.delete", "Delete")} ${th.name}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

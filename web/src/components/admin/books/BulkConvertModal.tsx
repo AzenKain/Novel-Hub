@@ -297,6 +297,7 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
                         </label>
                         <select
                           value={state.selectedFileId}
+                          aria-label={t("book.select_source_file", "Source file")}
                           onChange={(e) => {
                             const nextId = e.target.value;
                             const nextFile = convertibleFiles.find(
@@ -329,6 +330,7 @@ export const BulkConvertModal: React.FC<BulkConvertModalProps> = ({
                         </label>
                         <select
                           value={state.targetFormat}
+                          aria-label={t("book.select_target_format", "Target format")}
                           onChange={(e) =>
                             updateBookState(book.id, {
                               targetFormat: e.target.value,

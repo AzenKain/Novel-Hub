@@ -1,19 +1,13 @@
-import {
-  UserTable,
-  SendEmailModal,
-  BulkDeleteUsersModal,
-  BulkRestoreUsersModal,
-  BulkChangeRolesModal,
-  BulkEditUsersModal,
-  BulkSendEmailModal,
-} from "@/components/admin";
-import { PasswordStrength, ImageCropperModal, ConfirmModal } from "@/components/common";
+import { UserTable } from "@/components/admin/users/UserTable";
+import { ConfirmModal } from "@/components/common/ConfirmModal";
+import { PasswordStrength } from "@/components/common/PasswordStrength";
 import { getMediaUrl } from "@/config/api";
 import {
   useAdminUploadAvatarMutation,
   useChangeUserRolesMutation,
   useCreateUserMutation,
   useDeleteUserMutation,
+  useDocumentTitle,
   useResetUserPasswordMutation,
   useRevokeUserSessionsMutation,
   useRolesQuery,
@@ -27,24 +21,58 @@ import type { CreateUserRequest, User } from "@/types";
 import {
   AlertCircle,
   Lock,
-  LogOut,
   Mail,
   RefreshCw,
   RotateCcw,
   Search,
   Shield,
-  ShieldAlert,
   Trash2,
   UserCog,
   UserPlus,
   X,
 } from "lucide-react";
-import { SyntheticEvent, useEffect, useMemo, useState } from "react";
+import React, { Suspense, SyntheticEvent, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useDebounce } from "@/hooks/useDebounce";
 import { toast } from "react-toastify";
 import { useQueryClient } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
+
+const SendEmailModal = React.lazy(() =>
+  import("@/components/admin/users/SendEmailModal").then((m) => ({
+    default: m.SendEmailModal,
+  })),
+);
+const BulkDeleteUsersModal = React.lazy(() =>
+  import("@/components/admin/users/BulkDeleteUsersModal").then((m) => ({
+    default: m.BulkDeleteUsersModal,
+  })),
+);
+const BulkRestoreUsersModal = React.lazy(() =>
+  import("@/components/admin/users/BulkRestoreUsersModal").then((m) => ({
+    default: m.BulkRestoreUsersModal,
+  })),
+);
+const BulkChangeRolesModal = React.lazy(() =>
+  import("@/components/admin/users/BulkChangeRolesModal").then((m) => ({
+    default: m.BulkChangeRolesModal,
+  })),
+);
+const BulkEditUsersModal = React.lazy(() =>
+  import("@/components/admin/users/BulkEditUsersModal").then((m) => ({
+    default: m.BulkEditUsersModal,
+  })),
+);
+const BulkSendEmailModal = React.lazy(() =>
+  import("@/components/admin/users/BulkSendEmailModal").then((m) => ({
+    default: m.BulkSendEmailModal,
+  })),
+);
+const ImageCropperModal = React.lazy(() =>
+  import("@/components/common/ImageCropperModal").then((m) => ({
+    default: m.ImageCropperModal,
+  })),
+);
 
 const AGE_RATINGS = ["G", "PG", "PG-13", "R15+", "R18+"] as const;
 
@@ -58,6 +86,7 @@ const emptyCreate: CreateUserRequest = {
 
 export function Users() {
   const { t } = useTranslation();
+  useDocumentTitle(t("admin.users", "Users"));
   const queryClient = useQueryClient();
   const currentUser = useAuthStore((state) => state.user);
 
@@ -122,7 +151,6 @@ export function Users() {
   };
   const {
     data: usersData,
-    isLoading: usersLoading,
     isFetching: usersFetching,
     refetch: refetchUsers,
   } = useUsersQuery({
@@ -136,7 +164,6 @@ export function Users() {
 
   const {
     data: roles = [],
-    isLoading: rolesLoading,
     isFetching: rolesFetching,
     refetch: refetchRoles,
   } = useRolesQuery();
@@ -150,7 +177,6 @@ export function Users() {
   const revokeUserSessionsMutation = useRevokeUserSessionsMutation();
 
   const users = usersData?.users || [];
-  const loading = usersLoading || rolesLoading;
   const saving =
     createUserMutation.isPending ||
     updateUserMutation.isPending ||
@@ -335,23 +361,6 @@ export function Users() {
     setError("");
   }
 
-  function handleSendEmail(event: SyntheticEvent) {
-    event.preventDefault();
-    if (!selected) return;
-    setError("");
-    sendEmailMutation.mutate(
-      { id: selected.id, data: emailForm },
-      {
-        onSuccess: () => {
-          toast.success(t("admin.email_sent", "Email sent"));
-          setModal(null);
-        },
-        onError: (err) =>
-          setError(err instanceof Error ? err.message : String(err)),
-      },
-    );
-  }
-
   function handleCreate(event: SyntheticEvent) {
     event.preventDefault();
     setError("");
@@ -513,6 +522,7 @@ export function Users() {
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <button
+            type="button"
             onClick={async () => {
               await queryClient.invalidateQueries({
                 queryKey: ["admin", "users"],
@@ -524,10 +534,12 @@ export function Users() {
               toast.info(t("common.refreshed", "Data refreshed"));
             }}
             className="btn btn-square btn-ghost btn-sm sm:btn-md"
-            title={t("common.refresh")}
+            title={t("common.refresh", "Refresh")}
+            aria-label={t("common.refresh", "Refresh")}
             disabled={usersFetching || rolesFetching}
           >
             <RefreshCw
+              aria-hidden="true"
               className={`h-4 w-4 sm:h-5 sm:w-5 ${usersFetching || rolesFetching ? "animate-spin" : ""}`}
             />
           </button>
@@ -547,7 +559,7 @@ export function Users() {
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 sm:gap-3 bg-base-200/40 border border-base-200 p-2 sm:p-2.5 rounded-xl sm:rounded-2xl">
           <div className="flex-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-2.5">
             <div className="relative flex-1">
-              <Search className="absolute left-3 sm:left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-base-content/40 pointer-events-none z-10" />
+              <Search className="absolute left-3 sm:left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-base-content/50 pointer-events-none z-10" aria-hidden="true" />
               <input
                 type="text"
                 value={query}
@@ -556,6 +568,10 @@ export function Users() {
                   resetPaging();
                 }}
                 placeholder={t(
+                  "admin.search_users_placeholder",
+                  "Search users by name or email...",
+                )}
+                aria-label={t(
                   "admin.search_users_placeholder",
                   "Search users by name or email...",
                 )}
@@ -568,10 +584,11 @@ export function Users() {
                     setQuery("");
                     resetPaging();
                   }}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 p-1 text-base-content/40 hover:text-base-content rounded-full cursor-pointer"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 p-1 text-base-content/50 hover:text-base-content rounded-full cursor-pointer"
                   title={t("common.clear", "Clear")}
+                  aria-label={t("common.clear", "Clear search")}
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -1127,6 +1144,7 @@ export function Users() {
                   onChange={(e) =>
                     setForm({ ...form, max_allowed_age_rating: e.target.value })
                   }
+                  aria-label={t("admin.bulk_field_age_rating", "Max Allowed Age Rating")}
                   className="select select-bordered w-full focus:select-primary"
                 >
                   {AGE_RATINGS.map((rating) => (
@@ -1477,30 +1495,34 @@ export function Users() {
       )}
 
       {/* Send Email Modal */}
-      <SendEmailModal
-        open={modal === "email" && Boolean(selected)}
-        user={selected}
-        onClose={() => setModal(null)}
-        onSend={(data) => {
-          if (!selected) return;
-          setError("");
-          sendEmailMutation.mutate(
-            { id: selected.id, data },
-            {
-              onSuccess: () => {
-                toast.success(t("admin.email_sent", "Email sent"));
-                setModal(null);
-              },
-              onError: (err) =>
-                setError(err instanceof Error ? err.message : String(err)),
-            },
-          );
-        }}
-        sending={sendEmailMutation.isPending}
-        error={error}
-        initialSubject={emailForm.subject}
-        initialBody={emailForm.body}
-      />
+      {modal === "email" && selected && (
+        <Suspense fallback={null}>
+          <SendEmailModal
+            open={true}
+            user={selected}
+            onClose={() => setModal(null)}
+            onSend={(data) => {
+              if (!selected) return;
+              setError("");
+              sendEmailMutation.mutate(
+                { id: selected.id, data },
+                {
+                  onSuccess: () => {
+                    toast.success(t("admin.email_sent", "Email sent"));
+                    setModal(null);
+                  },
+                  onError: (err) =>
+                    setError(err instanceof Error ? err.message : String(err)),
+                },
+              );
+            }}
+            sending={sendEmailMutation.isPending}
+            error={error}
+            initialSubject={emailForm.subject}
+            initialBody={emailForm.body}
+          />
+        </Suspense>
+      )}
 
       {/* Delete User Confirmation Modal */}
       {userToDelete && (
@@ -1598,79 +1620,91 @@ export function Users() {
       )}
 
       {selectedImage && (
-        <ImageCropperModal
-          imageSrc={selectedImage}
-          onCrop={handleCropApply}
-          onCancel={() => setSelectedImage(null)}
-          cropSize={200}
-        />
+        <Suspense fallback={null}>
+          <ImageCropperModal
+            imageSrc={selectedImage}
+            onCrop={handleCropApply}
+            onCancel={() => setSelectedImage(null)}
+            cropSize={200}
+          />
+        </Suspense>
       )}
 
       {bulkModal === "delete" && (
-        <BulkDeleteUsersModal
-          isOpen={bulkModal === "delete"}
-          selectedUsers={selectedUsers}
-          currentUserId={currentUser?.id}
-          isCallerOwner={Boolean(currentUser?.is_owner)}
-          onClose={() => setBulkModal(null)}
-          onSuccess={() => {
-            clearSelection();
-            void refetchUsers();
-          }}
-        />
+        <Suspense fallback={null}>
+          <BulkDeleteUsersModal
+            isOpen={bulkModal === "delete"}
+            selectedUsers={selectedUsers}
+            currentUserId={currentUser?.id}
+            isCallerOwner={Boolean(currentUser?.is_owner)}
+            onClose={() => setBulkModal(null)}
+            onSuccess={() => {
+              clearSelection();
+              void refetchUsers();
+            }}
+          />
+        </Suspense>
       )}
 
       {bulkModal === "restore" && (
-        <BulkRestoreUsersModal
-          isOpen={bulkModal === "restore"}
-          selectedUsers={selectedUsers}
-          isCallerOwner={Boolean(currentUser?.is_owner)}
-          onClose={() => setBulkModal(null)}
-          onSuccess={() => {
-            clearSelection();
-            void refetchUsers();
-          }}
-        />
+        <Suspense fallback={null}>
+          <BulkRestoreUsersModal
+            isOpen={bulkModal === "restore"}
+            selectedUsers={selectedUsers}
+            isCallerOwner={Boolean(currentUser?.is_owner)}
+            onClose={() => setBulkModal(null)}
+            onSuccess={() => {
+              clearSelection();
+              void refetchUsers();
+            }}
+          />
+        </Suspense>
       )}
 
       {bulkModal === "roles" && (
-        <BulkChangeRolesModal
-          isOpen={bulkModal === "roles"}
-          selectedUsers={selectedUsers}
-          roles={roles}
-          currentUserId={currentUser?.id}
-          isCallerOwner={Boolean(currentUser?.is_owner)}
-          onClose={() => setBulkModal(null)}
-          onSuccess={() => {
-            clearSelection();
-            void refetchUsers();
-          }}
-        />
+        <Suspense fallback={null}>
+          <BulkChangeRolesModal
+            isOpen={bulkModal === "roles"}
+            selectedUsers={selectedUsers}
+            roles={roles}
+            currentUserId={currentUser?.id}
+            isCallerOwner={Boolean(currentUser?.is_owner)}
+            onClose={() => setBulkModal(null)}
+            onSuccess={() => {
+              clearSelection();
+              void refetchUsers();
+            }}
+          />
+        </Suspense>
       )}
 
       {bulkModal === "info" && (
-        <BulkEditUsersModal
-          isOpen={bulkModal === "info"}
-          selectedUsers={selectedUsers}
-          currentUserId={currentUser?.id}
-          isCallerOwner={Boolean(currentUser?.is_owner)}
-          onClose={() => setBulkModal(null)}
-          onSuccess={() => {
-            clearSelection();
-            void refetchUsers();
-          }}
-        />
+        <Suspense fallback={null}>
+          <BulkEditUsersModal
+            isOpen={bulkModal === "info"}
+            selectedUsers={selectedUsers}
+            currentUserId={currentUser?.id}
+            isCallerOwner={Boolean(currentUser?.is_owner)}
+            onClose={() => setBulkModal(null)}
+            onSuccess={() => {
+              clearSelection();
+              void refetchUsers();
+            }}
+          />
+        </Suspense>
       )}
 
       {bulkModal === "email" && (
-        <BulkSendEmailModal
-          isOpen={bulkModal === "email"}
-          selectedUsers={selectedUsers}
-          onClose={() => setBulkModal(null)}
-          onSuccess={() => {
-            clearSelection();
-          }}
-        />
+        <Suspense fallback={null}>
+          <BulkSendEmailModal
+            isOpen={bulkModal === "email"}
+            selectedUsers={selectedUsers}
+            onClose={() => setBulkModal(null)}
+            onSuccess={() => {
+              clearSelection();
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

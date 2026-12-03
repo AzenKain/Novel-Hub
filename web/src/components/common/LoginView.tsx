@@ -1,3 +1,4 @@
+import { withBasePath } from "@/config/basePath";
 import { useLoginFlow, usePublicSettings } from "@/hooks";
 import { TOTPCodeStep } from "./TOTPCodeStep";
 import { useAuthStore } from "@/stores";
@@ -18,7 +19,7 @@ export function LoginView() {
     );
 
   const settings = usePublicSettings();
-  const siteLogo = settings?.site?.logo || "/logo.svg";
+  const siteLogo = settings?.site?.logo || withBasePath("/logo.svg");
   const siteTitle = settings?.site?.title || "NovelHub";
   const {
     mutation: loginMutation,
@@ -80,12 +81,13 @@ export function LoginView() {
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="form-control w-full">
-              <label className="label">
+              <label htmlFor="modal-login-email" className="label">
                 <span className="label-text font-semibold">
                   {t("auth.email")}
                 </span>
               </label>
               <input
+                id="modal-login-email"
                 value={email}
                 onChange={(event) => {
                   setEmail(event.target.value);
@@ -98,7 +100,7 @@ export function LoginView() {
               />
             </div>
             <div className="form-control w-full">
-              <label className="label">
+              <label htmlFor="modal-login-password" className="label">
                 <span className="label-text font-semibold">
                   {t("auth.password")}
                 </span>
@@ -113,6 +115,7 @@ export function LoginView() {
                 )}
               </label>
               <input
+                id="modal-login-password"
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 type="password"

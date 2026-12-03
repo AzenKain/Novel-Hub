@@ -1,4 +1,3 @@
-import type React from "react";
 import { useCallback, type RefObject } from "react";
 
 import type { Chapter } from "@/types";

@@ -1,4 +1,5 @@
 export * from "./useAdminQueries";
+export * from "./useDocumentTitle";
 export * from "./useAdvancedSearchQueries";
 export * from "./useAuthQueries";
 export * from "./useBooksQuery";

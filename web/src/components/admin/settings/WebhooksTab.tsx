@@ -18,14 +18,17 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "react-toastify";
 import { useShallow } from "zustand/react/shallow";
-import { WebhookModal } from "./WebhookModal";
 import { ConfirmModal } from "@/components/common";
 
 import { useQueryClient } from "@tanstack/react-query";
+
+const WebhookModal = lazy(() =>
+  import("./WebhookModal").then((m) => ({ default: m.WebhookModal })),
+);
 
 export const WebhooksTab: React.FC = () => {
   const { t } = useTranslation();
@@ -166,6 +169,7 @@ export const WebhooksTab: React.FC = () => {
             </p>
           </div>
           <button
+            type="button"
             onClick={async () => {
               await queryClient.invalidateQueries({
                 queryKey: ["admin", "webhooks"],
@@ -175,6 +179,7 @@ export const WebhooksTab: React.FC = () => {
             }}
             className="btn btn-square btn-ghost btn-sm sm:hidden shrink-0"
             title={t("settings.refresh", "Refresh")}
+            aria-label={t("settings.refresh", "Refresh")}
             disabled={isFetching}
           >
             <RefreshCw
@@ -185,6 +190,7 @@ export const WebhooksTab: React.FC = () => {
 
         <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
           <button
+            type="button"
             onClick={async () => {
               await queryClient.invalidateQueries({
                 queryKey: ["admin", "webhooks"],
@@ -194,6 +200,7 @@ export const WebhooksTab: React.FC = () => {
             }}
             className="btn btn-square btn-ghost btn-sm hidden sm:inline-flex shrink-0"
             title={t("settings.refresh", "Refresh")}
+            aria-label={t("settings.refresh", "Refresh")}
             disabled={isFetching}
           >
             <RefreshCw
@@ -290,6 +297,8 @@ export const WebhooksTab: React.FC = () => {
                   type="button"
                   onClick={() => openEditModal(wh)}
                   className="btn btn-ghost btn-xs btn-square"
+                  aria-label={t("admin.edit_webhook", "Edit Webhook")}
+                  title={t("admin.edit_webhook", "Edit Webhook")}
                 >
                   <Edit3 className="h-4 w-4" />
                 </button>
@@ -297,6 +306,8 @@ export const WebhooksTab: React.FC = () => {
                   type="button"
                   onClick={() => handleDelete(wh.id)}
                   className="btn btn-ghost btn-xs btn-square text-error"
+                  aria-label={t("common.delete", "Delete")}
+                  title={t("common.delete", "Delete")}
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
@@ -331,15 +342,19 @@ export const WebhooksTab: React.FC = () => {
       )}
 
       {/* Modern Full Builder & Live Preview Modal */}
-      <WebhookModal
-        open={modalOpen}
-        editingWebhook={editingWebhook}
-        onClose={closeModal}
-        onSave={handleSaveModal}
-        isSaving={
-          createWebhookMutation.isPending || updateWebhookMutation.isPending
-        }
-      />
+      {modalOpen && (
+        <Suspense fallback={null}>
+          <WebhookModal
+            open={modalOpen}
+            editingWebhook={editingWebhook}
+            onClose={closeModal}
+            onSave={handleSaveModal}
+            isSaving={
+              createWebhookMutation.isPending || updateWebhookMutation.isPending
+            }
+          />
+        </Suspense>
+      )}
 
       <ConfirmModal
         open={deleteWebhookId !== null}

@@ -22,12 +22,13 @@ export function TOTPCodeStep({ onSubmit, pending }: Props) {
         )}
       </p>
       <div className="form-control">
-        <label className="label">
+        <label htmlFor="totp-code-input" className="label">
           <span className="label-text font-semibold">
             {t("auth.totp_code", "Authentication code")}
           </span>
         </label>
         <input
+          id="totp-code-input"
           type="text"
           inputMode="text"
           autoComplete="one-time-code"

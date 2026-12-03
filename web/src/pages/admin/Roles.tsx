@@ -140,22 +140,22 @@ const PERM_CATEGORIES = [
 ];
 
 import { useRoleAdminStore } from "@/stores";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { Trans, useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
 
 export function Roles() {
   const { t } = useTranslation();
+  useDocumentTitle(t("admin.roles", "Roles & Permissions"));
   const queryClient = useQueryClient();
   const {
     data: roles = [],
-    isLoading: rolesLoading,
     isFetching: rolesFetching,
     refetch: refetchRoles,
   } = useRolesQuery();
   const {
     data: permissions = [],
-    isLoading: permissionsLoading,
     isFetching: permissionsFetching,
     refetch: refetchPermissions,
   } = usePermissionsQuery();
@@ -242,7 +242,6 @@ export function Roles() {
     })),
   );
 
-  const loading = rolesLoading || permissionsLoading;
   const saving =
     createRoleMutation.isPending ||
     updateRoleMutation.isPending ||
@@ -470,6 +469,7 @@ export function Roles() {
           </p>
         </div>
         <button
+          type="button"
           onClick={async () => {
             await queryClient.invalidateQueries({
               queryKey: ["admin", "roles"],
@@ -482,6 +482,7 @@ export function Roles() {
           }}
           className="btn btn-square btn-ghost btn-sm sm:btn-md shrink-0"
           title={t("admin.operations.refresh", "Refresh")}
+          aria-label={t("admin.operations.refresh", "Refresh")}
           disabled={rolesFetching || permissionsFetching}
         >
           <RefreshCw
@@ -565,14 +566,17 @@ export function Roles() {
 
                     <div className="flex items-center gap-1 shrink-0 ml-2">
                       <button
+                        type="button"
                         disabled={index === 0 || reorderRolesMutation.isPending}
                         onClick={(e) => handleMoveUp(index, e)}
                         className="btn btn-ghost btn-xs btn-square"
                         title={t("admin.role_move_up", "Move Up Priority")}
+                        aria-label={`${t("admin.role_move_up", "Move Up Priority")}: ${r.name}`}
                       >
                         <ChevronUp className="h-3.5 w-3.5" />
                       </button>
                       <button
+                        type="button"
                         disabled={
                           index === roles.length - 1 ||
                           reorderRolesMutation.isPending
@@ -580,17 +584,20 @@ export function Roles() {
                         onClick={(e) => handleMoveDown(index, e)}
                         className="btn btn-ghost btn-xs btn-square"
                         title={t("admin.role_move_down", "Move Down Priority")}
+                        aria-label={`${t("admin.role_move_down", "Move Down Priority")}: ${r.name}`}
                       >
                         <ChevronDown className="h-3.5 w-3.5" />
                       </button>
                       {!r.is_admin && !r.is_system && (
                         <button
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             setRoleToDelete(r);
                           }}
                           className="btn btn-ghost btn-xs text-error btn-square"
                           title={t("admin.role_delete", "Delete role")}
+                          aria-label={`${t("admin.role_delete", "Delete role")}: ${r.name}`}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

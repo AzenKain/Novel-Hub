@@ -1,5 +1,5 @@
 import { OTPCodeStep, PasswordStrength } from "@/components/common";
-import { usePublicSettings, useResetPasswordWithOTPMutation } from "@/hooks";
+import { useDocumentTitle, usePublicSettings, useResetPasswordWithOTPMutation } from "@/hooks";
 import { BookOpen, KeyRound, Loader2 } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,6 +8,7 @@ import { Link, useNavigate } from "react-router-dom";
 export function ForgotPasswordPage() {
   const navigate = useNavigate();
   const { t } = useTranslation();
+  useDocumentTitle(t("auth.reset_title", "Reset Password"));
   const settings = usePublicSettings();
   const resetMutation = useResetPasswordWithOTPMutation();
 
@@ -38,13 +39,16 @@ export function ForgotPasswordPage() {
 
   if (settings && !settings.password_reset_enabled) {
     return (
-      <div className="min-h-screen bg-base-200 flex items-center justify-center p-4">
+      <main
+        id="main-content"
+        className="min-h-screen bg-base-200 flex items-center justify-center p-4"
+      >
         <div className="card w-full max-w-md bg-base-100 shadow-xl text-center">
           <div className="card-body items-center gap-4">
-            <BookOpen size={40} className="text-base-content/30" />
-            <h2 className="text-xl font-bold">
+            <BookOpen size={40} className="text-base-content/30" aria-hidden="true" />
+            <h1 className="text-xl font-bold">
               {t("auth.reset_disabled", "Password Reset Disabled")}
-            </h2>
+            </h1>
             <p className="text-sm text-base-content/60">
               {t(
                 "auth.reset_disabled_desc",
@@ -56,21 +60,24 @@ export function ForgotPasswordPage() {
             </Link>
           </div>
         </div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className="min-h-screen bg-base-200 flex items-center justify-center p-4">
+    <main
+      id="main-content"
+      className="min-h-screen bg-base-200 flex items-center justify-center p-4"
+    >
       <div className="card w-full max-w-md bg-base-100 shadow-xl">
         <div className="card-body">
           <div className="flex flex-col items-center gap-2 mb-4">
             <div className="w-14 h-14 rounded-2xl bg-primary/10 flex items-center justify-center">
-              <KeyRound size={28} className="text-primary" />
+              <KeyRound size={28} className="text-primary" aria-hidden="true" />
             </div>
-            <h2 className="text-2xl font-bold">
+            <h1 className="text-2xl font-bold">
               {t("auth.reset_title", "Reset Password")}
-            </h2>
+            </h1>
             <p className="text-sm text-base-content/60">
               {t(
                 "auth.reset_desc",
@@ -81,12 +88,13 @@ export function ForgotPasswordPage() {
 
           <form onSubmit={handleSubmit} className="flex flex-col gap-3">
             <div className="form-control">
-              <label className="label">
+              <label htmlFor="forgot-email" className="label">
                 <span className="label-text font-semibold">
                   {t("auth.email", "Email")}
                 </span>
               </label>
               <input
+                id="forgot-email"
                 type="email"
                 placeholder="account@example.com"
                 className="input input-bordered w-full"
@@ -112,12 +120,13 @@ export function ForgotPasswordPage() {
                   {t("auth.otp_verified", "Email verified")}
                 </div>
                 <div className="form-control">
-                  <label className="label">
+                  <label htmlFor="forgot-new-password" className="label">
                     <span className="label-text font-semibold">
                       {t("auth.new_password", "New password")}
                     </span>
                   </label>
                   <input
+                    id="forgot-new-password"
                     type="password"
                     placeholder={t("auth.password_min", "Minimum 8 characters")}
                     className="input input-bordered w-full"
@@ -133,12 +142,13 @@ export function ForgotPasswordPage() {
                 </div>
 
                 <div className="form-control">
-                  <label className="label">
+                  <label htmlFor="forgot-confirm-password" className="label">
                     <span className="label-text font-semibold">
                       {t("settings.confirm_password", "Confirm new password")}
                     </span>
                   </label>
                   <input
+                    id="forgot-confirm-password"
                     type="password"
                     placeholder={t("auth.password_min", "Minimum 8 characters")}
                     className="input input-bordered w-full"
@@ -182,6 +192,6 @@ export function ForgotPasswordPage() {
           </div>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

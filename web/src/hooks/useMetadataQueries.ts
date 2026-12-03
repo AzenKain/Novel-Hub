@@ -31,15 +31,17 @@ const EMPTY_ARRAY: any[] = [];
 
 export function useMetadataFacetQuery(
   facet: MetadataFacet,
-  filters: { search?: string; alpha?: string } = {},
+  filters: { search?: string; alpha?: string; enabled?: boolean } = {},
 ) {
   const search = filters.search?.trim() || undefined;
   const alpha =
     filters.alpha && filters.alpha !== "All" ? filters.alpha : undefined;
+  const enabled = filters.enabled ?? true;
 
   const query = useInfiniteQuery({
     queryKey: ["metadata", facet, { search, alpha }],
     initialPageParam: undefined as string | undefined,
+    enabled,
     queryFn: async ({ pageParam }) => {
       const fetch = fetchers[facet];
       if (!fetch) throw new Error("Invalid facet type");

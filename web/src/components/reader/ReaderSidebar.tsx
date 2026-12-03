@@ -4,11 +4,9 @@ import {
   Bookmark,
   BookOpen,
   ChevronRight,
-  FileText,
   ListTree,
   PanelLeftClose,
   Search,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -591,8 +589,8 @@ export const REGULAR_CHAPTER_PREFIX_RE = new RegExp(
 
 function cleanTitle(raw: string): string {
   let s = raw.trim();
-  s = s.replace(/^[\[\(\{【〔《«「『<★◆#*\-_~—–\s]+/, "");
-  s = s.replace(/[\]\)\}】〕》»」』>★◆#*\-_~—–\s]+$/, "");
+  s = s.replace(/^[[({【〔《«「『<★◆#*\-_~—–\s]+/, "");
+  s = s.replace(/[\])}】〕》»」』>★◆#*\-_~—–\s]+$/, "");
 
   const strippedNumeric = s.replace(
     /^(?:[0-9]{1,4}(?:[.:\-_—–\s]+|\s+))(?=[a-zA-Z\u00C0-\u024F\u1EA0-\u1EFF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0E00-\u0E7F\u0600-\u06FF\u0900-\u097F\u0400-\u04FF])/u,
@@ -676,7 +674,6 @@ export const ReaderSidebar: React.FC<ReaderSidebarProps> = ({
   audioBookmarks = [],
   onSelectAudioBookmark,
   onDeleteAudioBookmark,
-  isVisualContent = false,
   imageBookmarks = [],
   onSelectImageBookmark,
   onDeleteImageBookmark,

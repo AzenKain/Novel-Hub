@@ -772,7 +772,14 @@
     "remove": "إزالة",
     "auto": "تلقائي",
     "status": "الحالة",
-    "actions": "الإجراءات"
+    "actions": "الإجراءات",
+    "main_navigation": "التنقل الرئيسي",
+    "scroll_left": "تمرير لليسار",
+    "scroll_right": "تمرير لليمين",
+    "select": "تحديد",
+    "show_all": "عرض الكل ({{count}})",
+    "show_less": "عرض أقل",
+    "skip_to_content": "انتقل إلى المحتوى الرئيسي"
   },
   "library": {
     "selected": "محدد",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "Failed to remove member",
     "collection_updated": "Collection updated successfully",
     "fail_update_collection": "Failed to update collection",
-    "edit_or_share": "Edit & Share"
+    "edit_or_share": "Edit & Share",
+    "club_invite_role": "دور الدعوة",
+    "filter_field": "حقل التصفية",
+    "select_book": "تحديد {{title}}",
+    "sort_books": "ترتيب الكتب"
   },
   "user": {
     "profile": "الملف الشخصي",
@@ -1570,7 +1581,8 @@
     "status_reading": "قيد القراءة",
     "status_read": "تمت القراءة",
     "status_completed": "مكتمل",
-    "status_abandoned": "متروك"
+    "status_abandoned": "متروك",
+    "select_file_variant": "اختر تنسيق ملف الكتاب"
   },
   "settings": {
     "title": "الإعدادات",
@@ -1746,7 +1758,10 @@
     "event_request_created": "Book Request Created",
     "event_request_approved": "Book Request Approved",
     "event_request_fulfilled": "Book Request Fulfilled",
-    "event_request_rejected": "Book Request Declined"
+    "event_request_rejected": "Book Request Declined",
+    "smtp_tab": "البريد / SMTP",
+    "webhooks_tab": "Webhooks",
+    "customization_tab": "التخصيص"
   },
   "email": {
     "invalid": "يرجى إدخال عنوان بريد إلكتروني صالح",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "رقم التعريف الشخصي (PIN) المكون من 6 أرقام غير صحيح",
     "enter_pin_title": "أدخل رقم التعريف الشخصي المكون من 6 أرقام",
     "enter_pin_desc": "أدخل رقم التعريف الشخصي المكون من 6 أرقام للخروج من وضع الأطفال والوصول إلى المحتوى المقيد.",
-    "unlock": "فتح"
+    "unlock": "فتح",
+    "enter_pin": "رمز PIN لوضع الأطفال"
   },
   "audiobook": {
     "chapters": "فصول الكتب الصوتية",
@@ -2058,7 +2074,8 @@
     "play": "تشغيل",
     "calculating_timeline": "جارٍ حساب الخط الزمني...",
     "calculating": "جارٍ الحساب...",
-    "merge_short": "دمج صوتي"
+    "merge_short": "دمج صوتي",
+    "chapter_title": "عنوان الفصل"
   },
   "podcasts": {
     "title": "البودكاست",
@@ -2364,7 +2381,8 @@
     "updated": "Book request status updated",
     "update_failed": "Failed to update request status",
     "deleted": "Book request removed",
-    "delete_failed": "Failed to delete book request"
+    "delete_failed": "Failed to delete book request",
+    "filter_status": "تصفية الطلبات حسب الحالة"
   },
   "read_along": {
     "title": "القراءة المتزامنة والصوت",

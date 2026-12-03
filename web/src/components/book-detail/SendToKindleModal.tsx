@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Cpu, Send, Smartphone, Tablet, X } from "lucide-react";
 import {
@@ -47,6 +47,15 @@ export const SendToKindleModal: React.FC<SendToKindleModalProps> = ({
   const devicesQuery = useDevicesQuery(open);
   const sendEmailMutation = useSendBookToEmailMutation();
   const pushBookMutation = usePushBookMutation();
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -125,19 +134,25 @@ export const SendToKindleModal: React.FC<SendToKindleModalProps> = ({
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <button
+        type="button"
         className="absolute inset-0 bg-black/50"
         aria-label={t("common.close", "Close")}
         onClick={onClose}
       />
-      <section className="relative z-10 w-full max-w-md max-h-[80dvh] sm:max-h-[85vh] flex flex-col rounded-2xl sm:rounded-3xl border border-base-300 bg-base-100 p-0 shadow-2xl overflow-hidden">
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="send-kindle-title"
+        className="relative z-10 w-full max-w-md max-h-[80dvh] sm:max-h-[85vh] flex flex-col rounded-2xl sm:rounded-3xl border border-base-300 bg-base-100 p-0 shadow-2xl overflow-hidden"
+      >
         {/* Fixed Header */}
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-base-200 flex items-center justify-between gap-3 shrink-0 bg-base-100">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="grid h-9 w-9 place-items-center rounded-xl bg-primary/10 text-primary shrink-0">
-              <Send className="h-4 w-4 sm:h-5 sm:w-5" />
+              <Send className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-bold leading-tight truncate">
+              <h2 id="send-kindle-title" className="text-base sm:text-lg font-bold leading-tight truncate">
                 {t("library.send_to_device", "Send to Device")}
               </h2>
               <p className="text-xs text-base-content/60 truncate mt-0.5">{book.title}</p>
@@ -157,14 +172,20 @@ export const SendToKindleModal: React.FC<SendToKindleModalProps> = ({
         <div className="p-4 sm:p-6 overflow-y-auto flex-1 min-h-0 space-y-4">
 
         {/* Tab Selection */}
-        <div className="flex border-b border-base-200 text-xs font-semibold">
+        <div role="tablist" className="flex border-b border-base-200 text-xs font-semibold">
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "saved"}
             className={`pb-2 px-3 border-b-2 transition-colors ${activeTab === "saved" ? "border-primary text-primary" : "border-transparent text-base-content/60 hover:text-base-content"}`}
             onClick={() => setActiveTab("saved")}
           >
             {t("device.saved_devices", "Saved Devices")} ({devices.length})
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "manual"}
             className={`pb-2 px-3 border-b-2 transition-colors ${activeTab === "manual" ? "border-primary text-primary" : "border-transparent text-base-content/60 hover:text-base-content"}`}
             onClick={() => setActiveTab("manual")}
           >
@@ -248,10 +269,14 @@ export const SendToKindleModal: React.FC<SendToKindleModalProps> = ({
               </div>
             )}
             <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-base-content/70 mb-1">
+              <label
+                htmlFor="manual-kindle-email"
+                className="block text-xs font-semibold uppercase tracking-wider text-base-content/70 mb-1"
+              >
                 {t("email.recipient_label", "Recipient Email Address")}
               </label>
               <input
+                id="manual-kindle-email"
                 type="email"
                 placeholder="user@kindle.com"
                 value={email}

@@ -2,7 +2,6 @@ import { ConfirmModal, DiscordMarkdown } from "@/components/common";
 import { useBulkSendUserEmailMutation } from "@/hooks/useAdminQueries";
 import type { User } from "@/types";
 import {
-  AlertCircle,
   Bold,
   ChevronDown,
   Code,

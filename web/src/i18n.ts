@@ -6,6 +6,16 @@ import { withBasePath } from "@/config/basePath";
 
 const savedLanguage = useSettingsStore.getState().language || "en";
 
+function syncDocumentLocale(lng?: string) {
+  if (typeof document === "undefined" || !lng) return;
+  document.documentElement.lang = lng;
+  document.documentElement.dir = lng.toLowerCase().startsWith("ar")
+    ? "rtl"
+    : "ltr";
+}
+
+syncDocumentLocale(savedLanguage);
+
 i18n
   .use(httpBackend)
   .use(initReactI18next)
@@ -21,5 +31,7 @@ i18n
       loadPath: withBasePath(`/locales/{{lng}}.json`),
     },
   });
+
+i18n.on("languageChanged", syncDocumentLocale);
 
 export default i18n;

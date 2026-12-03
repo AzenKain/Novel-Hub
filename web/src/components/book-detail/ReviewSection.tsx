@@ -16,7 +16,6 @@ import {
   Strikethrough as StrikeIcon,
   Code,
   Quote,
-  Eye,
   EyeOff,
   Sparkles,
 } from "lucide-react";
@@ -185,21 +184,21 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
 
   return (
     <div>
-      <h3 className="text-2xl font-bold mb-2 flex items-center gap-2">
-        <MessageSquare className="w-6 h-6 text-primary" />
+      <h2 className="text-2xl font-bold mb-2 flex items-center gap-2">
+        <MessageSquare className="w-6 h-6 text-primary" aria-hidden="true" />
         {t("review.title", "Reviews & Ratings")}
-      </h3>
+      </h2>
 
       {/* Write Review Section */}
       {user ? (
         <div className="mb-8 mt-2">
-          <h4 className="text-sm font-bold mb-3 opacity-80 uppercase tracking-wide">
+          <h3 className="text-sm font-bold mb-3 opacity-80 uppercase tracking-wide">
             {userReview
               ? t("review.edit_yours", "Edit your review")
               : t("review.write_yours", "Write a review")}
-          </h4>
+          </h3>
           <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-            <div className="flex items-center">
+            <div className="flex items-center" role="group" aria-label={t("book.rating", "Rating")}>
               {[1, 2, 3, 4, 5].map((star) => (
                 <button
                   type="button"
@@ -207,9 +206,12 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                   onClick={() => setRating(star)}
                   onMouseEnter={() => setHoverRating(star)}
                   onMouseLeave={() => setHoverRating(0)}
-                  className="p-1 focus:outline-none transition-transform hover:scale-110 -ml-1 first:ml-0"
+                  aria-label={`${star} / 5`}
+                  aria-pressed={rating === star}
+                  className="p-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded transition-transform hover:scale-110 -ml-1 first:ml-0"
                 >
                   <Star
+                    aria-hidden="true"
                     className={`w-6 h-6 ${(hoverRating || rating) >= star ? "fill-warning text-warning" : "text-base-content/20"}`}
                   />
                 </button>
@@ -228,8 +230,9 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                     }
                     className="btn btn-ghost btn-xs h-7 min-h-0 px-2 font-bold hover:bg-base-300 rounded"
                     title={t("review.fmt_bold_title")}
+                    aria-label={t("review.fmt_bold_title", "Bold")}
                   >
-                    <Bold className="w-3.5 h-3.5" />
+                    <Bold className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -238,8 +241,9 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                     }
                     className="btn btn-ghost btn-xs h-7 min-h-0 px-2 italic hover:bg-base-300 rounded"
                     title={t("review.fmt_italic_title")}
+                    aria-label={t("review.fmt_italic_title", "Italic")}
                   >
-                    <Italic className="w-3.5 h-3.5" />
+                    <Italic className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -248,8 +252,9 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                     }
                     className="btn btn-ghost btn-xs h-7 min-h-0 px-2 underline hover:bg-base-300 rounded"
                     title={t("review.fmt_underline_title")}
+                    aria-label={t("review.fmt_underline_title", "Underline")}
                   >
-                    <UnderlineIcon className="w-3.5 h-3.5" />
+                    <UnderlineIcon className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -258,24 +263,27 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                     }
                     className="btn btn-ghost btn-xs h-7 min-h-0 px-2 line-through hover:bg-base-300 rounded"
                     title={t("review.fmt_strikethrough_title")}
+                    aria-label={t("review.fmt_strikethrough_title", "Strikethrough")}
                   >
-                    <StrikeIcon className="w-3.5 h-3.5" />
+                    <StrikeIcon className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => applyFormat("`", "`", "code")}
                     className="btn btn-ghost btn-xs h-7 min-h-0 px-2 font-mono hover:bg-base-300 rounded"
                     title={t("review.fmt_code_title")}
+                    aria-label={t("review.fmt_code_title", "Code")}
                   >
-                    <Code className="w-3.5 h-3.5" />
+                    <Code className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => applyFormat("> ", "", t("review.fmt_quote"))}
                     className="btn btn-ghost btn-xs h-7 min-h-0 px-2 hover:bg-base-300 rounded"
                     title={t("review.fmt_quote_title")}
+                    aria-label={t("review.fmt_quote_title", "Quote")}
                   >
-                    <Quote className="w-3.5 h-3.5" />
+                    <Quote className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <div className="h-4 w-px bg-base-300 mx-1" />
                   <button
@@ -285,9 +293,10 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                     }
                     className="btn btn-xs bg-neutral-800 text-white hover:bg-neutral-700 h-7 min-h-0 px-2 gap-1 rounded font-semibold text-[11px] shadow-xs"
                     title={t("review.fmt_spoiler_title")}
+                    aria-label={t("review.fmt_spoiler_title", "Spoiler")}
                   >
-                    <EyeOff className="w-3 h-3 text-warning" />
-                    <span>Spoiler</span>
+                    <EyeOff className="w-3 h-3 text-warning" aria-hidden="true" />
+                    <span>{t("review.fmt_spoiler", "Spoiler")}</span>
                   </button>
                 </div>
 
@@ -312,7 +321,7 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                         : "btn-ghost opacity-60 hover:opacity-100"
                     }`}
                   >
-                    <Sparkles className="w-3 h-3" />
+                    <Sparkles className="w-3 h-3" aria-hidden="true" />
                     {t("common.preview", "Image preview")}
                   </button>
                 </div>
@@ -323,7 +332,7 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                 <div className="p-4 min-h-32 bg-base-100">
                   {reviewText.trim() ? (
                     <div className="space-y-1">
-                      <div className="text-[10px] font-bold uppercase tracking-wider text-base-content/40 mb-2">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-base-content/55 mb-2">
                         {t("review.preview_hint", "Preview format:")}
                       </div>
                       <DiscordMarkdown
@@ -332,7 +341,7 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                       />
                     </div>
                   ) : (
-                    <div className="py-8 text-center text-sm text-base-content/40 italic">
+                    <div className="py-8 text-center text-sm text-base-content/55 italic">
                       {t("review.empty_preview", "No content to preview yet")}
                     </div>
                   )}
@@ -342,6 +351,10 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                   ref={textareaRef}
                   className="textarea bg-transparent border-0 w-full resize-none h-32 text-sm focus:outline-hidden p-3 font-normal"
                   placeholder={t(
+                    "review.placeholder",
+                    "What did you think about this book?",
+                  )}
+                  aria-label={t(
                     "review.placeholder",
                     "What did you think about this book?",
                   )}
@@ -410,7 +423,7 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
             <div className="flex flex-col gap-4">
               {reviews.map((rv, idx) => (
                 <div
-                  key={idx}
+                  key={(rv as any)?.id || rv?.user_id || idx}
                   className="bg-base-100 p-5 rounded-2xl shadow-sm border border-base-200 hover:border-base-300 transition-colors"
                 >
                   <div className="flex justify-between items-start mb-3">
@@ -424,7 +437,7 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                         <div className="font-bold text-sm">
                           {(rv as any).username || t("common.user", "User")}
                         </div>
-                        <div className="text-xs text-base-content/50">
+                        <div className="text-xs text-base-content/60">
                           {rv?.updated_at
                             ? new Date(rv.updated_at).toLocaleDateString()
                             : ""}
@@ -433,12 +446,14 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                     </div>
                     <div className="flex items-center gap-3">
                       <div className="flex items-center gap-1 bg-base-200/80 px-2 py-0.5 rounded-lg border border-base-300/50">
-                        <Star className="w-3.5 h-3.5 fill-warning text-warning" />
+                        <Star className="w-3.5 h-3.5 fill-warning text-warning" aria-hidden="true" />
                         <span className="font-bold text-xs">{rv?.rating}</span>
                       </div>
                       {hasPermission(user, "book.review.delete") && (
                         <button
+                          type="button"
                           className="btn btn-ghost btn-xs text-error"
+                          aria-label={t("common.delete", "Delete")}
                           onClick={() => {
                             if (rv?.user_id) {
                               setDeleteReviewUserId(rv.user_id);
@@ -446,7 +461,7 @@ export const ReviewSection: React.FC<ReviewSectionProps> = ({
                             }
                           }}
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
                         </button>
                       )}
                     </div>

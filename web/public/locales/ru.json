@@ -772,7 +772,14 @@
     "remove": "Удалить",
     "auto": "Авто",
     "status": "Статус",
-    "actions": "Действия"
+    "actions": "Действия",
+    "main_navigation": "Основная навигация",
+    "scroll_left": "Прокрутить влево",
+    "scroll_right": "Прокрутить вправо",
+    "select": "Выбрать",
+    "show_all": "Показать все ({{count}})",
+    "show_less": "Свернуть",
+    "skip_to_content": "Перейти к основному содержимому"
   },
   "library": {
     "selected": "выбрано",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "Failed to remove member",
     "collection_updated": "Collection updated successfully",
     "fail_update_collection": "Failed to update collection",
-    "edit_or_share": "Edit & Share"
+    "edit_or_share": "Edit & Share",
+    "club_invite_role": "Роль приглашения",
+    "filter_field": "Поле фильтра",
+    "select_book": "Выбрать {{title}}",
+    "sort_books": "Сортировать книги"
   },
   "user": {
     "profile": "Профиль",
@@ -1570,7 +1581,8 @@
     "status_reading": "Читаю",
     "status_read": "Прочитано",
     "status_completed": "Завершено",
-    "status_abandoned": "Заброшено"
+    "status_abandoned": "Заброшено",
+    "select_file_variant": "Выберите формат файла книги"
   },
   "settings": {
     "title": "Настройки",
@@ -1746,7 +1758,10 @@
     "event_request_created": "Book Request Created",
     "event_request_approved": "Book Request Approved",
     "event_request_fulfilled": "Book Request Fulfilled",
-    "event_request_rejected": "Book Request Declined"
+    "event_request_rejected": "Book Request Declined",
+    "smtp_tab": "Почта / SMTP",
+    "webhooks_tab": "Вебхуки",
+    "customization_tab": "Настройка"
   },
   "email": {
     "invalid": "Введите действительный адрес электронной почты",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "Неправильный 6-значный PIN-код.",
     "enter_pin_title": "Введите 6-значный PIN-код",
     "enter_pin_desc": "Введите свой 6-значный PIN-код, чтобы выйти из детского режима и получить доступ к ограниченному контенту.",
-    "unlock": "Разблокировать"
+    "unlock": "Разблокировать",
+    "enter_pin": "PIN-код детского режима"
   },
   "audiobook": {
     "chapters": "Главы аудиокниги",
@@ -2058,7 +2074,8 @@
     "play": "Воспроизвести",
     "calculating_timeline": "Вычисление шкалы времени...",
     "calculating": "Вычисление...",
-    "merge_short": "Объединить аудио"
+    "merge_short": "Объединить аудио",
+    "chapter_title": "Название главы"
   },
   "podcasts": {
     "title": "Подкасты",
@@ -2364,7 +2381,8 @@
     "updated": "Book request status updated",
     "update_failed": "Failed to update request status",
     "deleted": "Book request removed",
-    "delete_failed": "Failed to delete book request"
+    "delete_failed": "Failed to delete book request",
+    "filter_status": "Фильтр запросов по статусу"
   },
   "read_along": {
     "title": "Совместное чтение и аудио",

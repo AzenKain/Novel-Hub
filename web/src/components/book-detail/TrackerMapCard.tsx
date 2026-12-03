@@ -1,4 +1,4 @@
-import { Link2, RefreshCw, Search, Check } from "lucide-react";
+import { Link2, RefreshCw, Search } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -6,13 +6,13 @@ import { toast } from "react-toastify";
 
 import {
   useMapBookTrackerMutation,
+  usePublicSettings,
   useSearchTrackerMutation,
   useSyncTrackerProgressMutation,
   useTrackerConnectionsQuery,
   useTrackerReadingProgressQuery,
 } from "@/hooks";
 import { useAuthStore } from "@/stores";
-import { usePublicSettings } from "@/hooks";
 import { hasPermission } from "@/utils/permission";
 import type { AniListSearchItem } from "@/types";
 
@@ -27,9 +27,6 @@ export const TrackerMapCard: React.FC<TrackerMapCardProps> = ({
 }) => {
   const { t } = useTranslation();
   const user = useAuthStore((state) => state.user);
-  const setProfileModalOpen = useAuthStore(
-    (state) => state.setProfileModalOpen,
-  );
   const publicSettings = usePublicSettings();
   const [seriesId, setSeriesId] = useState("");
   const [progress, setProgress] = useState("");
@@ -139,15 +136,15 @@ export const TrackerMapCard: React.FC<TrackerMapCardProps> = ({
 
   return (
     <div className="space-y-3">
-      <h3 className="text-xl font-bold flex items-center gap-2">
-        <Link2 className="h-5 w-5" />
+      <h2 className="text-xl font-bold flex items-center gap-2">
+        <Link2 className="h-5 w-5" aria-hidden="true" />
         {t("trackers.map_title", "AniList Tracking")}
         {anilistConnected && (
           <span className="badge badge-success badge-sm">
             {t("common.connected", "Connected")}
           </span>
         )}
-      </h3>
+      </h2>
 
       {connectionsLoading ? (
         <div className="flex items-center gap-2 text-sm text-base-content/60">

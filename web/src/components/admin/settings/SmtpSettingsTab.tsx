@@ -262,6 +262,7 @@ export const SmtpSettingsTab: React.FC<Props> = ({ settings }) => {
             </label>
             <select
               className="select select-bordered w-full"
+              aria-label={t("settings.smtp_tls_mode", "Encryption")}
               value={form.tls_mode}
               onChange={(e) => changeTlsMode(e.target.value as SmtpTlsMode)}
             >

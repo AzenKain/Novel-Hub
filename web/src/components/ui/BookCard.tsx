@@ -1,9 +1,9 @@
-import type { Book, BookCardProps } from "@/types";
-import React from "react";
-import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
-import { parseMetadata } from "@/lib/bookDetail";
 import { getMediaUrl } from "@/config/api";
+import { parseMetadata } from "@/lib/bookDetail";
+import type { BookCardProps } from "@/types";
+import React, { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 
 const GRADIENTS = [
   "from-[#e85d83] via-[#4657b8] to-[#182033]",
@@ -15,102 +15,130 @@ const GRADIENTS = [
 ];
 
 export const BookCard: React.FC<BookCardProps> = React.memo(
-  ({ book, onClick, compact, selected, selectionIndex, onSelectToggle }) => {
+  ({
+    book,
+    onClick,
+    compact,
+    priority = false,
+    selected,
+    selectionIndex,
+    onSelectToggle,
+  }) => {
     const { t } = useTranslation();
-    const navigate = useNavigate();
-    const [imageLoaded, setImageLoaded] = React.useState(false);
+    const [imageLoaded, setImageLoaded] = useState(priority);
+    const [imageFailed, setImageFailed] = useState(false);
+
+    useEffect(() => {
+      setImageLoaded(priority);
+      setImageFailed(false);
+    }, [book.cover_url, priority]);
+
     const charCode = book.id ? book.id.charCodeAt(0) : 0;
     const gradientClass = GRADIENTS[charCode % 6];
     const format = (book.files?.[0]?.format || "BOOK").toUpperCase();
 
-    const meta = book.metadata_json ? parseMetadata(book.metadata_json) : {};
+    const meta = useMemo(
+      () => (book.metadata_json ? parseMetadata(book.metadata_json) : {}),
+      [book.metadata_json],
+    );
     const series = meta.series;
-    const author_name =
+    const authorName =
       book.author_name ||
       book.author_id ||
       t("library.unknown_author", "Unknown");
 
+    const showCover = Boolean(book.cover_url && !imageFailed);
+
     return (
       <article
-        className={`group card card-compact bg-base-100 shadow-xs cursor-pointer rounded-xl overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-1 hover:shadow-lg hover:shadow-primary/5 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 h-full flex flex-col justify-between ${
+        className={`group relative card card-compact bg-base-100 shadow-xs cursor-pointer rounded-xl overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-1 hover:shadow-lg hover:shadow-primary/5 active:scale-[0.985] focus-within:ring-2 focus-within:ring-primary/40 h-full flex flex-col justify-between ${
           selected
             ? "border-primary ring-2 ring-primary/20 bg-primary/5"
             : "border border-base-200/80 hover:border-primary/30"
         }`}
-        onClick={() => onClick(book)}
-        tabIndex={0}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            onClick(book);
-          }
-        }}
       >
-        <figure
-          className={`relative ${compact ? "aspect-3/4" : "aspect-[3/4.12]"} w-full text-white flex flex-col justify-between ${compact ? "p-2.5" : "p-4"} bg-linear-to-br ${gradientClass} shrink-0 overflow-hidden`}
-        >
-          {onSelectToggle && (
-            <div
-              className="absolute top-2 left-2 z-20"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSelectToggle(book);
-              }}
+        {onSelectToggle && (
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={Boolean(selected)}
+            aria-label={t("library.select_book", "Select {{title}}", {
+              title: book.title,
+            })}
+            className="absolute top-2 left-2 z-20 cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectToggle(book);
+            }}
+          >
+            <span
+              className={`h-6 min-w-6 rounded-full flex items-center justify-center border-2 shadow-md transition-all select-none ${
+                selected
+                  ? `bg-primary border-primary text-primary-content scale-100 ${
+                      selectionIndex && selectionIndex >= 100
+                        ? "px-1.5"
+                        : "px-0.5"
+                    }`
+                  : "bg-base-100/80 backdrop-blur-xs border-base-content/25 text-transparent hover:border-base-content/50 hover:scale-105 w-6"
+              }`}
             >
-              <div
-                className={`h-6 min-w-6 rounded-full flex items-center justify-center border-2 shadow-md transition-all select-none ${
-                  selected
-                    ? `bg-primary border-primary text-primary-content scale-100 ${
-                        selectionIndex && selectionIndex >= 100
-                          ? "px-1.5"
-                          : "px-0.5"
-                      }`
-                    : "bg-base-100/80 backdrop-blur-xs border-base-content/20 text-transparent hover:border-base-content/40 hover:scale-105 w-6"
-                }`}
-              >
-                {selected &&
-                typeof selectionIndex === "number" &&
-                selectionIndex > 0 ? (
-                  <span
-                    className={`font-black leading-none tabular-nums text-center flex items-center justify-center tracking-tight ${
-                      selectionIndex >= 100
-                        ? "text-[10px]"
-                        : selectionIndex >= 10
-                          ? "text-[11px]"
-                          : "text-xs"
-                    }`}
-                  >
-                    {selectionIndex}
-                  </span>
-                ) : (
-                  <svg
-                    className="w-3.5 h-3.5 stroke-[3.5]"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M4.5 12.75l6 6 9-13.5"
-                    />
-                  </svg>
-                )}
-              </div>
-            </div>
-          )}
-          {book.cover_url ? (
+              {selected &&
+              typeof selectionIndex === "number" &&
+              selectionIndex > 0 ? (
+                <span
+                  className={`font-black leading-none tabular-nums text-center flex items-center justify-center tracking-tight ${
+                    selectionIndex >= 100
+                      ? "text-[10px]"
+                      : selectionIndex >= 10
+                        ? "text-[11px]"
+                        : "text-xs"
+                  }`}
+                >
+                  {selectionIndex}
+                </span>
+              ) : (
+                <svg
+                  className="w-3.5 h-3.5 stroke-[3.5]"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M4.5 12.75l6 6 9-13.5"
+                  />
+                </svg>
+              )}
+            </span>
+          </button>
+        )}
+        <figure
+          onClick={() => onClick(book)}
+          className={`relative cursor-pointer ${compact ? "aspect-3/4" : "aspect-[3/4.12]"} w-full text-white flex flex-col justify-between ${compact ? "p-2.5" : "p-4"} bg-linear-to-br ${gradientClass} shrink-0 overflow-hidden`}
+        >
+          {showCover ? (
             <>
               <img
-                src={getMediaUrl(book.cover_url, book.id, book.updated_at)}
-                alt={book.title}
-                loading="lazy"
+                src={getMediaUrl(book.cover_url!, book.id, book.updated_at)}
+                alt=""
+                width={200}
+                height={275}
+                loading={priority ? "eager" : "lazy"}
+                fetchPriority={priority ? "high" : undefined}
                 decoding="async"
                 draggable={false}
                 onLoad={() => setImageLoaded(true)}
-                className={`absolute inset-0 w-full h-full object-cover transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none group-hover:scale-[1.04] group-hover:brightness-105 select-none pointer-events-none ${imageLoaded ? "opacity-100" : "opacity-0"}`}
+                onError={() => setImageFailed(true)}
+                className={`absolute inset-0 w-full h-full object-cover transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none group-hover:scale-[1.04] group-hover:brightness-105 select-none pointer-events-none ${
+                  imageLoaded ? "opacity-100" : "opacity-0"
+                }`}
               />
-              <span className="absolute inset-0 bg-primary/0 transition-colors duration-200 ease-out group-hover:bg-primary/5" />
+              <span
+                className="absolute inset-0 bg-primary/0 transition-colors duration-200 ease-out group-hover:bg-primary/5 pointer-events-none"
+                aria-hidden="true"
+              />
             </>
           ) : (
             <>
@@ -135,39 +163,37 @@ export const BookCard: React.FC<BookCardProps> = React.memo(
           )}
         </figure>
         <div
-          className={`card-body ${compact ? "p-1.5 gap-0.5" : "p-2 gap-1"} flex-1 flex flex-col justify-start`}
+          className={`static ${compact ? "p-1.5 gap-0.5 min-h-14" : "p-2 gap-1 min-h-19"} flex-1 flex flex-col justify-start`}
         >
-          <strong
-            className={`${compact ? "text-xs" : "text-base"} line-clamp-2 leading-tight transition-colors duration-150 group-hover:text-primary`}
-            title={book.title}
+          <button
+            type="button"
+            onClick={() => onClick(book)}
+            className="text-left cursor-pointer focus-visible:outline-none after:content-[''] after:absolute after:inset-0 after:z-10"
           >
-            {book.title}
-          </strong>
-          <p
-            className={`${compact ? "text-[11px]" : "text-sm"} text-base-content/70 truncate hover:text-primary hover:underline cursor-pointer`}
-            title={author_name}
-            onClick={(e) => {
-              e.stopPropagation();
-              navigate(
-                `/?nav=authors&facet=author&name=${encodeURIComponent(author_name)}`,
-              );
-            }}
+            <strong
+              className={`${compact ? "text-xs" : "text-base"} line-clamp-2 leading-tight transition-colors duration-150 group-hover:text-primary block`}
+              title={book.title}
+            >
+              {book.title}
+            </strong>
+          </button>
+          <Link
+            to={`/?nav=authors&facet=author&name=${encodeURIComponent(authorName)}`}
+            className={`relative z-20 cursor-pointer ${compact ? "text-[11px]" : "text-sm"} text-base-content/75 truncate hover:text-primary hover:underline w-fit max-w-full focus-visible:outline-none focus-visible:underline`}
+            title={authorName}
+            onClick={(e) => e.stopPropagation()}
           >
-            {author_name}
-          </p>
+            {authorName}
+          </Link>
           {series && (
-            <p
-              className={`${compact ? "text-[11px]" : "text-sm"} text-secondary/80 font-medium truncate hover:text-secondary hover:underline cursor-pointer`}
+            <Link
+              to={`/?nav=series&facet=series&name=${encodeURIComponent(series)}`}
+              className={`relative z-20 cursor-pointer ${compact ? "text-[11px]" : "text-sm"} text-secondary font-medium truncate hover:underline w-fit max-w-full focus-visible:outline-none focus-visible:underline`}
               title={series}
-              onClick={(e) => {
-                e.stopPropagation();
-                navigate(
-                  `/?nav=series&facet=series&name=${encodeURIComponent(series)}`,
-                );
-              }}
+              onClick={(e) => e.stopPropagation()}
             >
               {series}
-            </p>
+            </Link>
           )}
         </div>
       </article>

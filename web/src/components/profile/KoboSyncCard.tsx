@@ -121,9 +121,9 @@ export const KoboSyncCard: React.FC = () => {
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 mb-1">
-            <h3 className="text-base font-bold leading-tight text-base-content">
+            <h2 className="text-base font-bold leading-tight text-base-content">
               {t("kobo.title", "Kobo E-Reader Wi-Fi Sync")}
-            </h3>
+            </h2>
             {endpointUrl ? (
               <span className="badge badge-success badge-sm shrink-0 font-medium whitespace-nowrap">
                 {t("kobo.paired", "Paired")}
@@ -167,11 +167,12 @@ export const KoboSyncCard: React.FC = () => {
 
       <div className="space-y-3">
         <div>
-          <label className="block text-xs font-bold uppercase tracking-wider text-base-content/70 mb-1">
+          <label htmlFor="kobo-endpoint-url" className="block text-xs font-bold uppercase tracking-wider text-base-content/70 mb-1">
             {t("kobo.endpoint_label", "Kobo API Endpoint URL")}
           </label>
           <div className="flex items-center gap-2">
             <input
+              id="kobo-endpoint-url"
               type="text"
               readOnly
               value={
@@ -186,11 +187,12 @@ export const KoboSyncCard: React.FC = () => {
               disabled={!endpointUrl}
               className="btn btn-outline btn-square"
               title={t("common.copy", "Copy Configuration")}
+              aria-label={t("common.copy", "Copy Configuration")}
             >
               {copied ? (
-                <Check className="h-4 w-4 text-success" />
+                <Check className="h-4 w-4 text-success" aria-hidden="true" />
               ) : (
-                <Copy className="h-4 w-4" />
+                <Copy className="h-4 w-4" aria-hidden="true" />
               )}
             </button>
             <button
@@ -199,8 +201,10 @@ export const KoboSyncCard: React.FC = () => {
               disabled={!endpointUrl}
               className="btn btn-outline btn-square"
               title={t("kobo.show_qr", "Show QR Code")}
+              aria-label={t("kobo.show_qr", "Show QR Code")}
+              aria-expanded={showQr}
             >
-              <QrCode className="h-4 w-4" />
+              <QrCode className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
           {/* The URL is the credential — there is no second factor, so say so plainly. */}

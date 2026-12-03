@@ -170,9 +170,7 @@ describe("PdfReader", () => {
         ResizeObserver: typeof ResizeObserver;
       }
     ).ResizeObserver = class {
-      private cb: ResizeObserverCallback;
       constructor(cb: ResizeObserverCallback) {
-        this.cb = cb;
         roCallbacks.push(cb);
       }
       observe(el: Element) {

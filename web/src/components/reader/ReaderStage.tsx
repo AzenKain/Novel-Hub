@@ -2,11 +2,16 @@ import React from "react";
 
 import { READER_CONTENT_MEASURE, READER_PAGE_GAP } from "@/constants";
 import type { ReaderStageProps } from "@/types";
-import { ComicReader } from "./ComicReader";
 import { ReaderContent } from "./ReaderContent";
 import { ReaderDocumentStage } from "./ReaderDocumentStage";
 import { ReaderNextBookCard } from "./ReaderNextBookCard";
 import { ReaderPageControls } from "./ReaderPageControls";
+
+const ComicReader = React.lazy(() =>
+  import("./ComicReader").then((m) => ({
+    default: m.ComicReader,
+  })),
+);
 
 /**
  * Main reader viewport wrapper that computes layout CSS variables, routes between
@@ -97,7 +102,8 @@ export const ReaderStage: React.FC<ReaderStageProps> = ({
         : `${maxWidth}px`;
 
   return (
-    <div
+    <main
+      id="main-content"
       ref={contentRef}
       className={`flex-1 min-h-0 ${viewportOverflowClass} relative`}
       onClick={() => {
@@ -145,25 +151,33 @@ export const ReaderStage: React.FC<ReaderStageProps> = ({
             {...documentStageProps}
           />
         ) : htmlContent && isComicFormat ? (
-          <ComicReader
-            htmlContent={htmlContent}
-            onContentClick={onContentClick}
-            onImageClick={(target) => {
-              onImageTargetClick({
-                ...target,
-                chapter_id: currentChapter?.id,
-                chapter_title: currentChapter?.title,
-              });
-            }}
-            onPrevChapter={canGoPrev ? () => onPrevChapter(true) : undefined}
-            onNextChapter={canGoNext ? onNextChapter : undefined}
-            canGoPrevChapter={canGoPrev}
-            canGoNextChapter={canGoNext}
-            initialLanding={pendingLandingRef.current}
-            currentPage={comicPage}
-            onPageChange={onComicPageChange}
-            onTotalPagesChange={onComicTotalPagesChange}
-          />
+          <React.Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center opacity-70">
+                <span className="loading loading-spinner loading-md text-primary" />
+              </div>
+            }
+          >
+            <ComicReader
+              htmlContent={htmlContent}
+              onContentClick={onContentClick}
+              onImageClick={(target) => {
+                onImageTargetClick({
+                  ...target,
+                  chapter_id: currentChapter?.id,
+                  chapter_title: currentChapter?.title,
+                });
+              }}
+              onPrevChapter={canGoPrev ? () => onPrevChapter(true) : undefined}
+              onNextChapter={canGoNext ? onNextChapter : undefined}
+              canGoPrevChapter={canGoPrev}
+              canGoNextChapter={canGoNext}
+              initialLanding={pendingLandingRef.current}
+              currentPage={comicPage}
+              onPageChange={onComicPageChange}
+              onTotalPagesChange={onComicTotalPagesChange}
+            />
+          </React.Suspense>
         ) : htmlContent ? (
           <ReaderContent
             htmlContent={htmlContent}
@@ -243,6 +257,6 @@ export const ReaderStage: React.FC<ReaderStageProps> = ({
           }
         />
       )}
-    </div>
+    </main>
   );
 };

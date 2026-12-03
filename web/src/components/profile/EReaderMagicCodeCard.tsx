@@ -7,7 +7,6 @@ import { toast } from "react-toastify";
 export const EReaderMagicCodeCard: React.FC = () => {
   const { t } = useTranslation();
   const [code, setCode] = useState("");
-  const [loading, setLoading] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 

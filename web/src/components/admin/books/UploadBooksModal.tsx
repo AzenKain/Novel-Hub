@@ -71,6 +71,7 @@ export const UploadBooksModal: React.FC<UploadBooksModalProps> = ({
             </label>
             <select
               className="select select-bordered focus:select-primary w-full"
+              aria-label={t("admin.target_library", "Target library")}
               value={uploadLibraryId}
               disabled={uploading}
               onChange={(event) => onLibraryChange(event.target.value)}

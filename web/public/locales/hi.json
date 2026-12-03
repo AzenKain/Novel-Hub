@@ -772,7 +772,14 @@
     "remove": "हटाएं",
     "auto": "स्वतः",
     "status": "स्थिति",
-    "actions": "कार्रवाई"
+    "actions": "कार्रवाई",
+    "main_navigation": "मुख्य नेविगेशन",
+    "scroll_left": "बाएँ स्क्रॉल करें",
+    "scroll_right": "दाएँ स्क्रॉल करें",
+    "select": "चुनें",
+    "show_all": "सभी दिखाएँ ({{count}})",
+    "show_less": "कम दिखाएँ",
+    "skip_to_content": "मुख्य सामग्री पर जाएं"
   },
   "library": {
     "selected": "चुने गए",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "Failed to remove member",
     "collection_updated": "Collection updated successfully",
     "fail_update_collection": "Failed to update collection",
-    "edit_or_share": "Edit & Share"
+    "edit_or_share": "Edit & Share",
+    "club_invite_role": "आमंत्रण भूमिका",
+    "filter_field": "फ़िल्टर फ़ील्ड",
+    "select_book": "{{title}} चुनें",
+    "sort_books": "पुस्तकें क्रमबद्ध करें"
   },
   "user": {
     "profile": "प्रोफ़ाइल",
@@ -1570,7 +1581,8 @@
     "status_reading": "पढ़ रहे हैं",
     "status_read": "पढ़ी गई",
     "status_completed": "पूर्ण",
-    "status_abandoned": "छोड़ दिया"
+    "status_abandoned": "छोड़ दिया",
+    "select_file_variant": "पुस्तक फ़ाइल प्रारूप चुनें"
   },
   "settings": {
     "title": "सेटिंग्स",
@@ -1746,7 +1758,10 @@
     "event_request_created": "Book Request Created",
     "event_request_approved": "Book Request Approved",
     "event_request_fulfilled": "Book Request Fulfilled",
-    "event_request_rejected": "Book Request Declined"
+    "event_request_rejected": "Book Request Declined",
+    "smtp_tab": "ईमेल / SMTP",
+    "webhooks_tab": "वेबहुक्स",
+    "customization_tab": "अनुकूलन"
   },
   "email": {
     "invalid": "कृपया एक मान्य ईमेल पता डालें",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "गलत 6-अंकीय पिन",
     "enter_pin_title": "6-अंकीय पिन दर्ज करें",
     "enter_pin_desc": "किड्स मोड से बाहर निकलने और प्रतिबंधित सामग्री तक पहुंचने के लिए अपना 6 अंकों का पिन दर्ज करें।",
-    "unlock": "अनलॉक"
+    "unlock": "अनलॉक",
+    "enter_pin": "किड्स मोड पिन"
   },
   "audiobook": {
     "chapters": "ऑडियोबुक अध्याय",
@@ -2058,7 +2074,8 @@
     "play": "चलाएँ",
     "calculating_timeline": "टाइमलाइन की गणना की जा रही है...",
     "calculating": "गणना की जा रही है...",
-    "merge_short": "ऑडियो मर्ज करें"
+    "merge_short": "ऑडियो मर्ज करें",
+    "chapter_title": "अध्याय का शीर्षक"
   },
   "podcasts": {
     "title": "पॉडकास्ट",
@@ -2364,7 +2381,8 @@
     "updated": "Book request status updated",
     "update_failed": "Failed to update request status",
     "deleted": "Book request removed",
-    "delete_failed": "Failed to delete book request"
+    "delete_failed": "Failed to delete book request",
+    "filter_status": "स्थिति के अनुसार अनुरोध फ़िल्टर करें"
   },
   "read_along": {
     "title": "रीड-अलॉन्ग और ऑडियो",

@@ -857,6 +857,7 @@ export const BulkEditMetadataModal: React.FC<BulkEditMetadataModalProps> = ({
                           </div>
                           <select
                             value={item.age_rating}
+                            aria-label={t("book.age_rating", "Age Rating")}
                             onChange={(e) =>
                               updateItem(index, { age_rating: e.target.value })
                             }

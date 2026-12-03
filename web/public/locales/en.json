@@ -772,7 +772,14 @@
     "remove": "Remove",
     "auto": "Auto",
     "status": "Status",
-    "actions": "Actions"
+    "actions": "Actions",
+    "main_navigation": "Main navigation",
+    "scroll_left": "Scroll left",
+    "scroll_right": "Scroll right",
+    "select": "Select",
+    "show_all": "Show all ({{count}})",
+    "show_less": "Show less",
+    "skip_to_content": "Skip to main content"
   },
   "library": {
     "selected": "selected",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "Failed to remove member",
     "collection_updated": "Collection updated successfully",
     "fail_update_collection": "Failed to update collection",
-    "edit_or_share": "Edit & Share"
+    "edit_or_share": "Edit & Share",
+    "club_invite_role": "Invite role",
+    "filter_field": "Filter field",
+    "select_book": "Select {{title}}",
+    "sort_books": "Sort books"
   },
   "user": {
     "profile": "Profile",
@@ -1570,7 +1581,8 @@
     "status_reading": "Reading",
     "status_read": "Read",
     "status_completed": "Completed",
-    "status_abandoned": "Abandoned"
+    "status_abandoned": "Abandoned",
+    "select_file_variant": "Select book file format"
   },
   "settings": {
     "title": "Settings",
@@ -1746,7 +1758,10 @@
     "event_request_created": "Book Request Created",
     "event_request_approved": "Book Request Approved",
     "event_request_fulfilled": "Book Request Fulfilled",
-    "event_request_rejected": "Book Request Declined"
+    "event_request_rejected": "Book Request Declined",
+    "smtp_tab": "Email / SMTP",
+    "webhooks_tab": "Webhooks",
+    "customization_tab": "Customization"
   },
   "email": {
     "invalid": "Please enter a valid email address",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "Incorrect 6-digit PIN",
     "enter_pin_title": "Enter 6-Digit PIN",
     "enter_pin_desc": "Enter your 6-digit PIN to exit Kids Mode and access restricted content.",
-    "unlock": "Unlock"
+    "unlock": "Unlock",
+    "enter_pin": "Kids Mode PIN"
   },
   "audiobook": {
     "chapters": "Audiobook chapters",
@@ -2058,7 +2074,8 @@
     "play": "Play",
     "calculating_timeline": "Calculating audio timeline...",
     "calculating": "Calculating...",
-    "merge_short": "Merge audio"
+    "merge_short": "Merge audio",
+    "chapter_title": "Chapter title"
   },
   "podcasts": {
     "title": "Podcasts",
@@ -2357,7 +2374,8 @@
     "updated": "Book request status updated",
     "update_failed": "Failed to update request status",
     "deleted": "Book request removed",
-    "delete_failed": "Failed to delete book request"
+    "delete_failed": "Failed to delete book request",
+    "filter_status": "Filter requests by status"
   },
   "read_along": {
     "title": "Read-Along & Audio Pairing",

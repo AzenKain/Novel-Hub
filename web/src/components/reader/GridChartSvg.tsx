@@ -470,7 +470,7 @@ export const GridChartSvg: React.FC<GridChartSvgProps> = ({
 
       {chart.kind === "scatter" ? (
         (() => {
-          const allX = chart.series.flatMap((s, si) =>
+          const allX = chart.series.flatMap((s) =>
             s.x_values && s.x_values.length === s.values.length
               ? s.x_values
               : s.values.map((_, i) => i),

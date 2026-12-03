@@ -41,8 +41,6 @@ export const ReaderContent: React.FC<ReaderContentProps> = React.memo(
       const el = columnsRef.current;
       if (!el) return;
 
-      const isPaged =
-        effectiveReadingMode === "single" || effectiveReadingMode === "double";
       const images = el.querySelectorAll("img");
       images.forEach((img) => {
         const src = img.getAttribute("src");

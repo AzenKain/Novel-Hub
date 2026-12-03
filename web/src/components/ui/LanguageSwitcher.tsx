@@ -39,19 +39,20 @@ export function LanguageSwitcher({
 
   return (
     <div className={`dropdown ${className}`}>
-      <div
+      <button
+        type="button"
         tabIndex={0}
-        role="button"
+        aria-haspopup="menu"
         className={
           buttonClassName ||
-          "btn btn-ghost btn-sm sm:btn-md px-2 gap-1 text-base-content/70 hover:text-primary rounded-full"
+          "btn btn-ghost btn-sm sm:btn-md px-2 gap-1 text-base-content/75 hover:text-primary rounded-full"
         }
         title={t("common.language", "Language")}
         aria-label={t("common.language", "Language")}
       >
-        <Globe className="w-4 h-4" />
+        <Globe className="w-4 h-4" aria-hidden="true" />
         <span className="text-xs font-medium uppercase">{language}</span>
-      </div>
+      </button>
       <ul
         tabIndex={0}
         className="dropdown-content z-50 menu p-2 shadow-xl bg-base-100 rounded-box w-44 max-h-80 overflow-y-auto border border-base-200 flex-nowrap"

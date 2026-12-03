@@ -10,7 +10,6 @@ import {
   SlidersHorizontal,
   Bot,
   MessageSquare,
-  Edit2,
   RotateCcw,
 } from "lucide-react";
 import { Webhook, CreateWebhookInput } from "@/types/admin";
@@ -318,7 +317,7 @@ export const WebhookModal: React.FC<WebhookModalProps> = ({
   const formattedTitle = titleTemplate.replace("{title}", sampleData.rawTitle);
 
   return (
-    <div className="modal modal-open">
+    <div className="modal modal-open" role="dialog" aria-modal="true" aria-label={editingWebhook ? t("admin.edit_webhook", "Edit Webhook") : t("admin.create_webhook", "New Webhook")}>
       <div className="modal-box max-w-6xl w-11/12 p-0 rounded-3xl bg-base-100 shadow-2xl border border-base-300 overflow-hidden flex flex-col max-h-[80dvh] sm:max-h-[90vh]">
         <div className="flex items-center justify-between px-6 py-4 bg-base-200/60 border-b border-base-300">
           <div className="flex items-center gap-3">
@@ -452,6 +451,7 @@ export const WebhookModal: React.FC<WebhookModalProps> = ({
                     {t("settings.payload_format", "Payload Format Platform")}
                   </label>
                   <select
+                    aria-label={t("settings.payload_format", "Payload Format Platform")}
                     value={form.template_type}
                     onChange={(e) =>
                       setForm({ ...form, template_type: e.target.value as any })
@@ -671,6 +671,7 @@ export const WebhookModal: React.FC<WebhookModalProps> = ({
                             checked={f.enabled}
                             onChange={() => toggleFieldEnabled(f.id)}
                             className="checkbox checkbox-primary checkbox-xs shrink-0"
+                            aria-label={f.defaultLabel}
                           />
                           <input
                             type="text"
@@ -680,6 +681,7 @@ export const WebhookModal: React.FC<WebhookModalProps> = ({
                             }
                             className="input input-bordered input-xs font-semibold text-xs text-base-content w-full focus:ring-1 focus:ring-primary"
                             placeholder={f.defaultLabel}
+                            aria-label={f.defaultLabel}
                           />
                           {f.customLabel !== f.defaultLabel && (
                             <button
@@ -687,6 +689,7 @@ export const WebhookModal: React.FC<WebhookModalProps> = ({
                               onClick={() => resetFieldLabel(f.id)}
                               className="btn btn-ghost btn-xs btn-square text-base-content/50 hover:text-base-content"
                               title={t("settings.webhook_reset_label")}
+                              aria-label={t("settings.webhook_reset_label", "Reset label")}
                             >
                               <RotateCcw className="w-3 h-3" />
                             </button>
@@ -699,6 +702,7 @@ export const WebhookModal: React.FC<WebhookModalProps> = ({
                             disabled={idx === 0}
                             onClick={() => moveField(idx, "up")}
                             className="btn btn-ghost btn-xs btn-square hover:bg-base-200 disabled:opacity-20"
+                            aria-label={t("common.move_up", "Move up")}
                           >
                             <ChevronUp className="w-3.5 h-3.5" />
                           </button>
@@ -707,6 +711,7 @@ export const WebhookModal: React.FC<WebhookModalProps> = ({
                             disabled={idx === fields.length - 1}
                             onClick={() => moveField(idx, "down")}
                             className="btn btn-ghost btn-xs btn-square hover:bg-base-200 disabled:opacity-20"
+                            aria-label={t("common.move_down", "Move down")}
                           >
                             <ChevronDown className="w-3.5 h-3.5" />
                           </button>

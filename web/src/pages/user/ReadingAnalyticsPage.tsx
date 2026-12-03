@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import {
@@ -12,13 +12,19 @@ import {
 import { TopNav } from "@/components/common/TopNav";
 import { ReadingHeatmap } from "@/components/profile/ReadingHeatmap";
 import { ReadingGoalCard } from "@/components/profile/ReadingGoalCard";
-import { ReadingCardModal } from "@/components/profile/ReadingCardModal";
 import {
   useReadingHeatmapQuery,
   useReadingStatsSummaryQuery,
   useLibraryBreakdownQuery,
 } from "@/hooks/useReadingStats";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import type { NameCount } from "@/types";
+
+const ReadingCardModal = React.lazy(() =>
+  import("@/components/profile/ReadingCardModal").then((m) => ({
+    default: m.ReadingCardModal,
+  })),
+);
 
 function TopList({ items, label }: { items?: NameCount[]; label: string }) {
   const { t } = useTranslation();
@@ -61,14 +67,14 @@ function TopList({ items, label }: { items?: NameCount[]; label: string }) {
 
 export const ReadingAnalyticsPage: React.FC = () => {
   const { t } = useTranslation();
+  useDocumentTitle(t("analytics.title", "Reading Analytics & Stats"));
   const { data: heatmapData } = useReadingHeatmapQuery();
   const { data: summary } = useReadingStatsSummaryQuery();
   const { data: breakdown } = useLibraryBreakdownQuery();
   const [isCardModalOpen, setIsCardModalOpen] = useState(false);
 
-  const { totalWords, activeDays, todayWords, weekBars } = useMemo(() => {
+  const { totalWords, todayWords, weekBars } = useMemo(() => {
     let words = 0;
-    let days = 0;
     let today = 0;
     const bars: { label: string; words: number }[] = [];
     if (
@@ -76,7 +82,6 @@ export const ReadingAnalyticsPage: React.FC = () => {
       typeof heatmapData === "object" &&
       !Array.isArray(heatmapData)
     ) {
-      const todayKey = new Date().toLocaleDateString("sv-SE");
       for (let i = 6; i >= 0; i--) {
         const date = new Date();
         date.setDate(date.getDate() - i);
@@ -85,28 +90,37 @@ export const ReadingAnalyticsPage: React.FC = () => {
         bars.push({ label: key.slice(5), words: wordsOnDay });
         if (i === 0) today = wordsOnDay;
       }
-      Object.entries(heatmapData).forEach(([date, item]: [string, any]) => {
+      Object.values(heatmapData).forEach((item: any) => {
         if (item && item.words > 0) {
           words += item.words;
-          days += 1;
         }
       });
     }
     return {
       totalWords: words,
-      activeDays: days,
       todayWords: today,
       weekBars: bars,
     };
   }, [heatmapData]);
 
   const weekMax = Math.max(1, ...weekBars.map((b) => b.words));
+  const listeningMonths = useMemo(
+    () => (breakdown?.listening || []).slice(-12),
+    [breakdown?.listening],
+  );
+  const listeningMax = useMemo(
+    () => Math.max(1, ...listeningMonths.map((l) => l.hours)),
+    [listeningMonths],
+  );
 
   return (
     <div className="bg-base-200 min-h-screen flex flex-col">
       <TopNav showSidebarToggle={false} />
 
-      <div className="flex-1 container mx-auto p-4 sm:p-6 max-w-5xl flex flex-col gap-6">
+      <main
+        id="main-content"
+        className="flex-1 container mx-auto p-4 sm:p-6 max-w-5xl flex flex-col gap-6"
+      >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl sm:text-3xl font-black">
@@ -201,10 +215,12 @@ export const ReadingAnalyticsPage: React.FC = () => {
             {t("analytics.this_week", "This Week")}
           </h2>
           <div className="flex items-end gap-2 h-24">
-            {weekBars.map((bar, i) => (
+            {weekBars.map((bar) => (
               <div
                 key={bar.label}
                 className="flex-1 flex flex-col items-center gap-1"
+                title={`${bar.label}: ${bar.words.toLocaleString()} ${t("analytics.words_read", "words")}`}
+                aria-label={`${bar.label}: ${bar.words.toLocaleString()}`}
               >
                 <div
                   className="w-full rounded-t-lg bg-primary/20"
@@ -213,7 +229,7 @@ export const ReadingAnalyticsPage: React.FC = () => {
                     minHeight: 4,
                   }}
                 />
-                <span className="text-[10px] text-base-content/50">
+                <span className="text-[10px] text-base-content/60">
                   {bar.label}
                 </span>
               </div>
@@ -259,28 +275,30 @@ export const ReadingAnalyticsPage: React.FC = () => {
               })}
             </p>
           )}
-          {breakdown?.listening && breakdown.listening.length > 0 && (
+          {listeningMonths.length > 0 && (
             <div className="mt-6">
               <div className="flex items-center gap-2 mb-2">
-                <Headphones className="h-4 w-4 text-primary" />
-                <h3 className="text-xs font-bold uppercase tracking-wider text-base-content/50">
+                <Headphones className="h-4 w-4 text-primary" aria-hidden="true" />
+                <h3 className="text-xs font-bold uppercase tracking-wider text-base-content/60">
                   {t("analytics.listening_history", "Listening by Month")}
                 </h3>
               </div>
               <div className="flex items-end gap-2 h-24">
-                {breakdown.listening.slice(-12).map((m) => (
+                {listeningMonths.map((m) => (
                   <div
                     key={m.month}
                     className="flex-1 flex flex-col items-center gap-1"
+                    title={`${m.month}: ${m.hours}h`}
+                    aria-label={`${m.month}: ${m.hours}h`}
                   >
                     <div
                       className="w-full rounded-t-lg bg-accent/30"
                       style={{
-                        height: `${Math.max(4, Math.round((m.hours / Math.max(1, ...breakdown.listening.map((l) => l.hours))) * 100))}%`,
+                        height: `${Math.max(4, Math.round((m.hours / listeningMax) * 100))}%`,
                         minHeight: 4,
                       }}
                     />
-                    <span className="text-[10px] text-base-content/50">
+                    <span className="text-[10px] text-base-content/60">
                       {m.month.slice(5)}-{m.month.slice(2, 4)}
                     </span>
                   </div>
@@ -296,15 +314,19 @@ export const ReadingAnalyticsPage: React.FC = () => {
               </div>
             )}
         </div>
-      </div>
+      </main>
 
-      <ReadingCardModal
-        isOpen={isCardModalOpen}
-        onClose={() => setIsCardModalOpen(false)}
-        heatmapData={heatmapData}
-        summary={summary}
-        breakdown={breakdown}
-      />
+      {isCardModalOpen && (
+        <Suspense fallback={null}>
+          <ReadingCardModal
+            isOpen={isCardModalOpen}
+            onClose={() => setIsCardModalOpen(false)}
+            heatmapData={heatmapData}
+            summary={summary}
+            breakdown={breakdown}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

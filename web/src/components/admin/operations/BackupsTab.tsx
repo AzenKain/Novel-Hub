@@ -115,6 +115,7 @@ export function BackupsTab() {
           </label>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
+              type="button"
               className="btn btn-sm btn-ghost btn-square sm:btn-md sm:w-auto gap-1.5 h-8 min-h-8 w-8 px-0 sm:px-3 shrink-0"
               disabled={backups.isFetching}
               onClick={async () => {
@@ -125,8 +126,10 @@ export function BackupsTab() {
                 toast.info(t("common.refreshed", "Data refreshed"));
               }}
               title={t("admin.operations.refresh")}
+              aria-label={t("admin.operations.refresh", "Refresh")}
             >
               <RefreshCw
+                aria-hidden="true"
                 className={`w-3.5 h-3.5 ${backups.isFetching ? "animate-spin" : ""}`}
               />
               <span className="hidden sm:inline">

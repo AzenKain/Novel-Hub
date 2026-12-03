@@ -5,6 +5,7 @@ import {
   useCreateBookRequestMutation,
   useDeleteBookRequestMutation,
 } from "@/hooks";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { metadataService } from "@/services";
 import type { BookRequest, BookRequestStatus, OnlineMetadataResult } from "@/types";
 import {
@@ -40,6 +41,7 @@ function statusBadgeClass(status: BookRequestStatus): string {
 
 export const BookRequestsPage: React.FC = () => {
   const { t } = useTranslation();
+  useDocumentTitle(t("requests.title", "Book Requests & Wishlist"));
   const [statusFilter, setStatusFilter] = useState<BookRequestStatus | "">("");
 
   const [lookupQuery, setLookupQuery] = useState("");
@@ -141,11 +143,19 @@ export const BookRequestsPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-base-200/40 pb-16">
       <TopNav alwaysShowLogo />
-      <div className="mx-auto max-w-6xl px-4 py-4 sm:py-6 sm:px-6 space-y-5 sm:space-y-6">
+      <main
+        id="main-content"
+        className="mx-auto max-w-6xl px-4 py-4 sm:py-6 sm:px-6 space-y-5 sm:space-y-6"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <Link to="/" className="btn btn-ghost btn-sm btn-circle shrink-0">
-              <ArrowLeft className="h-4 w-4" />
+            <Link
+              to="/"
+              className="btn btn-ghost btn-sm btn-circle shrink-0"
+              aria-label={t("library.back_to_library", "Back to Library")}
+              title={t("library.back_to_library", "Back to Library")}
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             </Link>
             <div className="min-w-0">
               <h1 className="text-xl sm:text-2xl font-black tracking-tight flex items-center gap-2">
@@ -173,7 +183,10 @@ export const BookRequestsPage: React.FC = () => {
             </h2>
 
             <form onSubmit={handleSearchOnline} className="space-y-2">
-              <label className="text-xs font-medium text-base-content/70 block">
+              <label
+                htmlFor="request-lookup-query"
+                className="text-xs font-medium text-base-content/70 block"
+              >
                 {t(
                   "requests.lookup_label",
                   "Quick lookup (Google Books / OpenLibrary / AniList)",
@@ -181,6 +194,7 @@ export const BookRequestsPage: React.FC = () => {
               </label>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
+                  id="request-lookup-query"
                   type="text"
                   className="input input-bordered input-sm w-full sm:flex-1 min-w-0"
                   placeholder={t(
@@ -194,6 +208,7 @@ export const BookRequestsPage: React.FC = () => {
                   <select
                     className="select select-bordered select-sm flex-1 sm:flex-initial"
                     value={lookupSource}
+                    aria-label={t("common.source", "Metadata lookup source")}
                     onChange={(e) => setLookupSource(e.target.value)}
                   >
                     <option value="auto">{t("common.auto", "Auto")}</option>
@@ -205,11 +220,13 @@ export const BookRequestsPage: React.FC = () => {
                     type="submit"
                     className="btn btn-sm btn-secondary shrink-0"
                     disabled={!lookupQuery.trim() || searchingOnline}
+                    aria-label={t("common.search", "Search online")}
+                    title={t("common.search", "Search online")}
                   >
                     {searchingOnline ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                     ) : (
-                      <Search className="h-4 w-4" />
+                      <Search className="h-4 w-4" aria-hidden="true" />
                     )}
                   </button>
                 </div>
@@ -229,11 +246,15 @@ export const BookRequestsPage: React.FC = () => {
                       <img
                         src={item.cover_image}
                         alt={item.title}
+                        width={36}
+                        height={48}
+                        loading="lazy"
+                        decoding="async"
                         className="h-12 w-9 object-cover rounded shrink-0 bg-base-300"
                       />
                     ) : (
                       <div className="h-12 w-9 rounded bg-base-300 grid place-items-center shrink-0">
-                        <BookOpen className="h-4 w-4 opacity-50" />
+                        <BookOpen className="h-4 w-4 opacity-50" aria-hidden="true" />
                       </div>
                     )}
                     <div className="min-w-0 flex-1">
@@ -251,12 +272,13 @@ export const BookRequestsPage: React.FC = () => {
 
             <form onSubmit={handleSubmit} className="space-y-3 border-t border-base-200 pt-3">
               <div className="form-control">
-                <label className="label py-1">
+                <label htmlFor="request-title" className="label py-1">
                   <span className="label-text text-xs font-medium">
                     {t("book.title", "Title")} *
                   </span>
                 </label>
                 <input
+                  id="request-title"
                   type="text"
                   className="input input-bordered input-sm w-full"
                   value={title}
@@ -267,12 +289,13 @@ export const BookRequestsPage: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="form-control">
-                  <label className="label py-1">
+                  <label htmlFor="request-author" className="label py-1">
                     <span className="label-text text-xs font-medium">
                       {t("book.author", "Author")}
                     </span>
                   </label>
                   <input
+                    id="request-author"
                     type="text"
                     className="input input-bordered input-sm w-full"
                     value={author}
@@ -280,12 +303,13 @@ export const BookRequestsPage: React.FC = () => {
                   />
                 </div>
                 <div className="form-control">
-                  <label className="label py-1">
+                  <label htmlFor="request-series" className="label py-1">
                     <span className="label-text text-xs font-medium">
                       {t("book.series", "Series")}
                     </span>
                   </label>
                   <input
+                    id="request-series"
                     type="text"
                     className="input input-bordered input-sm w-full"
                     value={series}
@@ -295,12 +319,13 @@ export const BookRequestsPage: React.FC = () => {
               </div>
 
               <div className="form-control">
-                <label className="label py-1">
+                <label htmlFor="request-note" className="label py-1">
                   <span className="label-text text-xs font-medium">
                     {t("requests.note_label", "Notes / Edition / Format")}
                   </span>
                 </label>
                 <textarea
+                  id="request-note"
                   rows={2}
                   className="textarea textarea-bordered textarea-sm w-full"
                   placeholder={t(
@@ -336,6 +361,7 @@ export const BookRequestsPage: React.FC = () => {
               <select
                 className="select select-bordered select-sm"
                 value={statusFilter}
+                aria-label={t("requests.filter_status", "Filter requests by status")}
                 onChange={(e) =>
                   setStatusFilter(e.target.value as BookRequestStatus | "")
                 }
@@ -378,6 +404,10 @@ export const BookRequestsPage: React.FC = () => {
                       <img
                         src={item.cover_url}
                         alt={item.title}
+                        width={56}
+                        height={80}
+                        loading="lazy"
+                        decoding="async"
                         className="h-20 w-14 object-cover rounded-lg border border-base-200 shrink-0"
                       />
                     ) : (
@@ -453,24 +483,26 @@ export const BookRequestsPage: React.FC = () => {
             )}
           </div>
         </div>
-      </div>
+      </main>
 
-      <DeleteConfirmModal
-        open={Boolean(deleteTarget)}
-        title={t("requests.delete_title", "Delete Request")}
-        message={t(
-          "requests.delete_confirm",
-          "Are you sure you want to cancel this book request?",
-        )}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={() => {
-          if (!deleteTarget) return;
-          deleteMutation.mutate(deleteTarget.id, {
-            onSuccess: () => setDeleteTarget(null),
-          });
-        }}
-        loading={deleteMutation.isPending}
-      />
+      {deleteTarget && (
+        <DeleteConfirmModal
+          open={Boolean(deleteTarget)}
+          title={t("requests.delete_title", "Delete Request")}
+          message={t(
+            "requests.delete_confirm",
+            "Are you sure you want to cancel this book request?",
+          )}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={() => {
+            if (!deleteTarget) return;
+            deleteMutation.mutate(deleteTarget.id, {
+              onSuccess: () => setDeleteTarget(null),
+            });
+          }}
+          loading={deleteMutation.isPending}
+        />
+      )}
     </div>
   );
 };

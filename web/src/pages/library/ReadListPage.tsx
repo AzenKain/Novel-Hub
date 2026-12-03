@@ -6,6 +6,7 @@ import { ReadListImportReport } from "@/components/library/ReadListImportReport"
 import {
   useCreateReadListMutation,
   useDeleteReadListMutation,
+  useDocumentTitle,
   useImportCBLMutation,
   useReadListBooksQuery,
   useReadListsQuery,
@@ -34,6 +35,7 @@ import { toast } from "react-toastify";
 export const ReadListPage: React.FC = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  useDocumentTitle(t("library.readlists", "Read Lists"));
   const fileInputRef = useRef<HTMLInputElement>(null);
   const user = useAuthStore((s) => s.user);
   const allowDownload = hasPermission(user, "book.download");
@@ -154,7 +156,10 @@ export const ReadListPage: React.FC = () => {
     <div className="min-h-screen bg-base-200/40 flex flex-col font-sans">
       <TopNav showSidebarToggle={false} />
 
-      <div className="flex-1 container mx-auto p-4 sm:p-6 lg:p-8 max-w-[1700px] w-full flex flex-col gap-6">
+      <main
+        id="main-content"
+        className="flex-1 container mx-auto p-4 sm:p-6 lg:p-8 max-w-[1700px] w-full flex flex-col gap-6"
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 sm:gap-3">
             <Link
@@ -223,60 +228,62 @@ export const ReadListPage: React.FC = () => {
                 {lists.map((list) => {
                   const isActive = list.id === activeId;
                   return (
-                    <li key={list.id}>
-                      <div
+                    <li
+                      key={list.id}
+                      className={`group flex items-center justify-between gap-2 rounded-xl p-1.5 text-sm font-medium transition-all ${
+                        isActive
+                          ? "bg-primary text-primary-content shadow-sm"
+                          : "bg-base-100 hover:bg-base-200 text-base-content border border-base-200"
+                      }`}
+                    >
+                      <button
+                        type="button"
                         onClick={() => setActiveId(list.id)}
-                        className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl p-3 text-sm font-medium transition-all ${
-                          isActive
-                            ? "bg-primary text-primary-content shadow-sm"
-                            : "bg-base-100 hover:bg-base-200 text-base-content border border-base-200"
-                        }`}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 p-1.5 text-left"
+                        aria-current={isActive ? "true" : undefined}
                       >
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          <ListOrdered
-                            className={`h-4 w-4 shrink-0 ${isActive ? "text-primary-content" : "text-primary"}`}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <p className="truncate font-bold">{list.name}</p>
-                              {list.visibility === "public" && (
-                                <Globe className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                              )}
-                              {list.visibility === "shared" && (
-                                <Users className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                              )}
-                            </div>
-                            <p
-                              className={`text-xs ${isActive ? "text-primary-content/80" : "text-base-content/50"}`}
-                            >
-                              {list.book_count || 0}{" "}
-                              {t("library.readlist_books", "books")}
-                              {list.owner_name &&
-                                list.access_role &&
-                                list.access_role !== "owner" && (
-                                  <> · {list.owner_name}</>
-                                )}
-                            </p>
+                        <ListOrdered
+                          className={`h-4 w-4 shrink-0 ${isActive ? "text-primary-content" : "text-primary"}`}
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate font-bold">{list.name}</p>
+                            {list.visibility === "public" && (
+                              <Globe className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                            )}
+                            {list.visibility === "shared" && (
+                              <Users className="h-3.5 w-3.5 shrink-0 opacity-75" aria-hidden="true" />
+                            )}
                           </div>
-                        </div>
-                        {(!list.access_role || list.access_role === "owner") && (
-                          <button
-                            type="button"
-                            className={`btn btn-ghost btn-xs btn-square opacity-70 lg:opacity-0 transition-opacity lg:group-hover:opacity-100 focus:opacity-100 ${
-                              isActive
-                                ? "hover:bg-primary-focus text-primary-content"
-                                : "text-error hover:bg-error/20"
-                            }`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDeleteTarget(list);
-                            }}
-                            title={t("common.delete", "Delete")}
+                          <p
+                            className={`text-xs ${isActive ? "text-primary-content/85" : "text-base-content/60"}`}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
+                            {list.book_count || 0}{" "}
+                            {t("library.readlist_books", "books")}
+                            {list.owner_name &&
+                              list.access_role &&
+                              list.access_role !== "owner" && (
+                                <> · {list.owner_name}</>
+                              )}
+                          </p>
+                        </div>
+                      </button>
+                      {(!list.access_role || list.access_role === "owner") && (
+                        <button
+                          type="button"
+                          className={`btn btn-ghost btn-xs btn-square opacity-70 lg:opacity-0 transition-opacity lg:group-hover:opacity-100 focus-visible:opacity-100 ${
+                            isActive
+                              ? "hover:bg-primary-focus text-primary-content"
+                              : "text-error hover:bg-error/20"
+                          }`}
+                          onClick={() => setDeleteTarget(list)}
+                          title={t("common.delete", "Delete")}
+                          aria-label={`${t("common.delete", "Delete")}: ${list.name}`}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
                     </li>
                   );
                 })}
@@ -379,17 +386,19 @@ export const ReadListPage: React.FC = () => {
             )}
           </section>
         </div>
-      </div>
+      </main>
 
-      <ClubSharingModal
-        isOpen={isCreateOpen}
-        onClose={() => setIsCreateOpen(false)}
-        kind="read_list"
-        initialName=""
-        accessRole="owner"
-        isSubmitting={createMutation.isPending}
-        onSaveSettings={handleCreateClub}
-      />
+      {isCreateOpen && (
+        <ClubSharingModal
+          isOpen={isCreateOpen}
+          onClose={() => setIsCreateOpen(false)}
+          kind="read_list"
+          initialName=""
+          accessRole="owner"
+          isSubmitting={createMutation.isPending}
+          onSaveSettings={handleCreateClub}
+        />
+      )}
 
       {editingClubList && (
         <ClubSharingModal
@@ -407,28 +416,32 @@ export const ReadListPage: React.FC = () => {
         />
       )}
 
-      <DeleteConfirmModal
-        open={!!deleteTarget}
-        title={t("library.readlist_delete", "Delete read list")}
-        message={t(
-          "library.readlist_delete_confirm",
-          'Delete "{{name}}"? The books themselves stay in your library.',
-          {
-            name: deleteTarget?.name || "",
-          },
-        )}
-        loading={deleteMutation.isPending}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={handleDelete}
-      />
+      {deleteTarget && (
+        <DeleteConfirmModal
+          open={!!deleteTarget}
+          title={t("library.readlist_delete", "Delete read list")}
+          message={t(
+            "library.readlist_delete_confirm",
+            'Delete "{{name}}"? The books themselves stay in your library.',
+            {
+              name: deleteTarget?.name || "",
+            },
+          )}
+          loading={deleteMutation.isPending}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={handleDelete}
+        />
+      )}
 
-      <ReadListImportReport
-        open={!!importResult}
-        total={importResult?.total || 0}
-        matched={importResult?.matched || 0}
-        unmatched={importResult?.unmatched || []}
-        onClose={() => setImportResult(null)}
-      />
+      {importResult && (
+        <ReadListImportReport
+          open={!!importResult}
+          total={importResult?.total || 0}
+          matched={importResult?.matched || 0}
+          unmatched={importResult?.unmatched || []}
+          onClose={() => setImportResult(null)}
+        />
+      )}
     </div>
   );
 };

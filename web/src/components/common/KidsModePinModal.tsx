@@ -94,6 +94,7 @@ export const KidsModePinModal: React.FC<KidsModePinModalProps> = ({
             <div>
               <input
                 type="password"
+                aria-label={t("kids_mode.enter_pin", "Kids Mode PIN")}
                 value={pin}
                 onChange={(e) =>
                   setPin(e.target.value.replace(/\D/g, "").slice(0, 6))

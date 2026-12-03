@@ -51,8 +51,7 @@ export const AudiobookChaptersCard: React.FC<AudiobookChaptersCardProps> = ({
   const [drafts, setDrafts] = useState<Record<string, DraftRow>>({});
 
   const canEdit = hasPermission(user, "book.edit");
-  if (!hasPermission(user, "book.read")) return null;
-  if (!hasAudio && (chapters?.length ?? 0) === 0) return null;
+  const canRead = hasPermission(user, "book.read");
 
   useEffect(() => {
     if (!chapters) return;
@@ -68,6 +67,9 @@ export const AudiobookChaptersCard: React.FC<AudiobookChaptersCardProps> = ({
     }
     setDrafts(next);
   }, [chapters]);
+
+  if (!canRead) return null;
+  if (!hasAudio && (chapters?.length ?? 0) === 0) return null;
 
   const setDraft = (id: string, patch: Partial<DraftRow>) => {
     setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
@@ -154,13 +156,13 @@ export const AudiobookChaptersCard: React.FC<AudiobookChaptersCardProps> = ({
 
   return (
     <div>
-      <h3 className="text-lg font-semibold flex items-center gap-2 mb-3">
+      <h2 className="text-lg font-semibold flex items-center gap-2 mb-3">
         <ListMusic className="w-5 h-5 text-primary" />
         {t("audiobook.chapters", "Audiobook chapters")}
         <span className="badge badge-ghost badge-sm">
           {isLoading ? "…" : rows.length}
         </span>
-      </h3>
+      </h2>
 
       {canEdit && (
         <form onSubmit={handleLookup} className="flex items-center gap-2 mb-3">
@@ -172,6 +174,7 @@ export const AudiobookChaptersCard: React.FC<AudiobookChaptersCardProps> = ({
               "audiobook.asin_placeholder",
               "ASIN (e.g. B002V0F37U)",
             )}
+            aria-label={t("audiobook.asin_placeholder", "ASIN (e.g. B002V0F37U)")}
             className="input input-sm input-bordered flex-1"
           />
           <button
@@ -199,6 +202,7 @@ export const AudiobookChaptersCard: React.FC<AudiobookChaptersCardProps> = ({
               </span>
               <input
                 type="text"
+                aria-label={t("audiobook.chapter_title", "Chapter title")}
                 value={row.title}
                 onChange={(e) => setDraft(key, { title: e.target.value })}
                 onBlur={() => persist(key)}
@@ -208,6 +212,7 @@ export const AudiobookChaptersCard: React.FC<AudiobookChaptersCardProps> = ({
               <input
                 type="number"
                 step="0.1"
+                aria-label={t("audiobook.start_sec", "Start (s)")}
                 value={fmtSec(row.start_sec)}
                 onChange={(e) =>
                   setDraft(key, { start_sec: parseSec(e.target.value, 0) ?? 0 })
@@ -220,6 +225,7 @@ export const AudiobookChaptersCard: React.FC<AudiobookChaptersCardProps> = ({
               <input
                 type="number"
                 step="0.1"
+                aria-label={t("audiobook.end_sec", "End (s)")}
                 value={fmtSec(row.end_sec)}
                 onChange={(e) =>
                   setDraft(key, { end_sec: parseSec(e.target.value, null) })

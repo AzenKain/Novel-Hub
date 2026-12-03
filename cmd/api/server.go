@@ -138,7 +138,13 @@ func NewHTTPServer() *FiberServer {
 		app.Use(middleware.New(middleware.Config{Logger: &log.Logger}))
 	}
 
-	app.Use(helmet.New())
+	app.Use(helmet.New(helmet.Config{
+		CrossOriginEmbedderPolicy: "unsafe-none",
+	}))
+	app.Use(func(c fiber.Ctx) error {
+		c.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		return c.Next()
+	})
 
 	return &FiberServer{App: app, Restart: make(chan struct{}, 1)}
 }
@@ -165,7 +171,21 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 	s.App.Use(middlewares.CSRFProtection())
 
 	if !config.GetBoolConfigWithDefault("DISABLE_RESPONSE_COMPRESSION", false) {
-		s.App.Use(compress.New(compress.Config{Level: compress.LevelBestSpeed}))
+		s.App.Use(compress.New(compress.Config{
+			Level: compress.LevelBestSpeed,
+			Next: func(c fiber.Ctx) bool {
+				if c.Get("Range") != "" {
+					return true
+				}
+				p := config.StripBasePath(c.Path())
+				return strings.HasPrefix(p, "/storage/books/") ||
+					strings.HasSuffix(p, "/cover") ||
+					strings.HasSuffix(p, "/download") ||
+					strings.HasSuffix(p, "/file") ||
+					strings.HasSuffix(p, "/raw") ||
+					strings.HasSuffix(p, "/audio")
+			},
+		}))
 	}
 
 	booksDir := filepath.Join(config.GetConfigWithDefault("DATA_DIR", "./data"), "books")
@@ -464,7 +484,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 		rootRouter = s.App.Group(basePath)
 	}
 
-	rootRouter.Use("/public", static.New(publicDir))
+	rootRouter.Use("/public", static.New(publicDir, static.Config{MaxAge: 86400}))
 	rootRouter.Get("/storage/books/:bookID/:filename", middlewares.OptionalJwtAccess(userRepo), func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -487,6 +507,7 @@ func (s *FiberServer) SetupServer(db *sql.DB, ramCache cache.Cache) {
 			return fiber.ErrForbidden
 		}
 		c.Set("X-Content-Type-Options", "nosniff")
+		c.Set(fiber.HeaderCacheControl, "private, max-age=86400")
 		return controllers.SendLocalFile(c, safePath)
 	})
 
@@ -1002,9 +1023,7 @@ func serveEmbeddedFrontend(app *fiber.App, baseRouter fiber.Router, basePath str
 		htmlDoc = applyRuntimeBasePathToHTML(htmlDoc, basePath)
 
 		c.Set(fiber.HeaderContentType, fiber.MIMETextHTMLCharsetUTF8)
-		c.Set(fiber.HeaderCacheControl, "no-cache, no-store, must-revalidate")
-		c.Set("Pragma", "no-cache")
-		c.Set("Expires", "0")
+		c.Set(fiber.HeaderCacheControl, "no-cache")
 		return c.Status(fiber.StatusOK).SendString(htmlDoc)
 	}
 
@@ -1050,6 +1069,10 @@ func serveEmbeddedFrontend(app *fiber.App, baseRouter fiber.Router, basePath str
 			switch path := config.StripBasePath(c.Path()); {
 			case path == "/sw.js" || path == "/registerSW.js" || path == "/manifest.webmanifest":
 				c.Set(fiber.HeaderCacheControl, "no-cache, no-store, must-revalidate")
+			case path == "/robots.txt":
+				c.Set(fiber.HeaderCacheControl, "public, max-age=3600")
+			case strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/workbox-"):
+				c.Set(fiber.HeaderCacheControl, "public, max-age=31536000, immutable")
 			case strings.HasPrefix(path, "/locales/") || strings.HasPrefix(path, "/pdfjs/") || path == "/favicon.ico" ||
 				path == "/logo.svg" || strings.HasPrefix(path, "/pwa-"):
 				c.Set(fiber.HeaderCacheControl, "public, max-age=300, must-revalidate")
@@ -1061,7 +1084,7 @@ func serveEmbeddedFrontend(app *fiber.App, baseRouter fiber.Router, basePath str
 				return c.Next()
 			}
 			path := config.StripBasePath(c.Path())
-			if strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/locales/") || strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/pdfjs/") {
+			if strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/locales/") || strings.HasPrefix(path, "/assets/") || strings.HasPrefix(path, "/pdfjs/") || path == "/robots.txt" || path == "/sitemap.xml" {
 				return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "not found"})
 			}
 			return serveIndex(c)

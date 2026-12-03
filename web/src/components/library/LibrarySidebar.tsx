@@ -6,11 +6,11 @@ import {
   Globe,
   Trash2,
   Users,
-  X,
 } from "lucide-react";
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
+import { withBasePath } from "@/config/basePath";
 import { featureService } from "@/services";
 import { toast } from "react-toastify";
 import { DeleteConfirmModal } from "@/components/admin/books/DeleteConfirmModal";
@@ -88,7 +88,12 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
   const settings = usePublicSettings();
   const siteTitle = settings?.site?.title || "NovelHub";
   const siteDesc = settings?.site?.description || "Local library manager";
-  const siteLogo = settings?.site?.logo || "/logo.svg";
+  const siteLogo = settings?.site?.logo || withBasePath("/logo.svg");
+
+  const pinnedSidebarFilters = useMemo(
+    () => smartFilters.filter((sf) => sf.is_pinned_sidebar),
+    [smartFilters],
+  );
 
   const { setSearch, setActiveFacet } = useLibraryStore(
     useShallow((state) => ({
@@ -212,13 +217,16 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
             onNavClick("books");
             onCollectionClick("");
           }}
-          className="mt-2 mb-3 flex items-center gap-2.5 px-2 hover:opacity-80 transition-opacity cursor-pointer text-left focus:outline-none"
+          className="mt-2 mb-3 flex items-center gap-2.5 px-2 hover:opacity-80 transition-opacity cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-lg"
         >
           {siteLogo ? (
             <img
               src={siteLogo}
               alt={t("common.alt_logo", "Logo")}
-              className="h-11 w-auto max-w-14 object-contain shrink-0 drop-shadow-sm"
+              width={44}
+              height={44}
+              decoding="async"
+              className="h-11 w-11 object-contain shrink-0 drop-shadow-sm"
             />
           ) : (
             <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-primary/20 bg-linear-to-br from-primary to-secondary font-bold text-primary-content shadow-xs shrink-0">
@@ -226,20 +234,20 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
             </div>
           )}
           <div>
-            <h1 className="font-sans text-lg font-black leading-none tracking-tight text-base-content">
+            <span className="font-sans text-lg font-black leading-none tracking-tight text-base-content block">
               {siteTitle}
-            </h1>
-            <p className="mt-1 text-[11px] font-semibold uppercase tracking-widest text-base-content/50">
+            </span>
+            <p className="mt-1 text-[11px] font-semibold uppercase tracking-widest text-base-content/65">
               {siteDesc}
             </p>
           </div>
         </Link>
 
         <div>
-          <li className="menu-title px-2 pb-2 text-xs font-bold uppercase tracking-wider text-base-content/40">
-            {t("admin.library", "Library")}
-          </li>
           <ul className="menu menu-md w-full gap-1 p-0">
+            <li className="menu-title px-2 pb-2 text-xs font-bold uppercase tracking-wider text-base-content/60">
+              {t("admin.library", "Library")}
+            </li>
             {primaryNavItems.map(renderNavButton)}
             {facetSections.map((section) => (
               <li key={section.nav}>
@@ -379,14 +387,16 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                 </li>
               ))
             ) : (
-              <div className="px-2 py-3 text-xs font-medium text-base-content/40">
-                {user
-                  ? t("library.no_collections", "No collections yet")
-                  : t(
-                      "library.login_collections",
-                      "Login to create collections",
-                    )}
-              </div>
+              <li className="px-2 py-3 text-xs font-medium text-base-content/60">
+                <span>
+                  {user
+                    ? t("library.no_collections", "No collections yet")
+                    : t(
+                        "library.login_collections",
+                        "Login to create collections",
+                      )}
+                </span>
+              </li>
             )}
           </ul>
 
@@ -435,16 +445,19 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                         )}
                       />
                       <button
+                        type="button"
                         className="btn btn-ghost btn-xs btn-square text-success"
                         onClick={handleEditSmartCollection}
                         title={t("common.save", "Save")}
+                        aria-label={t("common.save", "Save")}
                       >
-                        <Edit2 className="w-3.5 h-3.5" />
+                        <Edit2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   ) : (
                     <div className="group flex items-center justify-between p-0!">
                       <button
+                        type="button"
                         className="flex-1 flex items-center gap-2 p-2 px-3 text-left bg-transparent border-none"
                         onClick={() => onSmartCollectionClick?.(smart.rule)}
                       >
@@ -452,7 +465,8 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                       </button>
                       {onRenameSmartCollection && (
                         <button
-                          className="btn btn-ghost btn-xs btn-square opacity-0 group-hover:opacity-100 transition-opacity text-base-content/60 mr-0.5"
+                          type="button"
+                          className="btn btn-ghost btn-xs btn-square opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity text-base-content/65 mr-0.5"
                           onClick={() => {
                             setEditingSmartId(smart.id);
                             setEditingSmartName(smart.name);
@@ -461,17 +475,23 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                             "library.rename_smart_collection",
                             "Rename smart collection",
                           )}
+                          aria-label={t(
+                            "library.rename_smart_collection",
+                            "Rename smart collection",
+                          )}
                         >
-                          <Edit2 className="w-3.5 h-3.5" />
+                          <Edit2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
                       {onDeleteSmartCollection && (
                         <button
-                          className="btn btn-ghost btn-xs btn-square opacity-0 group-hover:opacity-100 transition-opacity text-error mr-1"
+                          type="button"
+                          className="btn btn-ghost btn-xs btn-square opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity text-error mr-1"
                           onClick={() => onDeleteSmartCollection(smart.id)}
                           title={t("common.delete", "Delete")}
+                          aria-label={t("common.delete", "Delete")}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
                       )}
                     </div>
@@ -486,61 +506,65 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
           <div className="mt-4">
             <div className="flex items-center justify-between px-2 pb-2">
               <div className="flex items-center gap-1.5">
-                <Filter className="h-3.5 w-3.5 text-base-content/40" />
-                <span className="menu-title p-0! text-xs font-bold uppercase tracking-wider text-base-content/40">
+                <Filter className="h-3.5 w-3.5 text-base-content/55" aria-hidden="true" />
+                <span className="menu-title p-0! text-xs font-bold uppercase tracking-wider text-base-content/60">
                   {t("library.smart_filters", "Smart Filters")}
                 </span>
               </div>
               {onNewSmartFilter && (
                 <button
+                  type="button"
                   onClick={onNewSmartFilter}
-                  className="btn btn-ghost btn-xs btn-square hover:bg-base-350"
+                  className="btn btn-ghost btn-xs btn-square hover:bg-base-300"
                   title={t("library.new_smart_filter", "New Smart Filter")}
+                  aria-label={t("library.new_smart_filter", "New Smart Filter")}
                 >
-                  <Plus className="w-3.5 h-3.5 text-base-content/60" />
+                  <Plus className="w-3.5 h-3.5 text-base-content/65" aria-hidden="true" />
                 </button>
               )}
             </div>
             <ul className="menu menu-md w-full gap-1 p-0">
-              {smartFilters
-                .filter((sf) => sf.is_pinned_sidebar)
-                .map((sf) => (
+              {pinnedSidebarFilters.map((sf) => (
                   <li key={sf.id}>
                     <div
                       className={`group flex items-center justify-between p-0! ${activeSmartFilterId === sf.id ? "bg-primary/10 text-primary font-semibold" : ""}`}
                     >
                       <button
+                        type="button"
                         className="flex-1 flex items-center gap-2 p-2 px-3 text-left bg-transparent border-none"
                         onClick={() => onSmartFilterClick?.(sf.id)}
                       >
                         <span className="truncate">{sf.name}</span>
                       </button>
-                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity mr-1">
+                      <div className="flex items-center gap-0.5 opacity-60 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity mr-1">
                         {onEditSmartFilter && (
                           <button
-                            className="btn btn-ghost btn-xs btn-square text-base-content/60"
+                            type="button"
+                            className="btn btn-ghost btn-xs btn-square text-base-content/65"
                             onClick={() => onEditSmartFilter(sf)}
                             title={t("common.edit", "Edit")}
+                            aria-label={t("common.edit", "Edit")}
                           >
-                            <Edit2 className="w-3 h-3" />
+                            <Edit2 className="w-3 h-3" aria-hidden="true" />
                           </button>
                         )}
                         {onDeleteSmartFilter && (
                           <button
+                            type="button"
                             className="btn btn-ghost btn-xs btn-square text-error"
                             onClick={() => onDeleteSmartFilter(sf.id)}
                             title={t("common.delete", "Delete")}
+                            aria-label={t("common.delete", "Delete")}
                           >
-                            <Trash2 className="w-3 h-3" />
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
                           </button>
                         )}
                       </div>
                     </div>
                   </li>
                 ))}
-              {smartFilters.filter((sf) => sf.is_pinned_sidebar).length ===
-                0 && (
-                <li className="px-3 py-1.5 text-xs text-base-content/40 italic">
+              {pinnedSidebarFilters.length === 0 && (
+                <li className="px-3 py-1.5 text-xs text-base-content/55 italic">
                   {t("library.no_pinned_filters", "No pinned filters")}
                 </li>
               )}

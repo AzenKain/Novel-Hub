@@ -98,10 +98,10 @@ export const HighlightsExportCard: React.FC<HighlightsExportCardProps> = ({
 
   return (
     <div className="space-y-3">
-      <h3 className="text-xl font-bold flex items-center gap-2">
-        <Share2 className="h-5 w-5" />
+      <h2 className="text-xl font-bold flex items-center gap-2">
+        <Share2 className="h-5 w-5" aria-hidden="true" />
         {t("highlights_export.title", "Export Highlights")}
-      </h3>
+      </h2>
       <p className="text-xs text-base-content/60">
         {t(
           "highlights_export.subtitle",

@@ -42,9 +42,9 @@ export const VBookSyncCard: React.FC = () => {
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 mb-1">
-            <h3 className="text-base font-bold leading-tight text-base-content">
+            <h2 className="text-base font-bold leading-tight text-base-content">
               {t("vbook.title", "VBook Plugin")}
-            </h3>
+            </h2>
             <span className="badge badge-primary badge-sm shrink-0 font-medium whitespace-nowrap">
               {t("common.active", "Active")}
             </span>
@@ -87,12 +87,16 @@ export const VBookSyncCard: React.FC = () => {
 
         {/* Secondary Section: Copy / QR Code for plugin.json URL */}
         <div className="space-y-1.5">
-          <label className="text-xs font-bold uppercase tracking-wider text-base-content/70 flex items-center gap-1.5">
-            <Smartphone className="h-3.5 w-3.5 text-primary" />
+          <label
+            htmlFor="vbook-plugin-url"
+            className="text-xs font-bold uppercase tracking-wider text-base-content/70 flex items-center gap-1.5"
+          >
+            <Smartphone className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
             {t("vbook.entry_label", "VBook Plugin URL (plugin.json)")}
           </label>
           <div className="flex items-center gap-2">
             <input
+              id="vbook-plugin-url"
               type="text"
               readOnly
               value={pluginUrl}
@@ -103,11 +107,12 @@ export const VBookSyncCard: React.FC = () => {
               onClick={() => copyToClipboard(pluginUrl, "VBook Plugin URL")}
               className="btn btn-outline btn-square"
               title={t("common.copy", "Copy URL")}
+              aria-label={t("common.copy", "Copy URL")}
             >
               {copiedUrl === pluginUrl ? (
-                <Check className="h-4 w-4 text-success" />
+                <Check className="h-4 w-4 text-success" aria-hidden="true" />
               ) : (
-                <Copy className="h-4 w-4" />
+                <Copy className="h-4 w-4" aria-hidden="true" />
               )}
             </button>
             <button
@@ -115,8 +120,10 @@ export const VBookSyncCard: React.FC = () => {
               onClick={() => setShowQr(!showQr)}
               className="btn btn-outline btn-square"
               title={t("vbook.show_qr", "Show QR Code")}
+              aria-label={t("vbook.show_qr", "Show QR Code")}
+              aria-expanded={showQr}
             >
-              <QrCode className="h-4 w-4" />
+              <QrCode className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>

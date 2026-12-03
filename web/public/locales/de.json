@@ -772,7 +772,14 @@
     "remove": "Entfernen",
     "auto": "Auto",
     "status": "Status",
-    "actions": "Aktionen"
+    "actions": "Aktionen",
+    "main_navigation": "Hauptnavigation",
+    "scroll_left": "Nach links scrollen",
+    "scroll_right": "Nach rechts scrollen",
+    "select": "Auswählen",
+    "show_all": "Alle anzeigen ({{count}})",
+    "show_less": "Weniger anzeigen",
+    "skip_to_content": "Zum Hauptinhalt springen"
   },
   "library": {
     "selected": "ausgewählt",
@@ -1054,7 +1061,11 @@
     "club_member_remove_failed": "Failed to remove member",
     "collection_updated": "Collection updated successfully",
     "fail_update_collection": "Failed to update collection",
-    "edit_or_share": "Edit & Share"
+    "edit_or_share": "Edit & Share",
+    "club_invite_role": "Einladungsrolle",
+    "filter_field": "Filterfeld",
+    "select_book": "{{title}} auswählen",
+    "sort_books": "Bücher sortieren"
   },
   "user": {
     "profile": "Profil",
@@ -1570,7 +1581,8 @@
     "status_reading": "Am Lesen",
     "status_read": "Gelesen",
     "status_completed": "Abgeschlossen",
-    "status_abandoned": "Abgebrochen"
+    "status_abandoned": "Abgebrochen",
+    "select_file_variant": "Buchdateiformat auswählen"
   },
   "settings": {
     "title": "Einstellungen",
@@ -1746,7 +1758,10 @@
     "event_request_created": "Book Request Created",
     "event_request_approved": "Book Request Approved",
     "event_request_fulfilled": "Book Request Fulfilled",
-    "event_request_rejected": "Book Request Declined"
+    "event_request_rejected": "Book Request Declined",
+    "smtp_tab": "E-Mail / SMTP",
+    "webhooks_tab": "Webhooks",
+    "customization_tab": "Anpassung"
   },
   "email": {
     "invalid": "Bitte gib eine gültige E-Mail-Adresse ein",
@@ -2016,7 +2031,8 @@
     "incorrect_pin": "Falsche 6-stellige PIN",
     "enter_pin_title": "Geben Sie die 6-stellige PIN ein",
     "enter_pin_desc": "Geben Sie Ihre 6-stellige PIN ein, um den Kindermodus zu verlassen und auf eingeschränkte Inhalte zuzugreifen.",
-    "unlock": "Entsperren"
+    "unlock": "Entsperren",
+    "enter_pin": "Kindermodus-PIN"
   },
   "audiobook": {
     "chapters": "Hörbuchkapitel",
@@ -2058,7 +2074,8 @@
     "play": "Abspielen",
     "calculating_timeline": "Zeitachse wird berechnet...",
     "calculating": "Wird berechnet...",
-    "merge_short": "Audio zusammenführen"
+    "merge_short": "Audio zusammenführen",
+    "chapter_title": "Kapiteltitel"
   },
   "podcasts": {
     "title": "Podcasts",
@@ -2364,7 +2381,8 @@
     "updated": "Book request status updated",
     "update_failed": "Failed to update request status",
     "deleted": "Book request removed",
-    "delete_failed": "Failed to delete book request"
+    "delete_failed": "Failed to delete book request",
+    "filter_status": "Anfragen nach Status filtern"
   },
   "read_along": {
     "title": "Mitlesen & Hörbuch-Kopplung",

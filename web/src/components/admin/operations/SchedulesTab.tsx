@@ -93,10 +93,12 @@ export function SchedulesTab() {
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={t("admin.operations.schedule_name")}
+                aria-label={t("admin.operations.schedule_name", "Schedule name")}
               />
               <select
                 className="select select-bordered select-sm"
                 value={taskType}
+                aria-label={t("admin.operations.task", "Task type")}
                 onChange={(e) => setTaskType(e.target.value)}
               >
                 {(tasks.data || []).map((task) => (
@@ -111,6 +113,7 @@ export function SchedulesTab() {
                   type="number"
                   min={5}
                   max={525600}
+                  aria-label={t("admin.operations.interval", "Interval minutes")}
                   value={interval}
                   onChange={(e) => setInterval(Number(e.target.value))}
                 />
@@ -119,6 +122,7 @@ export function SchedulesTab() {
                 </span>
               </label>
               <button
+                type="button"
                 className="btn btn-primary btn-sm"
                 disabled={!name.trim() || save.isPending}
                 onClick={saveForm}
@@ -131,6 +135,7 @@ export function SchedulesTab() {
       )}
       <div className="flex justify-end">
         <button
+          type="button"
           className="btn btn-sm btn-ghost gap-1.5"
           disabled={schedules.isFetching}
           onClick={async () => {
@@ -144,8 +149,10 @@ export function SchedulesTab() {
             toast.info(t("common.refreshed", "Data refreshed"));
           }}
           title={t("admin.operations.refresh")}
+          aria-label={t("admin.operations.refresh", "Refresh")}
         >
           <RefreshCw
+            aria-hidden="true"
             className={`w-3.5 h-3.5 ${schedules.isFetching ? "animate-spin" : ""}`}
           />
           <span>{t("admin.operations.refresh")}</span>
@@ -178,6 +185,7 @@ export function SchedulesTab() {
                     className="toggle toggle-sm"
                     checked={item.enabled}
                     disabled={!canManage}
+                    aria-label={`${t("admin.operations.enabled", "Enabled")}: ${item.name}`}
                     onChange={() => toggle(item)}
                   />
                 </td>

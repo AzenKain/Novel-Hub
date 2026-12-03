@@ -1,11 +1,11 @@
 import { LibraryMultiSelect } from "@/components/admin/settings/LibraryMultiSelect";
-import { RuntimeLimitsCard } from "@/components/admin/settings/RuntimeLimitsCard";
 import { GUEST_MODES, SIDEBAR_LABELS } from "@/constants";
 import {
   useAdminSettingsQuery,
   useLibrariesQuery,
   useUpdateAdminSettingsMutation,
 } from "@/hooks";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { invalidatePublicSettings } from "@/hooks/useSettings";
 import { adminService } from "@/services";
 import { useSettingsAdminStore } from "@/stores";
@@ -15,26 +15,67 @@ import {
   Home,
   Layout,
   Loader2,
+  Mail,
+  Palette,
   RefreshCw,
   RotateCcw,
   Save,
+  Settings as SettingsIcon,
+  Shield,
   Sparkles,
   Upload,
   UserPlus,
-  Shield,
+  Webhook,
 } from "lucide-react";
-import { SyntheticEvent, useEffect } from "react";
+import { lazy, Suspense, SyntheticEvent, useEffect } from "react";
 import { useTranslation } from "react-i18next";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import { useShallow } from "zustand/react/shallow";
-import { ImageCropperModal } from "@/components/common/ImageCropperModal";
-import { SmtpSettingsTab } from "@/components/admin/settings/SmtpSettingsTab";
-import { WebhooksTab } from "@/components/admin/settings/WebhooksTab";
-import { CustomizationTab } from "@/components/admin/settings/CustomizationTab";
 import { useQueryClient } from "@tanstack/react-query";
+
+const RuntimeLimitsCard = lazy(() =>
+  import("@/components/admin/settings/RuntimeLimitsCard").then((m) => ({
+    default: m.RuntimeLimitsCard,
+  })),
+);
+const ImageCropperModal = lazy(() =>
+  import("@/components/common/ImageCropperModal").then((m) => ({
+    default: m.ImageCropperModal,
+  })),
+);
+const SmtpSettingsTab = lazy(() =>
+  import("@/components/admin/settings/SmtpSettingsTab").then((m) => ({
+    default: m.SmtpSettingsTab,
+  })),
+);
+const WebhooksTab = lazy(() =>
+  import("@/components/admin/settings/WebhooksTab").then((m) => ({
+    default: m.WebhooksTab,
+  })),
+);
+const CustomizationTab = lazy(() =>
+  import("@/components/admin/settings/CustomizationTab").then((m) => ({
+    default: m.CustomizationTab,
+  })),
+);
+
+type SettingsTabId = "general" | "access" | "email" | "webhooks" | "customization";
+const VALID_SETTINGS_TABS = new Set<SettingsTabId>([
+  "general",
+  "access",
+  "email",
+  "webhooks",
+  "customization",
+]);
 
 export function Settings() {
   const { t } = useTranslation();
+  useDocumentTitle(t("settings.title", "Settings"));
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get("tab") as SettingsTabId | null;
+  const activeTab: SettingsTabId =
+    rawTab && VALID_SETTINGS_TABS.has(rawTab) ? rawTab : "general";
   const queryClient = useQueryClient();
   const {
     data: adminSettings,
@@ -323,42 +364,121 @@ export function Settings() {
 
   const isSaving = (s: string) => savingSection === s;
 
+  const settingsTabs: {
+    id: SettingsTabId;
+    label: string;
+    icon: typeof SettingsIcon;
+  }[] = [
+    {
+      id: "general",
+      label: t("admin.general_config", "General"),
+      icon: SettingsIcon,
+    },
+    {
+      id: "access",
+      label: t("settings.registration_guest", "Registration & Guest Access"),
+      icon: Shield,
+    },
+    {
+      id: "email",
+      label: t("settings.smtp_tab", "Email / SMTP"),
+      icon: Mail,
+    },
+    {
+      id: "webhooks",
+      label: t("settings.webhooks_tab", "Webhooks"),
+      icon: Webhook,
+    },
+    {
+      id: "customization",
+      label: t("settings.customization_tab", "Customization"),
+      icon: Palette,
+    },
+  ];
+
+  const tabSuspenseFallback = (
+    <div className="flex justify-center py-12">
+      <Loader2 className="h-6 w-6 animate-spin text-primary" />
+    </div>
+  );
+
   return (
     <div className="flex flex-col h-full bg-base-100">
       {/* Header */}
-      <header className="px-4 py-4 sm:px-6 lg:px-8 lg:py-6 border-b border-base-200 flex items-center justify-between gap-3 sm:gap-4 bg-base-100/50 backdrop-blur-xl sticky top-0 z-10">
-        <div className="min-w-0 flex-1">
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-            {t("settings.title", "Settings")}
-          </h1>
-          <p className="text-xs sm:text-sm text-base-content/60 mt-0.5 sm:mt-1 line-clamp-1 sm:line-clamp-none">
-            {t(
-              "settings.subtitle",
-              "Website customization, policies, and access control",
-            )}
-          </p>
+      <header className="px-4 pt-4 sm:px-6 lg:px-8 lg:pt-6 border-b border-base-200 bg-base-100/50 backdrop-blur-xl sticky top-0 z-10">
+        <div className="flex items-center justify-between gap-3 sm:gap-4 pb-3">
+          <div className="min-w-0 flex-1">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
+              {t("settings.title", "Settings")}
+            </h1>
+            <p className="text-xs sm:text-sm text-base-content/60 mt-0.5 sm:mt-1 line-clamp-1 sm:line-clamp-none">
+              {t(
+                "settings.subtitle",
+                "Website customization, policies, and access control",
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              await queryClient.invalidateQueries({
+                queryKey: ["admin", "settings"],
+              });
+              await queryClient.invalidateQueries({ queryKey: ["libraries"] });
+              await Promise.all([refetchSettings(), refetchLibraries()]);
+              toast.info(t("common.refreshed", "Data refreshed"));
+            }}
+            className="btn btn-square btn-ghost btn-sm sm:btn-md shrink-0"
+            title={t("settings.refresh", "Refresh")}
+            aria-label={t("settings.refresh", "Refresh")}
+            disabled={settingsFetching || librariesFetching}
+          >
+            <RefreshCw
+              className={`h-4 w-4 sm:h-5 sm:w-5 ${settingsFetching || librariesFetching ? "animate-spin" : ""}`}
+            />
+          </button>
         </div>
-        <button
-          onClick={async () => {
-            await queryClient.invalidateQueries({
-              queryKey: ["admin", "settings"],
-            });
-            await queryClient.invalidateQueries({ queryKey: ["libraries"] });
-            await Promise.all([refetchSettings(), refetchLibraries()]);
-            toast.info(t("common.refreshed", "Data refreshed"));
-          }}
-          className="btn btn-square btn-ghost btn-sm sm:btn-md shrink-0"
-          title={t("settings.refresh", "Refresh")}
-          disabled={settingsFetching || librariesFetching}
+
+        <nav
+          role="tablist"
+          aria-label={t("settings.title", "Settings")}
+          className="flex items-center gap-1 overflow-x-auto no-scrollbar -mb-px"
         >
-          <RefreshCw
-            className={`h-4 w-4 sm:h-5 sm:w-5 ${settingsFetching || librariesFetching ? "animate-spin" : ""}`}
-          />
-        </button>
+          {settingsTabs.map((tab) => {
+            const Icon = tab.icon;
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`settings-tab-${tab.id}`}
+                aria-selected={selected}
+                aria-controls={`settings-panel-${tab.id}`}
+                onClick={() => setSearchParams({ tab: tab.id }, { replace: true })}
+                className={`flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold border-b-2 whitespace-nowrap transition-colors ${
+                  selected
+                    ? "border-primary text-primary"
+                    : "border-transparent text-base-content/65 hover:text-base-content hover:border-base-300"
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
       <div className="flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
         <div className="max-w-7xl mx-auto w-full space-y-3">
+          {activeTab === "general" && (
+            <div
+              role="tabpanel"
+              id="settings-panel-general"
+              aria-labelledby="settings-tab-general"
+              className="space-y-3"
+            >
           {/* ────── Site Settings ────── */}
           <div className="card bg-base-100 border border-base-200 shadow-sm">
             <div className="card-body p-4 sm:p-5">
@@ -1022,6 +1142,19 @@ export function Settings() {
             </div>
           </div>
 
+          <Suspense fallback={tabSuspenseFallback}>
+            <RuntimeLimitsCard />
+          </Suspense>
+            </div>
+          )}
+
+          {activeTab === "access" && (
+            <div
+              role="tabpanel"
+              id="settings-panel-access"
+              aria-labelledby="settings-tab-access"
+              className="space-y-3"
+            >
           {/* ────── Registration & Guest ────── */}
           <div className="card bg-base-100 border border-base-200 shadow-sm">
             <div className="card-body p-4 sm:p-5">
@@ -1166,6 +1299,7 @@ export function Settings() {
                   </label>
                   <select
                     className="select select-bordered w-full"
+                    aria-label={t("settings.guest_mode", "Guest Access Mode")}
                     value={guestMode}
                     onChange={(e) => setGuestMode(e.target.value)}
                     disabled={loginRequired}
@@ -1190,14 +1324,6 @@ export function Settings() {
                   </div>
                 )}
               </div>
-            </div>
-          </div>
-
-          <RuntimeLimitsCard />
-
-          <div className="card bg-base-100 border border-base-200 shadow-sm">
-            <div className="card-body p-4 sm:p-5">
-              <SmtpSettingsTab settings={adminSettings} />
             </div>
           </div>
 
@@ -1357,26 +1483,69 @@ export function Settings() {
               </div>
             </div>
           </div>
-
-          {/* ────── Webhooks Integration ────── */}
-          <div className="card bg-base-100 border border-base-200 shadow-sm">
-            <div className="card-body p-4 sm:p-5">
-              <WebhooksTab />
             </div>
-          </div>
+          )}
 
-          {/* ────── Customization Defaults (Soundscapes, Fonts & Themes) ────── */}
-          <CustomizationTab />
+          {activeTab === "email" && (
+            <div
+              role="tabpanel"
+              id="settings-panel-email"
+              aria-labelledby="settings-tab-email"
+              className="space-y-3"
+            >
+              <div className="card bg-base-100 border border-base-200 shadow-sm">
+                <div className="card-body p-4 sm:p-5">
+                  <Suspense fallback={tabSuspenseFallback}>
+                    <SmtpSettingsTab settings={adminSettings} />
+                  </Suspense>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "webhooks" && (
+            <div
+              role="tabpanel"
+              id="settings-panel-webhooks"
+              aria-labelledby="settings-tab-webhooks"
+              className="space-y-3"
+            >
+              {/* ────── Webhooks Integration ────── */}
+              <div className="card bg-base-100 border border-base-200 shadow-sm">
+                <div className="card-body p-4 sm:p-5">
+                  <Suspense fallback={tabSuspenseFallback}>
+                    <WebhooksTab />
+                  </Suspense>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "customization" && (
+            <div
+              role="tabpanel"
+              id="settings-panel-customization"
+              aria-labelledby="settings-tab-customization"
+              className="space-y-3"
+            >
+              {/* ────── Customization Defaults (Soundscapes, Fonts & Themes) ────── */}
+              <Suspense fallback={tabSuspenseFallback}>
+                <CustomizationTab />
+              </Suspense>
+            </div>
+          )}
         </div>
       </div>
 
       {selectedCropImage && (
-        <ImageCropperModal
-          imageSrc={selectedCropImage}
-          onCrop={handleCropApply}
-          onCancel={() => setSelectedCropImage(null)}
-          cropSize={512}
-        />
+        <Suspense fallback={null}>
+          <ImageCropperModal
+            imageSrc={selectedCropImage}
+            onCrop={handleCropApply}
+            onCancel={() => setSelectedCropImage(null)}
+            cropSize={512}
+          />
+        </Suspense>
       )}
     </div>
   );

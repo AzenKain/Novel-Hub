@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Music,
@@ -55,6 +55,12 @@ export const SoundscapesCard: React.FC = () => {
   const canManage =
     hasPermission(user, "user.soundscape.manage") ||
     hasPermission(user, "admin.soundscape.manage");
+
+  useEffect(() => {
+    return () => {
+      audioPlayer?.pause();
+    };
+  }, [audioPlayer]);
 
   const handleTogglePlay = (streamUrl: string, id: string) => {
     if (playingId === id) {
@@ -230,10 +236,11 @@ export const SoundscapesCard: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="label label-text text-xs p-1">
+                <label htmlFor="soundscape-name" className="label label-text text-xs p-1">
                   {t("soundscape.name", "Name")}
                 </label>
                 <input
+                  id="soundscape-name"
                   type="text"
                   placeholder="e.g. Japanese Rain Garden"
                   value={name}
@@ -244,10 +251,11 @@ export const SoundscapesCard: React.FC = () => {
               </div>
 
               <div>
-                <label className="label label-text text-xs p-1">
+                <label htmlFor="soundscape-category" className="label label-text text-xs p-1">
                   {t("soundscape.category", "Category / Tag")}
                 </label>
                 <select
+                  id="soundscape-category"
                   value={category}
                   onChange={(e) => {
                     setCategory(e.target.value);
@@ -300,13 +308,14 @@ export const SoundscapesCard: React.FC = () => {
 
             {mode === "file" ? (
               <div>
-                <label className="label label-text text-xs p-1">
+                <label htmlFor="soundscape-file" className="label label-text text-xs p-1">
                   {t(
                     "soundscape.audio_file",
                     "Audio File (MP3, OGG, WAV, M4A, FLAC)",
                   )}
                 </label>
                 <input
+                  id="soundscape-file"
                   type="file"
                   accept="audio/mp3,audio/mpeg,audio/ogg,audio/wav,audio/x-m4a,audio/flac"
                   onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
@@ -316,10 +325,11 @@ export const SoundscapesCard: React.FC = () => {
               </div>
             ) : (
               <div>
-                <label className="label label-text text-xs p-1">
+                <label htmlFor="soundscape-url" className="label label-text text-xs p-1">
                   {t("soundscape.audio_url", "Direct Audio URL")}
                 </label>
                 <input
+                  id="soundscape-url"
                   type="url"
                   placeholder="https://example.com/ambient.mp3"
                   value={audioUrl}
@@ -384,11 +394,12 @@ export const SoundscapesCard: React.FC = () => {
                         type="button"
                         onClick={() => handleTogglePlay(s.stream_url, s.id)}
                         className={`btn btn-circle btn-sm ${isPlaying ? "btn-primary" : "btn-outline"}`}
+                        aria-label={`${isPlaying ? t("common.pause", "Pause") : t("common.play", "Play")}: ${s.name}`}
                       >
                         {isPlaying ? (
-                          <Pause className="w-3.5 h-3.5" />
+                          <Pause className="w-3.5 h-3.5" aria-hidden="true" />
                         ) : (
-                          <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                          <Play className="w-3.5 h-3.5 fill-current ml-0.5" aria-hidden="true" />
                         )}
                       </button>
 
@@ -421,8 +432,9 @@ export const SoundscapesCard: React.FC = () => {
                         }
                         className="btn btn-ghost btn-circle btn-xs text-error opacity-60 hover:opacity-100 ml-2"
                         title={t("common.delete", "Delete")}
+                        aria-label={`${t("common.delete", "Delete")}: ${s.name}`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     )}
                   </div>
