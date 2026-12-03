@@ -102,18 +102,19 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = React.mem
     lastTimeRef.current = performance.now();
     velocityRef.current = 0;
 
-    el.style.scrollBehavior = "auto";
-    el.style.scrollSnapType = "none";
-    el.classList.add("cursor-grabbing");
-    el.classList.remove("cursor-grab");
-
     const onMouseMove = (moveEvent: MouseEvent) => {
-      if (!isDownRef.current || !containerRef.current) return;
+      const track = containerRef.current;
+      if (!isDownRef.current || !track) return;
       const currentX = moveEvent.pageX;
       const deltaX = currentX - startXRef.current;
 
-      if (Math.abs(deltaX) > 4) {
+      if (!isDraggingRef.current) {
+        if (Math.abs(deltaX) <= 8) return;
         isDraggingRef.current = true;
+        track.style.scrollBehavior = "auto";
+        track.style.scrollSnapType = "none";
+        track.classList.add("cursor-grabbing");
+        track.classList.remove("cursor-grab");
       }
 
       const now = performance.now();
@@ -124,7 +125,7 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = React.mem
       lastXRef.current = currentX;
       lastTimeRef.current = now;
 
-      containerRef.current.scrollLeft = scrollLeftRef.current - deltaX;
+      track.scrollLeft = scrollLeftRef.current - deltaX;
       scheduleScrollButtonsUpdate();
     };
 
@@ -133,9 +134,12 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = React.mem
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("mouseup", onMouseUp);
 
-      if (containerRef.current) {
-        containerRef.current.classList.remove("cursor-grabbing");
-        containerRef.current.classList.add("cursor-grab");
+      if (!isDraggingRef.current) return;
+
+      const trackEl = containerRef.current;
+      if (trackEl) {
+        trackEl.classList.remove("cursor-grabbing");
+        trackEl.classList.add("cursor-grab");
 
         let velocity = velocityRef.current * 16;
         if (Math.abs(velocity) > 1.2) {
@@ -156,8 +160,8 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = React.mem
           };
           animIdRef.current = requestAnimationFrame(stepInertia);
         } else {
-          containerRef.current.style.scrollBehavior = "";
-          containerRef.current.style.scrollSnapType = "";
+          trackEl.style.scrollBehavior = "";
+          trackEl.style.scrollSnapType = "";
           updateScrollButtons();
         }
       }
@@ -262,6 +266,12 @@ export const HorizontalBookShelf: React.FC<HorizontalBookShelfProps> = React.mem
             ref={containerRef}
             onScroll={scheduleScrollButtonsUpdate}
             onMouseDown={handleMouseDown}
+            onClickCapture={(e) => {
+              if (isDraggingRef.current) {
+                e.preventDefault();
+                e.stopPropagation();
+              }
+            }}
             onDragStart={(e) => e.preventDefault()}
             className="flex gap-3 sm:gap-4 overflow-x-auto pb-1 scrollbar-none snap-x snap-mandatory items-stretch select-none cursor-grab active:cursor-grabbing -mx-1 px-1"
             style={{ scrollbarWidth: "none", msOverflowStyle: "none" }}

@@ -51,6 +51,7 @@ export const BookCard: React.FC<BookCardProps> = React.memo(
 
     return (
       <article
+        onClick={() => onClick(book)}
         className={`group relative card card-compact bg-base-100 shadow-xs cursor-pointer rounded-xl overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] hover:-translate-y-1 hover:shadow-lg hover:shadow-primary/5 active:scale-[0.985] focus-within:ring-2 focus-within:ring-primary/40 h-full flex flex-col justify-between ${
           selected
             ? "border-primary ring-2 ring-primary/20 bg-primary/5"
@@ -115,7 +116,6 @@ export const BookCard: React.FC<BookCardProps> = React.memo(
           </button>
         )}
         <figure
-          onClick={() => onClick(book)}
           className={`relative cursor-pointer ${compact ? "aspect-3/4" : "aspect-[3/4.12]"} w-full text-white flex flex-col justify-between ${compact ? "p-2.5" : "p-4"} bg-linear-to-br ${gradientClass} shrink-0 overflow-hidden`}
         >
           {showCover ? (
@@ -167,8 +167,11 @@ export const BookCard: React.FC<BookCardProps> = React.memo(
         >
           <button
             type="button"
-            onClick={() => onClick(book)}
-            className="text-left cursor-pointer focus-visible:outline-none after:content-[''] after:absolute after:inset-0 after:z-10"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClick(book);
+            }}
+            className="text-left cursor-pointer focus-visible:outline-none focus-visible:underline"
           >
             <strong
               className={`${compact ? "text-xs" : "text-base"} line-clamp-2 leading-tight transition-colors duration-150 group-hover:text-primary block`}
@@ -179,7 +182,7 @@ export const BookCard: React.FC<BookCardProps> = React.memo(
           </button>
           <Link
             to={`/?nav=authors&facet=author&name=${encodeURIComponent(authorName)}`}
-            className={`relative z-20 cursor-pointer ${compact ? "text-[11px]" : "text-sm"} text-base-content/75 truncate hover:text-primary hover:underline w-fit max-w-full focus-visible:outline-none focus-visible:underline`}
+            className={`relative z-10 cursor-pointer ${compact ? "text-[11px]" : "text-sm"} text-base-content/75 truncate hover:text-primary hover:underline w-fit max-w-full focus-visible:outline-none focus-visible:underline`}
             title={authorName}
             onClick={(e) => e.stopPropagation()}
           >
@@ -188,7 +191,7 @@ export const BookCard: React.FC<BookCardProps> = React.memo(
           {series && (
             <Link
               to={`/?nav=series&facet=series&name=${encodeURIComponent(series)}`}
-              className={`relative z-20 cursor-pointer ${compact ? "text-[11px]" : "text-sm"} text-secondary font-medium truncate hover:underline w-fit max-w-full focus-visible:outline-none focus-visible:underline`}
+              className={`relative z-10 cursor-pointer ${compact ? "text-[11px]" : "text-sm"} text-secondary font-medium truncate hover:underline w-fit max-w-full focus-visible:outline-none focus-visible:underline`}
               title={series}
               onClick={(e) => e.stopPropagation()}
             >

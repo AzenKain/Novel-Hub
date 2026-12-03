@@ -38,7 +38,7 @@ describe("BookCard", () => {
     host.remove();
   });
 
-  it("triggers onClick when clicking cover figure or title button and exposes pointer cursor + stretched overlay classes", () => {
+  it("triggers onClick once for single clicks on cover figure, title button, and empty card body with pointer cursor", () => {
     const onClick = vi.fn();
 
     act(() => {
@@ -49,8 +49,10 @@ describe("BookCard", () => {
       );
     });
 
+    const article = host.querySelector("article");
     const figure = host.querySelector("figure");
     const titleButton = host.querySelector("button[type='button']");
+    expect(article).not.toBeNull();
     expect(figure).not.toBeNull();
     expect(titleButton).not.toBeNull();
 
@@ -58,12 +60,10 @@ describe("BookCard", () => {
     expect(bodyContainer.className).toContain("static");
     expect(bodyContainer.className).not.toContain("card-body");
 
+    expect(article!.className).toContain("cursor-pointer");
     expect(figure!.className).toContain("cursor-pointer");
     expect(titleButton!.className).toContain("cursor-pointer");
-    expect(titleButton!.className).toContain("after:content-['']");
-    expect(titleButton!.className).toContain("after:absolute");
-    expect(titleButton!.className).toContain("after:inset-0");
-    expect(titleButton!.className).toContain("after:z-10");
+    expect(titleButton!.className).not.toContain("after:inset-0");
 
     act(() => {
       figure!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -76,9 +76,15 @@ describe("BookCard", () => {
     });
     expect(onClick).toHaveBeenCalledTimes(2);
     expect(onClick).toHaveBeenLastCalledWith(sampleBook);
+
+    act(() => {
+      bodyContainer.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onClick).toHaveBeenCalledTimes(3);
+    expect(onClick).toHaveBeenLastCalledWith(sampleBook);
   });
 
-  it("keeps checkbox and metadata links clickable above the stretched card button without triggering onClick", () => {
+  it("keeps checkbox and metadata links clickable without triggering onClick", () => {
     const onClick = vi.fn();
     const onSelectToggle = vi.fn();
 
@@ -98,12 +104,10 @@ describe("BookCard", () => {
     const checkbox = host.querySelector("button[role='checkbox']");
     const links = Array.from(host.querySelectorAll("a"));
     expect(checkbox).not.toBeNull();
-    expect(checkbox!.className).toContain("z-20");
     expect(checkbox!.className).toContain("cursor-pointer");
     expect(links.length).toBe(2);
 
     for (const link of links) {
-      expect(link.className).toContain("z-20");
       expect(link.className).toContain("cursor-pointer");
       act(() => {
         link.dispatchEvent(new MouseEvent("click", { bubbles: true }));
