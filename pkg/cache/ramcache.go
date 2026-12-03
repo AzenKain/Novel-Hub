@@ -11,6 +11,7 @@ import (
 
 	"novelhub/pkg/config"
 	"novelhub/pkg/jsonx"
+	"novelhub/pkg/sysmem"
 )
 
 // PatternBatchDeleter allows deleting multiple wildcard patterns in a single cache scan.
@@ -106,7 +107,7 @@ func autoMaxCost() int64 {
 	if configured := config.GetIntConfigWithDefault("CACHE_MAX_COST_BYTES", 0); configured > 0 {
 		return int64(configured)
 	}
-	total := systemMemoryBytes()
+	total := sysmem.TotalMemoryBytes()
 	if total <= 0 {
 		return defaultMaxCost
 	}

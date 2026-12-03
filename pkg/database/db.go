@@ -14,6 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"novelhub/pkg/config"
+	"novelhub/pkg/sysmem"
 )
 
 func defaultMaxOpenConns() int {
@@ -30,7 +31,7 @@ func defaultMaxOpenConns() int {
 func autoSQLiteCacheKB(maxOpen int) int {
 	totalKB := config.GetIntConfigWithDefault("SQLITE_CACHE_SIZE_KB", 0)
 	if totalKB <= 0 {
-		totalKB = int(systemMemoryBytes() / 64 / 1024)
+		totalKB = int(sysmem.TotalMemoryBytes() / 64 / 1024)
 		if totalKB < 64*1024 {
 			totalKB = 64 * 1024
 		}
@@ -52,7 +53,7 @@ func autoSQLiteMmapSize() int64 {
 	if configured := config.GetIntConfigWithDefault("SQLITE_MMAP_SIZE_BYTES", 0); configured > 0 {
 		return int64(configured)
 	}
-	mmap := systemMemoryBytes() / 8
+	mmap := sysmem.TotalMemoryBytes() / 8
 	if mmap < 256<<20 {
 		mmap = 256 << 20
 	}

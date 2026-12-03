@@ -7,6 +7,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"novelhub/pkg/config"
+	"novelhub/pkg/sysmem"
 )
 
 const (
@@ -49,7 +50,7 @@ func autoByteCacheMaxCost() int64 {
 	if configured := config.GetIntConfigWithDefault("ASSET_CACHE_MAX_COST_BYTES", 0); configured > 0 {
 		return int64(configured)
 	}
-	total := systemMemoryBytes()
+	total := sysmem.TotalMemoryBytes()
 	if total <= 0 {
 		return minByteCacheMaxCost
 	}

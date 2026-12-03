@@ -1,9 +1,9 @@
 //go:build windows
-// +build windows
 
-package cache
+package sysmem
 
 import (
+	"math"
 	"syscall"
 	"unsafe"
 )
@@ -25,12 +25,16 @@ var (
 	globalMemoryStatus = kernel32.NewProc("GlobalMemoryStatusEx")
 )
 
-func systemMemoryBytes() int64 {
+// TotalMemoryBytes returns total physical RAM in bytes on Windows.
+func TotalMemoryBytes() int64 {
 	var ms memoryStatusEx
 	ms.Length = uint32(unsafe.Sizeof(ms))
 	r, _, _ := globalMemoryStatus.Call(uintptr(unsafe.Pointer(&ms)))
-	if r == 0 {
+	if r == 0 || ms.TotalPhys == 0 {
 		return 0
+	}
+	if ms.TotalPhys > math.MaxInt64 {
+		return math.MaxInt64
 	}
 	return int64(ms.TotalPhys)
 }
