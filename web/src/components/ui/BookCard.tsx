@@ -1,7 +1,7 @@
 import { getMediaUrl } from "@/config/api";
 import { parseMetadata } from "@/lib/bookDetail";
 import type { BookCardProps } from "@/types";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 
@@ -25,13 +25,32 @@ export const BookCard: React.FC<BookCardProps> = React.memo(
     onSelectToggle,
   }) => {
     const { t } = useTranslation();
-    const [imageLoaded, setImageLoaded] = useState(priority);
-    const [imageFailed, setImageFailed] = useState(false);
+    const coverSrc = useMemo(
+      () =>
+        book.cover_url
+          ? getMediaUrl(book.cover_url, book.id, book.updated_at)
+          : "",
+      [book.cover_url, book.id, book.updated_at],
+    );
+    const imgRef = useRef<HTMLImageElement | null>(null);
+    const [imageState, setImageState] = useState<{
+      src: string;
+      status: "loaded" | "failed";
+    } | null>(null);
 
-    useEffect(() => {
-      setImageLoaded(priority);
-      setImageFailed(false);
-    }, [book.cover_url, priority]);
+    // Sync cached/complete images without clobbering an onLoad that fired before effects ran.
+    useLayoutEffect(() => {
+      const img = imgRef.current;
+      setImageState((prev) => {
+        if (!coverSrc) return null;
+        if (img && img.complete && img.naturalWidth > 0) {
+          return prev?.src === coverSrc && prev.status === "loaded"
+            ? prev
+            : { src: coverSrc, status: "loaded" };
+        }
+        return prev?.src === coverSrc ? prev : null;
+      });
+    }, [coverSrc]);
 
     const charCode = book.id ? book.id.charCodeAt(0) : 0;
     const gradientClass = GRADIENTS[charCode % 6];
@@ -47,7 +66,15 @@ export const BookCard: React.FC<BookCardProps> = React.memo(
       book.author_id ||
       t("library.unknown_author", "Unknown");
 
-    const showCover = Boolean(book.cover_url && !imageFailed);
+    const imageFailed = Boolean(
+      coverSrc && imageState?.src === coverSrc && imageState.status === "failed",
+    );
+    const imageLoaded = Boolean(
+      coverSrc &&
+        (priority ||
+          (imageState?.src === coverSrc && imageState.status === "loaded")),
+    );
+    const showCover = Boolean(coverSrc && !imageFailed);
 
     return (
       <article
@@ -121,7 +148,9 @@ export const BookCard: React.FC<BookCardProps> = React.memo(
           {showCover ? (
             <>
               <img
-                src={getMediaUrl(book.cover_url!, book.id, book.updated_at)}
+                key={coverSrc}
+                ref={imgRef}
+                src={coverSrc}
                 alt=""
                 width={200}
                 height={275}
@@ -129,8 +158,12 @@ export const BookCard: React.FC<BookCardProps> = React.memo(
                 fetchPriority={priority ? "high" : undefined}
                 decoding="async"
                 draggable={false}
-                onLoad={() => setImageLoaded(true)}
-                onError={() => setImageFailed(true)}
+                onLoad={() =>
+                  setImageState({ src: coverSrc, status: "loaded" })
+                }
+                onError={() =>
+                  setImageState({ src: coverSrc, status: "failed" })
+                }
                 className={`absolute inset-0 w-full h-full object-cover transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none group-hover:scale-[1.04] group-hover:brightness-105 select-none pointer-events-none ${
                   imageLoaded ? "opacity-100" : "opacity-0"
                 }`}

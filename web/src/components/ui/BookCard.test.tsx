@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +20,49 @@ const sampleBook: Book = {
   metadata_json: JSON.stringify({ series: "Test Series" }),
   files: [{ id: "f1", format: "epub", size_bytes: 1024 }],
 } as Book;
+
+function withMockedImageMetrics(
+  complete: boolean,
+  naturalWidth: number,
+  run: () => void,
+) {
+  const completeDesc = Object.getOwnPropertyDescriptor(
+    HTMLImageElement.prototype,
+    "complete",
+  );
+  const naturalWidthDesc = Object.getOwnPropertyDescriptor(
+    HTMLImageElement.prototype,
+    "naturalWidth",
+  );
+
+  Object.defineProperty(HTMLImageElement.prototype, "complete", {
+    configurable: true,
+    get: () => complete,
+  });
+  Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+    configurable: true,
+    get: () => naturalWidth,
+  });
+
+  try {
+    run();
+  } finally {
+    if (completeDesc) {
+      Object.defineProperty(
+        HTMLImageElement.prototype,
+        "complete",
+        completeDesc,
+      );
+    }
+    if (naturalWidthDesc) {
+      Object.defineProperty(
+        HTMLImageElement.prototype,
+        "naturalWidth",
+        naturalWidthDesc,
+      );
+    }
+  }
+}
 
 describe("BookCard", () => {
   let host: HTMLDivElement;
@@ -121,5 +164,169 @@ describe("BookCard", () => {
     expect(onSelectToggle).toHaveBeenCalledTimes(1);
     expect(onSelectToggle).toHaveBeenCalledWith(sampleBook);
     expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("shows cover immediately when cached image is already complete on mount with priority=false", () => {
+    withMockedImageMetrics(true, 200, () => {
+      act(() => {
+        root.render(
+          <MemoryRouter>
+            <BookCard book={sampleBook} onClick={vi.fn()} priority={false} />
+          </MemoryRouter>,
+        );
+      });
+
+      const img = host.querySelector("figure img") as HTMLImageElement | null;
+      expect(img).not.toBeNull();
+      expect(img!.className).toContain("opacity-100");
+      expect(img!.className).not.toContain("opacity-0");
+    });
+  });
+
+  it("shows cover after unmount and remount when image returns from cache", () => {
+    act(() => {
+      root.render(
+        <MemoryRouter>
+          <BookCard book={sampleBook} onClick={vi.fn()} priority={false} />
+        </MemoryRouter>,
+      );
+    });
+
+    act(() => {
+      root.render(<MemoryRouter>{null}</MemoryRouter>);
+    });
+
+    withMockedImageMetrics(true, 200, () => {
+      act(() => {
+        root.render(
+          <MemoryRouter>
+            <BookCard book={sampleBook} onClick={vi.fn()} priority={false} />
+          </MemoryRouter>,
+        );
+      });
+
+      const img = host.querySelector("figure img") as HTMLImageElement | null;
+      expect(img).not.toBeNull();
+      expect(img!.className).toContain("opacity-100");
+      expect(img!.className).not.toContain("opacity-0");
+    });
+  });
+
+  it("keeps cover visible after onLoad even inside React.StrictMode remount/re-effects", () => {
+    act(() => {
+      root.render(
+        <React.StrictMode>
+          <MemoryRouter>
+            <BookCard book={sampleBook} onClick={vi.fn()} priority={false} />
+          </MemoryRouter>
+        </React.StrictMode>,
+      );
+    });
+
+    const img = host.querySelector("figure img") as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(img!.className).toContain("opacity-0");
+
+    act(() => {
+      img!.dispatchEvent(new Event("load"));
+    });
+
+    expect(img!.className).toContain("opacity-100");
+    expect(img!.className).not.toContain("opacity-0");
+  });
+
+  it("keeps cover visible when priority flips from true to false after load", () => {
+    const onClick = vi.fn();
+
+    act(() => {
+      root.render(
+        <MemoryRouter>
+          <BookCard book={sampleBook} onClick={onClick} priority={true} />
+        </MemoryRouter>,
+      );
+    });
+
+    const img = host.querySelector("figure img") as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(img!.className).toContain("opacity-100");
+
+    act(() => {
+      img!.dispatchEvent(new Event("load"));
+    });
+
+    act(() => {
+      root.render(
+        <MemoryRouter>
+          <BookCard book={sampleBook} onClick={onClick} priority={false} />
+        </MemoryRouter>,
+      );
+    });
+
+    expect(img!.className).toContain("opacity-100");
+  });
+
+  it("falls back on image error and retries when cover_url or updated_at changes", () => {
+    const onClick = vi.fn();
+
+    act(() => {
+      root.render(
+        <MemoryRouter>
+          <BookCard book={sampleBook} onClick={onClick} priority={false} />
+        </MemoryRouter>,
+      );
+    });
+
+    const firstImg = host.querySelector("figure img") as HTMLImageElement | null;
+    expect(firstImg).not.toBeNull();
+
+    act(() => {
+      firstImg!.dispatchEvent(new Event("error"));
+    });
+
+    expect(host.querySelector("figure img")).toBeNull();
+    expect(host.querySelector("figure")!.textContent).toContain(
+      sampleBook.title,
+    );
+
+    const updatedBook: Book = {
+      ...sampleBook,
+      updated_at: "2026-12-04T12:00:00Z",
+    };
+
+    act(() => {
+      root.render(
+        <MemoryRouter>
+          <BookCard book={updatedBook} onClick={onClick} priority={false} />
+        </MemoryRouter>,
+      );
+    });
+
+    const retriedImg = host.querySelector(
+      "figure img",
+    ) as HTMLImageElement | null;
+    expect(retriedImg).not.toBeNull();
+    expect(retriedImg!.className).toContain("opacity-0");
+
+    act(() => {
+      retriedImg!.dispatchEvent(new Event("load"));
+    });
+
+    expect(retriedImg!.className).toContain("opacity-100");
+  });
+
+  it("does not mark cover loaded or failed when complete=true and naturalWidth=0 before load/error", () => {
+    withMockedImageMetrics(true, 0, () => {
+      act(() => {
+        root.render(
+          <MemoryRouter>
+            <BookCard book={sampleBook} onClick={vi.fn()} priority={false} />
+          </MemoryRouter>,
+        );
+      });
+
+      const img = host.querySelector("figure img") as HTMLImageElement | null;
+      expect(img).not.toBeNull();
+      expect(img!.className).toContain("opacity-0");
+    });
   });
 });
